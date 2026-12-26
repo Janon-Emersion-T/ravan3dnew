@@ -266,6 +266,13 @@ async function detail() {
             if (option.in_stock || option.made_to_order) {
                 offer.append(cartControls(product, option === product ? null : option));
             }
+            if (product.studio_enabled) {
+                const advanced = element('a', 'Request advanced modification');
+                const params = new URLSearchParams({ product: product.id });
+                if (option !== product) params.set('variant', option.id);
+                advanced.href = '/studio/?' + params;
+                offer.append(advanced);
+            }
             document.dispatchEvent(new CustomEvent('catalog:offer-selected', { detail: { product, offer: option } }));
         }
 

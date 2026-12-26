@@ -6,6 +6,8 @@ use sqlx::FromRow;
 
 #[derive(Deserialize, FromRow, Serialize)]
 struct Rules {
+    #[serde(default)]
+    studio_enabled: bool,
     enabled: bool,
     independent_scaling: bool,
     min_scale_percent: i32,
@@ -322,7 +324,7 @@ async fn read_rules(
 ) -> Result<Json<Option<Rules>>> {
     staff::permission(&db, &h, "catalog.manage").await?;
     let record = sqlx::query_as(
-        "SELECT enabled, independent_scaling, min_scale_percent, max_scale_percent,
+        "SELECT enabled, studio_enabled, independent_scaling, min_scale_percent, max_scale_percent,
                 base_print_minutes, surcharge_cents, max_quantity
          FROM catalog_customization_rules WHERE product_id = $1",
     )
@@ -351,16 +353,17 @@ async fn save_rules(
     let mut tx = db.begin().await?;
     let changed = sqlx::query(
         "INSERT INTO catalog_customization_rules(product_id,enabled,independent_scaling,min_scale_percent,
-                                                 max_scale_percent,base_print_minutes,surcharge_cents,max_quantity)
-         SELECT id,$2,$3,$4,$5,$6,$7,$8 FROM catalog_products WHERE id = $1
+                                                 max_scale_percent,base_print_minutes,surcharge_cents,max_quantity,studio_enabled)
+         SELECT id,$2,$3,$4,$5,$6,$7,$8,$9 FROM catalog_products WHERE id = $1
          ON CONFLICT(product_id) DO UPDATE SET revision = catalog_customization_rules.revision + 1,
             enabled = EXCLUDED.enabled, independent_scaling = EXCLUDED.independent_scaling,
             min_scale_percent = EXCLUDED.min_scale_percent, max_scale_percent = EXCLUDED.max_scale_percent,
             base_print_minutes = EXCLUDED.base_print_minutes, surcharge_cents = EXCLUDED.surcharge_cents,
-            max_quantity = EXCLUDED.max_quantity",
+            max_quantity = EXCLUDED.max_quantity, studio_enabled = EXCLUDED.studio_enabled",
     )
     .bind(product).bind(r.enabled).bind(r.independent_scaling).bind(r.min_scale_percent)
     .bind(r.max_scale_percent).bind(r.base_print_minutes).bind(r.surcharge_cents).bind(r.max_quantity)
+    .bind(r.studio_enabled)
     .execute(&mut *tx).await?;
     if changed.rows_affected() != 1 {
         return Err(Error(StatusCode::NOT_FOUND, "Product unavailable"));

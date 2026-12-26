@@ -1,0 +1,257 @@
+use super::*;
+use axum::{
+    Router,
+    extract::{Path, State},
+    http::StatusCode,
+};
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, AtomicUsize, Ordering},
+};
+
+#[derive(Clone)]
+struct Fixture {
+    base: String,
+    task: Uuid,
+    asset: Vec<u8>,
+    called: Arc<AtomicUsize>,
+    unknown: Arc<AtomicBool>,
+}
+
+async fn moderation() -> Json<Value> {
+    Json(json!({"results":[{"flagged":false}]}))
+}
+async fn response(Json(input): Json<Value>) -> Json<Value> {
+    let schema = &input["text"]["format"]["schema"]["properties"];
+    let data = if schema.get("reply").is_some() {
+        json!({"decision":"allow","reply":"How wide should the pen tray be?","summary":"A desktop pen tray",
+            "specification":{"product_name":"Pen tray","height_mm":24,"material":"PLA"}})
+    } else {
+        json!({"decision":"allow"})
+    };
+    Json(
+        json!({"status":"completed","output":[{"type":"message","content":[{"type":"output_text","text":data.to_string()}]}],
+        "usage":{"input_tokens":200,"output_tokens":40}}),
+    )
+}
+async fn create(State(f): State<Fixture>, Json(input): Json<Value>) -> (StatusCode, Json<Value>) {
+    assert_eq!(input["model"], "v3.5-20261108");
+    assert_eq!(input["texture"], false);
+    f.called.fetch_add(1, Ordering::SeqCst);
+    if f.unknown.load(Ordering::SeqCst) {
+        return (StatusCode::BAD_GATEWAY, Json(json!({})));
+    }
+    (
+        StatusCode::OK,
+        Json(json!({"code":0,"data":{"task_id":f.task}})),
+    )
+}
+async fn result(State(f): State<Fixture>, Path(id): Path<Uuid>) -> Json<Value> {
+    assert_eq!(f.task, id);
+    Json(
+        json!({"code":0,"data":{"task_id":id,"status":"success","progress":100,
+        "output":{"model_url":format!("{}/asset",f.base)},"credits_consumed":30,"cost_amount":"0.30","currency":"USD"}}),
+    )
+}
+async fn asset(State(f): State<Fixture>) -> Vec<u8> {
+    f.asset
+}
+
+async fn provision(db: &PgPool) -> (Uuid, Uuid) {
+    for provider in ["openai", "tripo"] {
+        let key = "inert-local-provider-fixture";
+        let (nonce, contents) = credentials::seal(provider, key).unwrap();
+        assert!(
+            !contents
+                .windows(key.len())
+                .any(|part| part == key.as_bytes())
+        );
+        let version:i64=sqlx::query_scalar(
+            "INSERT INTO studio_credentials(provider,nonce,sealed) VALUES($1,$2,$3) RETURNING version",
+        ).bind(provider).bind(nonce.to_vec()).bind(contents).fetch_one(db).await.unwrap();
+        sqlx::query("UPDATE studio_providers SET enabled=true,credential_version=$2,daily_micros=10000,
+                      monthly_micros=10000,customer_daily_micros=10000,reserve_micros=100 WHERE name=$1")
+            .bind(provider).bind(version).execute(db).await.unwrap();
+    }
+    let user = Uuid::new_v4();
+    let project = Uuid::new_v4();
+    sqlx::query("INSERT INTO users(id,email,password_hash,display_name,email_verified_at) VALUES($1,'studio@example.test','unused','Fixture',now())")
+        .bind(user).execute(db).await.unwrap();
+    sqlx::query(
+        "INSERT INTO studio_projects(id,user_id,title,method,specification)
+        VALUES($1,$2,'Pen tray','text','{\"product_name\":\"Pen tray\",\"height_mm\":24}')",
+    )
+    .bind(project)
+    .bind(user)
+    .execute(db)
+    .await
+    .unwrap();
+    (user, project)
+}
+fn request(id: Uuid, prompt: &str) -> Generate {
+    Generate {
+        id,
+        revision: 1,
+        operation: "text".into(),
+        prompt: prompt.into(),
+        references: vec![],
+        confirmed: true,
+        repeat: false,
+    }
+}
+
+#[sqlx::test(migrations = "./migrations")]
+#[ignore = "requires isolated PostgreSQL and a disposable STUDIO_MASTER_KEY"]
+async fn mocked_job_lifecycle_credit_budget_and_recovery(pool: PgPool) {
+    let (user, project) = provision(&pool).await;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let a = [0., 0., 0.];
+    let b = [1., 0., 0.];
+    let c = [0., 1., 0.];
+    let d = [0., 0., 1.];
+    let fixture = Fixture {
+        base: base.clone(),
+        task: Uuid::new_v4(),
+        asset: geometry::encode_glb(&vec![[a, c, b], [a, b, d], [b, c, d], [c, a, d]]).unwrap(),
+        called: Arc::new(AtomicUsize::new(0)),
+        unknown: Arc::new(AtomicBool::new(false)),
+    };
+    let app = Router::new()
+        .route("/moderations", post(moderation))
+        .route("/responses", post(response))
+        .route("/generation/text-to-model", post(create))
+        .route("/tasks/{id}", get(result))
+        .route("/asset", get(asset))
+        .with_state(fixture.clone());
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    provider::MOCK_BASE
+        .scope(base, async {
+            let answer = provider::Api::openai("inert-local-provider-fixture", 5)
+                .design(provider::DesignInput {
+                    model: provider::OPENAI_MODELS[0],
+                    style: "concise",
+                    text: "A pen tray",
+                    summary: "",
+                    specification: json!({}),
+                    images: &[],
+                })
+                .await
+                .unwrap();
+            assert_eq!(answer.specification["height_mm"], 24);
+            let first = Uuid::new_v4();
+            let same = Uuid::new_v4();
+            let prompt = "A rectangular desktop pen tray";
+            let (one, two) = tokio::join!(
+                enqueue(&pool, user, project, request(first, prompt)),
+                enqueue(&pool, user, project, request(same, prompt))
+            );
+            let id = one.unwrap();
+            assert_eq!(two.unwrap(), id);
+            let initial = claim(&pool).await.unwrap().unwrap();
+            assert_eq!(initial.status, "queued");
+            process(&pool, &initial).await.unwrap();
+            sqlx::query("UPDATE studio_jobs SET next_at=now() WHERE id=$1")
+                .bind(id)
+                .execute(&pool)
+                .await
+                .unwrap();
+            let next = claim(&pool).await.unwrap().unwrap();
+            assert_eq!(next.status, "submitted");
+            process(&pool, &next).await.unwrap();
+            assert_eq!(fixture.called.load(Ordering::SeqCst), 1);
+            let (state, credit): (String, String) =
+                sqlx::query_as("SELECT status,credit_state FROM studio_jobs WHERE id=$1")
+                    .bind(id)
+                    .fetch_one(&pool)
+                    .await
+                    .unwrap();
+            assert_eq!(state, "review");
+            assert_eq!(credit, "spent");
+            let counts: (i64, i64) = sqlx::query_as(
+                "SELECT (SELECT count(*) FROM studio_versions WHERE project_id=$1),
+                    (SELECT count(*) FROM studio_credit_events WHERE job_id=$2)",
+            )
+            .bind(project)
+            .bind(id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+            assert_eq!(counts, (1, 2));
+            assert_eq!(
+                enqueue(
+                    &pool,
+                    user,
+                    project,
+                    request(Uuid::new_v4(), "Another pen tray")
+                )
+                .await
+                .unwrap_err()
+                .0,
+                StatusCode::PAYMENT_REQUIRED
+            );
+
+            sqlx::query("UPDATE studio_settings SET free_allowance=3")
+                .execute(&pool)
+                .await
+                .unwrap();
+            sqlx::query("UPDATE studio_providers SET daily_micros=100 WHERE name='tripo'")
+                .execute(&pool)
+                .await
+                .unwrap();
+            assert_eq!(
+                enqueue(&pool, user, project, request(Uuid::new_v4(), "Second tray"))
+                    .await
+                    .unwrap_err()
+                    .0,
+                StatusCode::TOO_MANY_REQUESTS
+            );
+            sqlx::query("UPDATE studio_providers SET daily_micros=10000 WHERE name='tripo'")
+                .execute(&pool)
+                .await
+                .unwrap();
+            fixture.unknown.store(true, Ordering::SeqCst);
+            let ambiguous = Uuid::new_v4();
+            enqueue(&pool, user, project, request(ambiguous, "A different tray"))
+                .await
+                .unwrap();
+            process(&pool, &claim(&pool).await.unwrap().unwrap())
+                .await
+                .unwrap();
+            assert!(claim(&pool).await.unwrap().is_none());
+            assert_eq!(fixture.called.load(Ordering::SeqCst), 2);
+            let (state, credit): (String, String) =
+                sqlx::query_as("SELECT status,credit_state FROM studio_jobs WHERE id=$1")
+                    .bind(ambiguous)
+                    .fetch_one(&pool)
+                    .await
+                    .unwrap();
+            assert_eq!((state.as_str(), credit.as_str()), ("reconcile", "reserved"));
+            sqlx::query(
+                "UPDATE studio_jobs SET status='failed',credit_state='released' WHERE id=$1",
+            )
+            .bind(ambiguous)
+            .execute(&pool)
+            .await
+            .unwrap();
+
+            let restart = Uuid::new_v4();
+            enqueue(&pool, user, project, request(restart, "A shallow tray"))
+                .await
+                .unwrap();
+            let dropped_worker = claim(&pool).await.unwrap().unwrap();
+            assert_eq!(dropped_worker.id, restart);
+            sqlx::query("UPDATE studio_jobs SET lease_until=now()-interval '1 minute' WHERE id=$1")
+                .bind(restart)
+                .execute(&pool)
+                .await
+                .unwrap();
+            let recovered = claim(&pool).await.unwrap().unwrap();
+            assert_eq!(recovered.status, "submitting");
+            process(&pool, &recovered).await.unwrap();
+            assert_eq!(fixture.called.load(Ordering::SeqCst), 2);
+            assert!(claim(&pool).await.unwrap().is_none());
+        })
+        .await;
+    server.abort();
+}

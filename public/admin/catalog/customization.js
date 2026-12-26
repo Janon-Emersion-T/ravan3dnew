@@ -6,7 +6,7 @@
     const status = document.getElementById('customization-rule-status');
     const title = document.getElementById('customization-rule-product');
     const defaults = { min_scale_percent: 75, max_scale_percent: 150, base_print_minutes: 60,
-        surcharge_cents: 0, max_quantity: 10, enabled: false, independent_scaling: false };
+        surcharge_cents: 0, max_quantity: 10, enabled: false, independent_scaling: false, studio_enabled: false };
     let product;
     async function api(id, body) {
         const options = { cache: 'no-store' };

@@ -1,0 +1,104 @@
+# Creation Studio
+
+## Operation
+
+The Studio is served at /studio/ and is linked from the Shop and customer account. It uses the existing Axum router, verified customer sessions, administrator RBAC and PostgreSQL database. The AI Control Center is at /admin/studio/. Collection orders use the existing order tables and manual cash confirmation.
+
+Start a project with text, one image, several views, an imported model or a request for human design. A product page can also start a project from a catalog product and selected variant. Save the product's customization rules and select **Offer advanced modification in Creation Studio** to enable that action. The Studio snapshots the source specification. The original product, model and ordinary customization workflow stay available independently.
+
+Customers can edit the specification in metric or imperial units. The server stores whole millimetres, grams and CAD cents. Select attachments in the assistant form to discuss images without a written message. For Tripo image and multiview generation, images determine provider geometry. Written instructions still enter the safety and staff-review records. Multiview accepts front plus one or more distinct left, back and right views.
+
+A generation uses explicit confirmation and a free allowance or staff-granted credit. Monitoring and viewing an existing job, restoring a version and creating a locally scaled version never submit a paid provider task. New provider results wait for staff review before becoming available to customers. Staff can request changes, reject a model, or approve it for quotation.
+
+The viewer supports orbit, pan, zoom, six viewpoints, orthographic and perspective projections, an optional grid and model bounds, fullscreen and visual material settings. Customer previews are visual assets. A preview setting does not change the mesh or guarantee a printable result.
+
+## Provider setup
+
+Set the following environment variables for the Rust process. Keep them outside the repository.
+
+| Variable | Use |
+| --- | --- |
+| DATABASE_URL | PostgreSQL connection, with permission to apply migrations when the application starts |
+| APP_URL | Exact website origin, used for mutating browser requests and email links |
+| BIND_ADDR | Optional listen address, defaulting to 127.0.0.1:3000 |
+| COOKIE_SECURE | Keep secure cookies enabled for HTTPS. Use false only for isolated HTTP development |
+| STUDIO_MASTER_KEY | Base64 encoding of 32 random bytes used to encrypt provider credentials |
+| SMTP_HOST, SMTP_PORT, SMTP_USERNAME, SMTP_PASSWORD, SMTP_FROM_EMAIL | Existing mail outbox transport |
+| AUTH_MFA_KEY | Existing staff MFA encryption key, independent of Studio provider credentials |
+
+Generate the master key with a cryptographically secure password manager or operating-system random generator. Back it up separately from the database. Losing it makes existing active and retained provider keys unreadable. To change it, pause new provider activity, settle queued and ambiguous operations, and replace provider credentials under the new key before resuming. There is no automatic master-key re-encryption job.
+
+1. Sign in as Super Admin, open **AI Control Center**, and expand provider configuration.
+2. Add the OpenAI and Tripo keys, re-entering the staff password for each change. The page shows only whether a key is configured.
+3. Use the connection check to retrieve the configured OpenAI model metadata or read the Tripo account balance. These checks create no generation tasks.
+4. Set daily, monthly and per-customer limits plus the per-operation reservation. Values are CAD millionths. For example, 1,000,000 represents CAD 1.00. Derive the reservation from your own provider rates and billing exchange assumptions. Set OpenAI input and output rates in CAD millionths per million tokens. A provider with zero budget cannot accept a billable operation.
+5. Enable the providers and the desired generation methods. Configure an operational alert email address. Customers can manage completion and failure email preferences inside the Studio.
+
+OpenAI uses the Responses API with strict JSON schema, low-detail image inputs, a bounded summary and separate text/image moderation. The assistant's instructions and raw provider credentials are never returned to customers. Design fields are validated after model output. Output cannot write commerce, allowance or permission fields. Every Tripo operation checks its exact bounded prompt/specification and attached images through OpenAI moderation and a fail-closed structured safety classification before submitting. Administrators can add blocked terms without changing the mandatory classifier. Uncertain cases remain eligible for staff-led design intake. Staff review the generated geometry before exposing a preview or issuing a manufacturing quote.
+
+Tripo uses the v3 generation, file-upload and task-status APIs. The adapter sends the output of a single supported operation, uploads references as private tokens, and requests a standard untextured model. Task output downloads accept only the pinned HTTPS CDN hosts, disallow redirects, cap response size and validate geometry before storage. A provider deployment using a different CDN host requires a reviewed allowlist change.
+
+Reference documentation
+
+- [OpenAI Responses and structured outputs](https://developers.openai.com/api/docs/guides/structured-outputs)
+- [OpenAI text and image moderation](https://developers.openai.com/api/docs/guides/moderation)
+- [Tripo v3 task lifecycle](https://developers.tripo3d.ai/en/docs/quick-start)
+- [Tripo uploads](https://developers.tripo3d.ai/en/docs/files)
+- [Tripo image and multiview parameters](https://developers.tripo3d.ai/en/docs/generation-multiview-to-model/standard)
+
+## Allowances and recovery
+
+The default is one lifetime free generation per eligible verified customer. Recurrence can be a calendar day, week, month or year in UTC. Policy changes apply to the applicable historical debit window. Individual overrides take precedence over the default allowance, bounded by provider and platform limits. Staff may grant additional credits with an expiry or leave the expiry blank. Reservations, spending and releases are auditable ledger events. Studio suspension does not change the customer's Shop account.
+
+OpenAI reservations and Tripo reservations are recorded before any live request. Estimates and reservations are distinct from provider-reported credits and foreign-currency charges. Accepted Tripo tasks with no verified billing detail retain their configured CAD estimate for accounting. The finance screen reports Studio collection revenue and recent provider usage. Contribution profit needs actual manufacturing expenses and cost attribution.
+
+The persistent worker bounds active jobs and retries status polling and asset downloads with backoff. It does not automatically resubmit a Tripo creation request after a timeout, invalid acknowledgement or restart during submission. For a reconciled task, use the verified Tripo task UUID to continue polling. Release a job with no task ID only after confirming it was never submitted. Provider rejection before acceptance releases the generation reservation. A terminal failure after provider acceptance preserves spending records. Finance staff can restore the customer credit with a reason or settle an uncertain non-generation usage entry after checking provider records. Uncertain outcomes remain visible in operational alerts.
+
+## Files and review
+
+Studio uploads and generated assets are stored as private database blobs, served through authenticated routes with private no-store caching. Customer ownership and staff review permissions are checked on every request. Accepted uploads include PNG/JPEG references, self-contained GLB, binary STL and triangular OBJ without external materials. Image decoding is bounded to 2 MiB and 2560 pixels per axis. Model uploads are bounded to 12 MiB and 160,000 triangles. Binary STL and OBJ are converted into GLB before storage. External-resource GLBs and compressed meshes needing external decoders are rejected. Paths and archives are not accepted. Staff must review uploaded shapes before local dimensional edits can produce a new version.
+
+Project deletion hides eligible records immediately. The periodic retention worker purges private blobs and messages after the configured interval and retains accounting references. Projects associated with outstanding jobs, commercial records or qualifying service requests are protected. Project duplication copies the specification without sharing private files. Versions and quotation snapshots are immutable. Restoring a version changes the active model and restores its specification.
+
+## Professional services and manufacturing
+
+Customers can request professional design or request a manufacturing quotation for a selected version. Staff can assign a permitted designer by account ID, maintain private notes, exchange customer-visible messages and upload a revision. Review the actual model and approval status before quoting. The service-pricing screen stores consultation, fixed, hourly and minimum fees, revision terms and estimated timing. Staff determine the final quote.
+
+Configure material density, feed rate, printer dimensions, shell, infill, support/waste percentages, material and labor costs, minimum price and margin under **Material and printer estimates**. The formula uses triangle-volume analysis and axes scaled to the requested physical dimensions. It calculates material mass from volume and density. Edge-closure checks cannot prove a mesh is printable. Estimates are provisional and have no slicer verification.
+
+An accepted, current manufacturing quote tied to a staff-approved version can become an existing Ravan3D cash-on-collection order. The customer reviews the current collection policy, tax and price. The server makes one order per accepted quote and uses the existing cash-confirmation and collection workflow. Orders preserve the Studio quotation and model version. Digital configuration records price, license and future download restrictions. No paid digital entitlement is issued by this build.
+
+## Permissions
+
+| Permission | Scope |
+| --- | --- |
+| studio.review | Customer project access, private assets, staff messaging and assignment, model reviews and quotations |
+| studio.configure | Studio, service, assistant, provider, materials and digital eligibility settings |
+| studio.credentials | Credential replacement/removal and connection checks, with current password for changes |
+| studio.allowances | Individual limits, suspensions and grants |
+| studio.finance | Usage, alerts, reconciliations and credit restoration |
+| catalog.manage | Enable advanced modification on an existing product |
+| orders.manage and payments.confirm | Existing cash-on-collection confirmation |
+
+Migrations grant the new Studio permissions to Super Admin. Production roles receive only the permissions assigned through existing role management. Email verification is enforced by the existing account policy. Studio source limits use the connected peer address. A reverse proxy that terminates connections shares the source bucket unless deployed with a reviewed trusted-proxy mechanism. The application does not trust arbitrary forwarded addresses.
+
+## Migrations and verification
+
+- 0009 adds Studio projects, private files, jobs and credit accounting, provider credentials, model versions, review and notification records.
+- 0010 adds the Studio-to-collection order bridge, material and professional policy tables and digital eligibility records.
+- 0011 adds persistent operational alerts and source rate-limit buckets.
+- 0012 adds optional safety terms, editable prompt suggestions and customer notification preferences.
+
+Use PostgreSQL 15 or newer and a disposable PostgreSQL database for tests. Studio's database tests enable providers only within isolated fixtures served by a local mock. The test-only endpoints are not compiled into the production Rust build.
+
+1. Run cargo fmt --check, cargo clippy --locked --all-targets and cargo build --locked.
+2. Set DATABASE_URL to isolated PostgreSQL and STUDIO_MASTER_KEY to a disposable test key. Run cargo test --locked -- --include-ignored.
+3. Start the application on 127.0.0.1:43180 against a database named studio_smoke. Bind mail configuration to an isolated local test listener or a closed local port. Do not use live provider keys.
+4. Set STUDIO_SMOKE_PSQL to psql's path and run node scripts/studio-smoke.cjs. It refuses databases outside the expected local smoke fixture. Optionally set STUDIO_SMOKE_MFA_KEY to the same disposable value as the server AUTH_MFA_KEY to exercise staff login, TOTP replay rejection and credential replacement. For the optional browser check, set STUDIO_SMOKE_BROWSER to a loopback Chromium DevTools endpoint started with a disposable browser profile.
+5. Run node --check on project JavaScript and git diff --check.
+
+## Scope boundaries
+
+Explicit generation confirmation is the implemented mode. User-provided archives, arbitrary mesh edits, external GLTF dependencies, paid texturing or conversion operations, alternate providers and browser push are outside the current implementation. Human design intake handles unsupported changes. Browser push activation would require HTTPS, service-worker registration, a VAPID key pair protected as application secrets, expiring push subscriptions and explicit user consent.
+
+This implementation does not sell credits, take Stripe payments, grant digital downloads, or calculate actual manufacturing profit. Production verification of the provider contracts requires provisioned provider accounts, an active encrypted key, enabled spending limits and a controlled provider verification window. SMTP delivery requires a real configured mail relay.

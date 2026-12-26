@@ -1,0 +1,361 @@
+use super::*;
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+
+type Point = [f64; 3];
+type Matrix = [[f64; 4]; 4];
+pub(super) type Triangles = Vec<[Point; 3]>;
+const MAX_TRIANGLES: usize = 160_000;
+const INVALID: Error = Error(
+    StatusCode::UNPROCESSABLE_ENTITY,
+    "This model has unsupported or invalid geometry",
+);
+const IDENTITY: Matrix = [
+    [1., 0., 0., 0.],
+    [0., 1., 0., 0.],
+    [0., 0., 1., 0.],
+    [0., 0., 0., 1.],
+];
+
+#[derive(Clone, Deserialize, Serialize)]
+pub(super) struct Geometry {
+    pub dimensions: Point,
+    pub surface_area: f64,
+    pub solid_volume: Option<f64>,
+    pub triangles: usize,
+    pub closed_edges: bool,
+    pub coordinate_units: String,
+}
+
+fn multiply(a: Matrix, b: Matrix) -> Matrix {
+    std::array::from_fn(|col| {
+        std::array::from_fn(|row| (0..4).map(|k| a[k][row] * b[col][k]).sum())
+    })
+}
+fn point(matrix: Matrix, p: [f32; 3]) -> Point {
+    std::array::from_fn(|r| {
+        matrix[3][r] + (0..3).map(|c| matrix[c][r] * f64::from(p[c])).sum::<f64>()
+    })
+}
+
+fn node_triangles(
+    node: gltf::Node<'_>,
+    blob: &[u8],
+    parent: Matrix,
+    depth: u32,
+    budget: &mut usize,
+    output: &mut Triangles,
+) -> Result<()> {
+    if depth > 48 || *budget == 0 {
+        return Err(INVALID);
+    }
+    *budget -= 1;
+    let matrix = multiply(
+        parent,
+        node.transform().matrix().map(|col| col.map(f64::from)),
+    );
+    if let Some(mesh) = node.mesh() {
+        for primitive in mesh.primitives() {
+            if primitive.mode() != gltf::mesh::Mode::Triangles {
+                return Err(INVALID);
+            }
+            let accessor = primitive.get(&gltf::Semantic::Positions).ok_or(INVALID)?;
+            if accessor.sparse().is_some() || accessor.count() > MAX_TRIANGLES * 3 {
+                return Err(INVALID);
+            }
+            if primitive
+                .indices()
+                .is_some_and(|a| a.sparse().is_some() || a.count() > MAX_TRIANGLES * 3)
+            {
+                return Err(INVALID);
+            }
+            let reader = primitive.reader(|buffer| (buffer.index() == 0).then_some(blob));
+            let positions = reader
+                .read_positions()
+                .ok_or(INVALID)?
+                .map(|p| point(matrix, p))
+                .collect::<Vec<_>>();
+            let indices = reader
+                .read_indices()
+                .map(|indices| indices.into_u32().collect::<Vec<_>>())
+                .unwrap_or_else(|| (0..positions.len() as u32).collect());
+            if indices.len() % 3 != 0 || output.len() + indices.len() / 3 > MAX_TRIANGLES {
+                return Err(INVALID);
+            }
+            for tri in indices.as_chunks::<3>().0 {
+                let get = |i: usize| positions.get(tri[i] as usize).copied().ok_or(INVALID);
+                output.push([get(0)?, get(1)?, get(2)?]);
+            }
+        }
+    }
+    for child in node.children() {
+        node_triangles(child, blob, matrix, depth + 1, budget, output)?;
+    }
+    Ok(())
+}
+
+fn glb(bytes: &[u8]) -> Result<Triangles> {
+    super::super::previews::validate_glb(bytes)?;
+    let gltf = gltf::Gltf::from_slice(bytes).map_err(|_| INVALID)?;
+    let blob = gltf.blob.as_deref().ok_or(INVALID)?;
+    if gltf.buffers().len() != 1 || gltf.buffers().any(|b| b.length() > blob.len()) {
+        return Err(INVALID);
+    }
+    // Guard buffer offsets before any accessor reader touches untrusted bytes.
+    for view in gltf.views() {
+        if view
+            .offset()
+            .checked_add(view.length())
+            .is_none_or(|end| end > blob.len())
+        {
+            return Err(INVALID);
+        }
+    }
+    for accessor in gltf.accessors() {
+        if accessor.sparse().is_some() {
+            return Err(INVALID);
+        }
+        let Some(v) = accessor.view() else {
+            return Err(INVALID);
+        };
+        let stride = v.stride().unwrap_or(accessor.size());
+        let required = accessor
+            .count()
+            .checked_sub(1)
+            .and_then(|n| n.checked_mul(stride))
+            .and_then(|n| n.checked_add(accessor.size()))
+            .and_then(|n| n.checked_add(accessor.offset()));
+        if required.is_none_or(|n| n > v.length()) {
+            return Err(INVALID);
+        }
+    }
+    let root = gltf
+        .default_scene()
+        .or_else(|| gltf.scenes().next())
+        .ok_or(INVALID)?;
+    let mut result = vec![];
+    let mut budget = 4096;
+    for node in root.nodes() {
+        node_triangles(node, blob, IDENTITY, 0, &mut budget, &mut result)?;
+    }
+    Ok(result)
+}
+
+fn stl(bytes: &[u8]) -> Result<Triangles> {
+    if bytes.len() < 84 {
+        return Err(INVALID);
+    }
+    let count = u32::from_le_bytes(bytes[80..84].try_into().unwrap()) as usize;
+    if count == 0 || count > MAX_TRIANGLES || bytes.len() != 84 + 50 * count {
+        return Err(INVALID);
+    }
+    Ok(bytes[84..]
+        .as_chunks::<50>()
+        .0
+        .iter()
+        .map(|row| {
+            std::array::from_fn(|v| {
+                std::array::from_fn(|n| {
+                    let start = 12 + v * 12 + n * 4;
+                    f64::from(f32::from_le_bytes(
+                        row[start..start + 4].try_into().unwrap(),
+                    ))
+                })
+            })
+        })
+        .collect())
+}
+
+fn obj(bytes: &[u8]) -> Result<Triangles> {
+    let text = std::str::from_utf8(bytes).map_err(|_| INVALID)?;
+    let mut vertices = Vec::new();
+    let mut result = Vec::new();
+    for line in text.lines() {
+        if line.len() > 2048 {
+            return Err(INVALID);
+        }
+        let mut tokens = line
+            .split('#')
+            .next()
+            .unwrap_or("")
+            .split_ascii_whitespace();
+        match tokens.next() {
+            Some("v") => {
+                let mut coord = || {
+                    tokens
+                        .next()
+                        .and_then(|n| n.parse::<f64>().ok())
+                        .ok_or(INVALID)
+                };
+                if vertices.len() >= MAX_TRIANGLES * 3 {
+                    return Err(INVALID);
+                }
+                vertices.push([coord()?, coord()?, coord()?]);
+            }
+            Some("f") => {
+                let points = tokens
+                    .map(|s| {
+                        let i = s.split('/').next()?.parse::<i64>().ok()?;
+                        let i = if i < 0 {
+                            vertices.len() as i64 + i
+                        } else {
+                            i - 1
+                        };
+                        vertices.get(usize::try_from(i).ok()?).copied()
+                    })
+                    .collect::<Option<Vec<_>>>()
+                    .ok_or(INVALID)?;
+                if points.len() != 3 || result.len() >= MAX_TRIANGLES {
+                    return Err(INVALID);
+                }
+                result.push([points[0], points[1], points[2]]);
+            }
+            Some("mtllib" | "call") => return Err(INVALID),
+            _ => {}
+        }
+    }
+    Ok(result)
+}
+
+pub(super) fn read(mime: &str, bytes: &[u8]) -> Result<Triangles> {
+    let triangles = match mime {
+        "model/gltf-binary" => glb(bytes)?,
+        "model/stl" => stl(bytes)?,
+        "model/obj" => obj(bytes)?,
+        _ => return Err(INVALID),
+    };
+    if triangles.is_empty()
+        || triangles
+            .iter()
+            .flatten()
+            .flatten()
+            .any(|v| !v.is_finite() || v.abs() > 1e8)
+    {
+        return Err(INVALID);
+    }
+    Ok(triangles)
+}
+
+fn delta(a: Point, b: Point) -> Point {
+    [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
+}
+fn cross(a: Point, b: Point) -> Point {
+    [
+        a[1] * b[2] - a[2] * b[1],
+        a[2] * b[0] - a[0] * b[2],
+        a[0] * b[1] - a[1] * b[0],
+    ]
+}
+fn dot(a: Point, b: Point) -> f64 {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
+
+pub(super) fn analyse(triangles: &Triangles, units: &str) -> Result<Geometry> {
+    let mut min = [f64::INFINITY; 3];
+    let mut max = [f64::NEG_INFINITY; 3];
+    let mut area = 0.;
+    let mut volume = 0.;
+    let mut edges = HashMap::<([i64; 3], [i64; 3]), (u32, i32)>::new();
+    let origin = triangles.first().ok_or(INVALID)?[0];
+    let mut good = true;
+    for [a, b, c] in triangles.iter().copied() {
+        for p in [a, b, c] {
+            for i in 0..3 {
+                min[i] = min[i].min(p[i]);
+                max[i] = max[i].max(p[i]);
+            }
+        }
+        let normal = cross(delta(b, a), delta(c, a));
+        let surface = dot(normal, normal).sqrt() * 0.5;
+        area += surface;
+        good &= surface > 0.;
+        volume += dot(delta(a, origin), cross(delta(b, origin), delta(c, origin))) / 6.;
+        let [a, b, c] = [a, b, c].map(|p| p.map(|x| (x * 1_000_000.).round() as i64));
+        for (u, v) in [(a, b), (b, c), (c, a)] {
+            let ((u, v), sign) = if u < v { ((u, v), 1) } else { ((v, u), -1) };
+            let entry = edges.entry((u, v)).or_default();
+            entry.0 += 1;
+            entry.1 += sign;
+        }
+    }
+    if !area.is_finite() || area <= 0. {
+        return Err(INVALID);
+    }
+    let closed = good
+        && edges
+            .values()
+            .all(|&(count, winding)| count == 2 && winding == 0);
+    Ok(Geometry {
+        dimensions: delta(max, min),
+        surface_area: area,
+        solid_volume: (closed && volume.is_finite() && volume.abs() > 0.).then_some(volume.abs()),
+        triangles: triangles.len(),
+        closed_edges: closed,
+        coordinate_units: units.into(),
+    })
+}
+
+pub(super) fn transform(triangles: &mut Triangles, axes: [f64; 3]) {
+    for point in triangles.iter_mut().flatten() {
+        for (value, factor) in point.iter_mut().zip(axes) {
+            *value *= factor;
+        }
+    }
+}
+
+pub(super) fn encode_glb(triangles: &Triangles) -> Result<Vec<u8>> {
+    let geometry = analyse(triangles, "model units")?;
+    let mut binary = Vec::with_capacity(triangles.len() * 36);
+    let mut min = [f32::INFINITY; 3];
+    let mut max = [f32::NEG_INFINITY; 3];
+    for p in triangles.iter().flatten() {
+        for i in 0..3 {
+            let n = p[i] as f32;
+            min[i] = min[i].min(n);
+            max[i] = max[i].max(n);
+            binary.extend_from_slice(&n.to_le_bytes());
+        }
+    }
+    let mut body=serde_json::to_vec(&json!({
+        "asset":{"version":"2.0"},"scene":0,"scenes":[{"nodes":[0]}],"nodes":[{"mesh":0}],
+        "meshes":[{"primitives":[{"attributes":{"POSITION":0}}]}],"buffers":[{"byteLength":binary.len()}],
+        "bufferViews":[{"buffer":0,"byteLength":binary.len(),"target":34962}],
+        "accessors":[{"bufferView":0,"componentType":5126,"type":"VEC3","count":geometry.triangles*3,"min":min,"max":max}]
+    })).map_err(|_|INVALID)?;
+    while !body.len().is_multiple_of(4) {
+        body.push(b' ');
+    }
+    let mut glb = b"glTF".to_vec();
+    for word in [
+        2,
+        (28 + body.len() + binary.len()) as u32,
+        body.len() as u32,
+        0x4e4f534a,
+    ] {
+        glb.extend_from_slice(&word.to_le_bytes());
+    }
+    glb.extend(body);
+    glb.extend_from_slice(&(binary.len() as u32).to_le_bytes());
+    glb.extend_from_slice(&0x004e4942_u32.to_le_bytes());
+    glb.extend(binary);
+    Ok(glb)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn closed_tetrahedron_volume_and_roundtrip() {
+        let a = [0., 0., 0.];
+        let b = [1., 0., 0.];
+        let c = [0., 1., 0.];
+        let d = [0., 0., 1.];
+        let mesh = vec![[a, c, b], [a, b, d], [b, c, d], [c, a, d]];
+        let g = analyse(&mesh, "mm").unwrap();
+        assert!(g.closed_edges);
+        assert!((g.solid_volume.unwrap() - 1. / 6.).abs() < 1e-9);
+        let roundtrip = read("model/gltf-binary", &encode_glb(&mesh).unwrap()).unwrap();
+        assert_eq!(roundtrip, mesh);
+        assert!(!analyse(&vec![[a, b, c]], "mm").unwrap().closed_edges);
+    }
+}

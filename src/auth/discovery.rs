@@ -107,7 +107,10 @@ async fn detail(State(db): State<PgPool>, Path(slug): Path<String>) -> Result<Js
                    p.height_mm, p.width_mm, p.depth_mm, p.weight_g, p.material, p.color,
                    c.name AS category, EXISTS (
                        SELECT 1 FROM catalog_preview_models m WHERE m.product_id = p.id
-                   ) AS has_preview, (
+                   ) AS has_preview, EXISTS (
+                       SELECT 1 FROM catalog_customization_rules r CROSS JOIN studio_settings s
+                       WHERE r.product_id=p.id AND r.studio_enabled AND s.enabled AND s.catalog
+                   ) AS studio_enabled, (
                        SELECT coalesce(json_agg(item ORDER BY lower(item.name), item.id), '[]')
                        FROM (
                            SELECT v.id, v.name, v.sku, v.price_cents, v.sale_cents, v.image_url,

@@ -1,0 +1,492 @@
+use super::*;
+use axum::{
+    body::Bytes,
+    extract::{DefaultBodyLimit, Path},
+    routing::put,
+};
+use sqlx::FromRow;
+use std::io::Cursor;
+
+pub(super) const MAX_MODEL: usize = 12 * 1024 * 1024;
+const MAX_IMAGE: usize = 2 * 1024 * 1024;
+const INVALID: Error = Error(
+    StatusCode::UNPROCESSABLE_ENTITY,
+    "File type, size, or contents are unsupported",
+);
+
+#[derive(FromRow)]
+pub(super) struct File {
+    pub name: String,
+    pub mime: String,
+    pub contents: Vec<u8>,
+}
+
+pub(super) async fn reference(db: &PgPool, project: Uuid, id: Uuid) -> Result<provider::Reference> {
+    let file:File=sqlx::query_as("SELECT name,mime,contents FROM studio_files WHERE project_id=$1 AND id=$2 AND kind='reference'")
+        .bind(project).bind(id).fetch_optional(db).await?.ok_or(MISSING)?;
+    Ok(provider::Reference {
+        mime: file.mime,
+        bytes: file.contents,
+    })
+}
+
+fn image_check(bytes: &[u8], mime: &str) -> Result<()> {
+    if bytes.len() > MAX_IMAGE {
+        return Err(INVALID);
+    }
+    let guess = image::guess_format(bytes).map_err(|_| INVALID)?;
+    if !matches!(
+        (guess, mime),
+        (image::ImageFormat::Png, "image/png") | (image::ImageFormat::Jpeg, "image/jpeg")
+    ) {
+        return Err(INVALID);
+    }
+    let mut reader = image::ImageReader::with_format(Cursor::new(bytes), guess);
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(2560);
+    limits.max_image_height = Some(2560);
+    limits.max_alloc = Some(32 * 1024 * 1024);
+    reader.limits(limits);
+    reader.decode().map_err(|_| INVALID)?;
+    Ok(())
+}
+
+fn file_type(name: &str) -> Result<&'static str> {
+    if name.len() > 100
+        || name.contains("..")
+        || !name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b" ._-".contains(&b))
+    {
+        return Err(INVALID);
+    }
+    match name
+        .rsplit_once('.')
+        .map(|(_, ext)| ext.to_ascii_lowercase())
+        .as_deref()
+    {
+        Some("png") => Ok("image/png"),
+        Some("jpg" | "jpeg") => Ok("image/jpeg"),
+        Some("glb") => Ok("model/gltf-binary"),
+        Some("stl") => Ok("model/stl"),
+        Some("obj") => Ok("model/obj"),
+        _ => Err(INVALID),
+    }
+}
+
+pub(super) async fn store(
+    tx: &mut Tx<'_>,
+    project: Uuid,
+    id: Uuid,
+    kind: &str,
+    file: File,
+) -> Result<()> {
+    let size: i64 = sqlx::query_scalar(
+        "SELECT s.storage_bytes-coalesce((SELECT sum(octet_length(f.contents)) FROM studio_files f
+         JOIN studio_projects p ON p.id=f.project_id WHERE p.user_id=base.user_id),0)
+         FROM studio_projects base CROSS JOIN studio_settings s WHERE base.id=$1",
+    )
+    .bind(project)
+    .fetch_one(&mut **tx)
+    .await?;
+    if file.contents.len() as i64 > size {
+        return Err(Error(
+            StatusCode::CONFLICT,
+            "The Studio storage limit was reached",
+        ));
+    }
+    sqlx::query(
+        "INSERT INTO studio_files(id,project_id,kind,name,mime,contents) VALUES($1,$2,$3,$4,$5,$6)",
+    )
+    .bind(id)
+    .bind(project)
+    .bind(kind)
+    .bind(file.name)
+    .bind(file.mime)
+    .bind(file.contents)
+    .execute(&mut **tx)
+    .await?;
+    Ok(())
+}
+
+pub(super) async fn version(
+    tx: &mut Tx<'_>,
+    project: &projects::Project,
+    file: Uuid,
+    job: Option<Uuid>,
+    snapshot: Value,
+    geometry: &geometry::Geometry,
+) -> Result<Uuid> {
+    let room:bool=sqlx::query_scalar(
+        "SELECT versions_limit>(SELECT count(*) FROM studio_versions WHERE project_id=$1) FROM studio_settings",
+    ).bind(project.id).fetch_one(&mut **tx).await?;
+    if !room {
+        return Err(Error(
+            StatusCode::CONFLICT,
+            "The model version limit was reached",
+        ));
+    }
+    let id = Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO studio_versions(id,project_id,file_id,parent_id,job_id,snapshot,geometry)
+         VALUES($1,$2,$3,$4,$5,$6::jsonb,$7::jsonb)",
+    )
+    .bind(id)
+    .bind(project.id)
+    .bind(file)
+    .bind(project.active_version)
+    .bind(job)
+    .bind(encode(&snapshot)?)
+    .bind(encode(geometry)?)
+    .execute(&mut **tx)
+    .await?;
+    sqlx::query("UPDATE studio_projects SET active_version=$2,updated_at=now() WHERE id=$1")
+        .bind(project.id)
+        .bind(id)
+        .execute(&mut **tx)
+        .await?;
+    Ok(id)
+}
+
+async fn upload_with(
+    State(db): State<PgPool>,
+    h: HeaderMap,
+    Path(project): Path<Uuid>,
+    bytes: Bytes,
+    staff_upload: bool,
+) -> Result<Response> {
+    origin(&h)?;
+    let (user, kind) = if staff_upload {
+        staff::permission(&db, &h, "studio.review").await?;
+        let user =
+            sqlx::query_scalar("SELECT user_id FROM studio_projects WHERE id=$1 AND state='draft'")
+                .bind(project)
+                .fetch_optional(&db)
+                .await?
+                .ok_or(MISSING)?;
+        (user, "design")
+    } else {
+        (owner(&db, &h).await?, "uploaded")
+    };
+    projects::owned(&db, project, user).await?;
+    let name = clean(
+        h.get("x-file-name")
+            .and_then(|v| v.to_str().ok())
+            .ok_or(INVALID)?,
+        100,
+        false,
+    )?
+    .to_owned();
+    let mime = file_type(&name)?;
+    if h.get("content-type")
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|declared| declared != mime && declared != "application/octet-stream")
+    {
+        return Err(INVALID);
+    }
+    let mut stored = bytes.to_vec();
+    let geom =
+        tokio::task::spawn_blocking(move || -> Result<(Vec<u8>, Option<geometry::Geometry>)> {
+            if mime.starts_with("image/") {
+                image_check(&stored, mime)?;
+                return Ok((stored, None));
+            }
+            let triangles = geometry::read(mime, &stored)?;
+            let output = geometry::analyse(&triangles, "model units")?;
+            if mime != "model/gltf-binary" {
+                stored = geometry::encode_glb(&triangles)?;
+            }
+            Ok((stored, Some(output)))
+        })
+        .await
+        .map_err(|_| UNAVAILABLE)??;
+    let mut tx = db.begin().await?;
+    cart::lock_account(&mut tx, user).await?;
+    let project = projects::lock(&mut tx, project, user).await?;
+    if !staff_upload {
+        let enabled: bool =
+            sqlx::query_scalar("SELECT enabled AND (uploaded_models OR $1) FROM studio_settings")
+                .bind(geom.1.is_none())
+                .fetch_one(&mut *tx)
+                .await?;
+        if !enabled {
+            return Err(UNAVAILABLE);
+        }
+    }
+    if staff_upload && geom.1.is_none() {
+        return Err(INVALID);
+    }
+    let id = Uuid::new_v4();
+    let file_kind = if geom.1.is_none() { "reference" } else { kind };
+    let name = if geom.1.is_some() && mime != "model/gltf-binary" {
+        format!("{}.glb", name.rsplit_once('.').unwrap().0)
+    } else {
+        name
+    };
+    store(
+        &mut tx,
+        project.id,
+        id,
+        file_kind,
+        File {
+            name,
+            mime: if geom.1.is_some() {
+                "model/gltf-binary".into()
+            } else {
+                mime.into()
+            },
+            contents: geom.0,
+        },
+    )
+    .await?;
+    let version_id = if let Some(geometry) = geom.1 {
+        Some(
+            version(
+                &mut tx,
+                &project,
+                id,
+                None,
+                parse(&project.specification)?,
+                &geometry,
+            )
+            .await?,
+        )
+    } else {
+        None
+    };
+    tx.commit().await?;
+    Ok(private(json!({"id":id,"version":version_id})))
+}
+
+async fn customer_upload(
+    state: State<PgPool>,
+    h: HeaderMap,
+    p: Path<Uuid>,
+    b: Bytes,
+) -> Result<Response> {
+    upload_with(state, h, p, b, false).await
+}
+async fn staff_upload(
+    state: State<PgPool>,
+    h: HeaderMap,
+    p: Path<Uuid>,
+    b: Bytes,
+) -> Result<Response> {
+    upload_with(state, h, p, b, true).await
+}
+
+async fn file_response(
+    db: &PgPool,
+    project: Uuid,
+    id: Uuid,
+    owner: Option<Uuid>,
+) -> Result<Response> {
+    let file:File=sqlx::query_as(
+        "SELECT f.name,f.mime,f.contents FROM studio_files f JOIN studio_projects p ON p.id=f.project_id
+         WHERE p.id=$1 AND f.id=$2 AND p.state<>'deleted'
+           AND ($3::uuid IS NULL OR (p.user_id=$3 AND (f.kind IN ('reference','uploaded') OR EXISTS (
+              SELECT 1 FROM studio_versions v JOIN studio_reviews r ON r.id=(SELECT max(id) FROM studio_reviews WHERE version_id=v.id)
+              WHERE v.file_id=f.id AND r.decision='approved'))))",
+    ).bind(project).bind(id).bind(owner).fetch_optional(db).await?.ok_or(MISSING)?;
+    Ok((
+        [
+            ("content-type", file.mime.as_str()),
+            ("cache-control", "private, no-store"),
+            ("x-content-type-options", "nosniff"),
+            ("content-disposition", "inline"),
+        ],
+        file.contents,
+    )
+        .into_response())
+}
+async fn customer_file(
+    State(db): State<PgPool>,
+    h: HeaderMap,
+    Path((project, id)): Path<(Uuid, Uuid)>,
+) -> Result<Response> {
+    file_response(&db, project, id, Some(owner(&db, &h).await?)).await
+}
+async fn staff_file(
+    State(db): State<PgPool>,
+    h: HeaderMap,
+    Path((project, id)): Path<(Uuid, Uuid)>,
+) -> Result<Response> {
+    staff::permission(&db, &h, "studio.review").await?;
+    file_response(&db, project, id, None).await
+}
+
+async fn remove(
+    State(db): State<PgPool>,
+    h: HeaderMap,
+    Path((project, id)): Path<(Uuid, Uuid)>,
+) -> Result<StatusCode> {
+    origin(&h)?;
+    let user = owner(&db, &h).await?;
+    let mut tx = db.begin().await?;
+    projects::lock(&mut tx, project, user).await?;
+    let removed=sqlx::query(
+        "DELETE FROM studio_files f WHERE project_id=$1 AND id=$2 AND kind='reference' AND NOT EXISTS(
+         SELECT 1 FROM studio_jobs j WHERE j.project_id=f.project_id AND
+          j.snapshot->'references' @> jsonb_build_array(jsonb_build_object('id',f.id::text)))",
+    ).bind(project).bind(id).execute(&mut *tx).await?;
+    if removed.rows_affected() != 1 {
+        return Err(CHANGED);
+    }
+    tx.commit().await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn restore(
+    State(db): State<PgPool>,
+    h: HeaderMap,
+    Path((project, id)): Path<(Uuid, Uuid)>,
+) -> Result<StatusCode> {
+    origin(&h)?;
+    let user = owner(&db, &h).await?;
+    let changed=sqlx::query(
+        "UPDATE studio_projects p SET active_version=v.id,
+           specification=coalesce(v.snapshot->'specification',v.snapshot),revision=revision+1,updated_at=now()
+         FROM studio_versions v WHERE p.id=$1 AND p.user_id=$2 AND p.state='draft'
+           AND v.project_id=p.id AND v.id=$3",
+    ).bind(project).bind(user).bind(id).execute(&db).await?;
+    if changed.rows_affected() != 1 {
+        return Err(MISSING);
+    }
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(Deserialize)]
+struct Scale {
+    width_mm: i32,
+    height_mm: i32,
+    depth_mm: i32,
+}
+
+async fn resize(
+    State(db): State<PgPool>,
+    h: HeaderMap,
+    Path((project, id)): Path<(Uuid, Uuid)>,
+    Json(input): Json<Scale>,
+) -> Result<Response> {
+    origin(&h)?;
+    let user = owner(&db, &h).await?;
+    let target = [input.width_mm, input.height_mm, input.depth_mm];
+    if target.iter().any(|x| !(1..=10_000).contains(x)) {
+        return Err(bad());
+    }
+    let file:File=sqlx::query_as(
+        "SELECT f.name,f.mime,f.contents FROM studio_versions v JOIN studio_files f ON f.id=v.file_id
+         JOIN studio_projects p ON p.id=v.project_id
+         WHERE p.id=$1 AND v.id=$2 AND p.user_id=$3 AND p.active_version=v.id AND p.state='draft'
+         AND (SELECT decision FROM studio_reviews WHERE version_id=v.id ORDER BY id DESC LIMIT 1)='approved'",
+    ).bind(project).bind(id).bind(user).fetch_optional(&db).await?.ok_or(MISSING)?;
+    let (contents, geometry) = tokio::task::spawn_blocking(move || -> Result<_> {
+        let mut triangles = geometry::read(&file.mime, &file.contents)?;
+        let model = geometry::analyse(&triangles, "model units")?;
+        if model.dimensions.iter().any(|n| *n <= 0.) {
+            return Err(INVALID);
+        }
+        let ratio = std::array::from_fn(|i| f64::from(target[i]) / model.dimensions[i]);
+        geometry::transform(&mut triangles, ratio);
+        Ok((
+            geometry::encode_glb(&triangles)?,
+            geometry::analyse(&triangles, "mm")?,
+        ))
+    })
+    .await
+    .map_err(|_| UNAVAILABLE)??;
+    let mut tx = db.begin().await?;
+    cart::lock_account(&mut tx, user).await?;
+    let p = projects::lock(&mut tx, project, user).await?;
+    if p.active_version != Some(id) {
+        return Err(CHANGED);
+    }
+    let mut spec = parse(&p.specification)?;
+    for (name, n) in ["width_mm", "height_mm", "depth_mm"]
+        .into_iter()
+        .zip(target)
+    {
+        spec[name] = json!(n);
+    }
+    let file = Uuid::new_v4();
+    store(
+        &mut tx,
+        project,
+        file,
+        "design",
+        File {
+            name: "Scaled model.glb".into(),
+            mime: "model/gltf-binary".into(),
+            contents,
+        },
+    )
+    .await?;
+    let version = version(&mut tx, &p, file, None, spec.clone(), &geometry).await?;
+    sqlx::query(
+        "UPDATE studio_projects SET specification=$2::jsonb,revision=revision+1 WHERE id=$1",
+    )
+    .bind(project)
+    .bind(encode(&spec)?)
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(private(json!({"version":version})))
+}
+
+pub(super) async fn cleanup(db: &PgPool) -> Result<()> {
+    let mut tx = db.begin().await?;
+    let ids: Vec<Uuid> = sqlx::query_scalar(
+        "SELECT p.id FROM studio_projects p CROSS JOIN studio_settings s
+         WHERE p.state='deleted' AND p.updated_at<now()-make_interval(days=>s.retention_days)
+         AND p.title<>'Deleted project'
+         AND NOT EXISTS(SELECT 1 FROM studio_service_requests WHERE project_id=p.id)
+         ORDER BY p.updated_at LIMIT 5 FOR UPDATE OF p SKIP LOCKED",
+    )
+    .fetch_all(&mut *tx)
+    .await?;
+    if !ids.is_empty() {
+        for query in [
+            "UPDATE studio_projects SET active_version=NULL,specification='{}',summary='',catalog_snapshot=NULL,title='Deleted project' WHERE id=ANY($1)",
+            "DELETE FROM studio_reviews WHERE version_id IN (SELECT id FROM studio_versions WHERE project_id=ANY($1))",
+            "DELETE FROM studio_versions WHERE project_id=ANY($1)",
+            "DELETE FROM studio_files WHERE project_id=ANY($1)",
+            "DELETE FROM studio_messages WHERE project_id=ANY($1)",
+        ] {
+            sqlx::query(query).bind(&ids).execute(&mut *tx).await?;
+        }
+        sqlx::query("UPDATE studio_jobs SET snapshot='{}',details=NULL WHERE project_id=ANY($1)")
+            .bind(&ids)
+            .execute(&mut *tx)
+            .await?;
+    }
+    tx.commit().await?;
+    Ok(())
+}
+
+pub(super) fn routes() -> Router<PgPool> {
+    Router::new()
+        .route(
+            "/api/studio/projects/{project}/files",
+            put(customer_upload).layer(DefaultBodyLimit::max(MAX_MODEL)),
+        )
+        .route(
+            "/api/admin/studio/projects/{project}/files",
+            put(staff_upload).layer(DefaultBodyLimit::max(MAX_MODEL)),
+        )
+        .route(
+            "/api/studio/projects/{project}/files/{id}",
+            get(customer_file).delete(remove),
+        )
+        .route(
+            "/api/admin/studio/projects/{project}/files/{id}",
+            get(staff_file),
+        )
+        .route(
+            "/api/studio/projects/{project}/versions/{id}/restore",
+            post(restore),
+        )
+        .route(
+            "/api/studio/projects/{project}/versions/{id}/resize",
+            post(resize),
+        )
+}

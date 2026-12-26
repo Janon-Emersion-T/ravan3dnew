@@ -18,7 +18,7 @@ fn embeds_resources(document: &Value) -> bool {
     }
 }
 
-fn validate_glb(bytes: &[u8]) -> Result<()> {
+pub(super) fn validate_glb(bytes: &[u8]) -> Result<()> {
     let invalid = || {
         Error(
             StatusCode::UNPROCESSABLE_ENTITY,

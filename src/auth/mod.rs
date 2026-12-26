@@ -11,6 +11,8 @@ mod previews;
 pub(crate) use orders::worker as commerce_worker;
 mod recovery;
 mod staff;
+mod studio;
+pub(crate) use studio::worker as studio_worker;
 mod variants;
 use argon2::{
     Argon2, PasswordHasher, PasswordVerifier,
@@ -293,6 +295,7 @@ pub fn routes(db: PgPool) -> Router {
         .merge(checkout::routes())
         .merge(customize::routes())
         .merge(previews::routes())
+        .merge(studio::routes(db.clone()))
         .merge(orders::routes())
         .route("/api/admin/roles/{id}/edit", post(finish::edit_role))
         .route("/api/admin/roles/{id}/delete", post(finish::delete_role))

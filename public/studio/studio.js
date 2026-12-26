@@ -1,0 +1,425 @@
+import { $, api, button, formAction, jobStates, activeJobs, input, link, methods, modelViewer, money, node, show } from './ui.js';
+
+const root = '/api/studio';
+const path = (id,sub='') => root + '/projects/' + id + sub;
+let config, current, page=1, selecting, viewing, poll, search, editDirty=false;
+let generateKey = crypto.randomUUID();
+let conversationKey = crypto.randomUUID();
+const units = { metric:1, imperial:25.4 };
+const mainFields = [
+    ['product_name','Product name'],['purpose','Intended use'],['material','Material'],
+    ['primary_color','Colour'],['height_mm','Height'],['width_mm','Width'],['depth_mm','Depth'],
+    ['target_weight_g','Target weight'],['quantity','Quantity'],
+];
+const extraFields = [
+    ['category','Category'],['functional_requirements','Functional requirements'],['length_mm','Length'],
+    ['diameter_mm','Diameter'],['thickness_mm','Thickness'],['additional_colors','Additional colours'],
+    ['surface_finish','Finish'],['strength','Strength'],['flexibility','Flexibility'],['load_requirements','Load requirements'],
+    ['infill','Infill'],['layer_quality','Layer quality'],['engraving','Engraving'],['embossing','Embossing'],
+    ['personalized_text','Personalized text'],['logo_reference','Logo reference'],['budget_cents','Budget (CAD)'],['instructions','Additional instructions'],
+];
+const fieldMap = new Map();
+const requestTypes = { professional:'Professional design', manufacturing:'Manufacturing quotation' };
+
+function factor(name, unit) {
+    if (name.endsWith('_mm')) return units[unit];
+    if (name==='target_weight_g') return unit === 'imperial' ? 28.349523125 : 1;
+    if (name==='budget_cents') return 100;
+    return 1;
+}
+function fields() {
+    for (const [list,target] of [[mainFields,'spec-fields'],[extraFields,'extra-fields']]) {
+        for (const [name,title] of list) {
+            const numeric=name.endsWith('_mm')||['target_weight_g','quantity','budget_cents'].includes(name);
+            const multiline=['instructions','functional_requirements'].includes(name);
+            const [label,field]=input(title,numeric?'number':multiline?'textarea':'text',{name});
+            if (numeric) { field.min='0'; field.step='any'; }
+            else field.maxLength=multiline?1200:180;
+            if (multiline) label.className='wide';
+            $(target).append(label);
+            fieldMap.set(name,{field,label,numeric,title});
+        }
+    }
+}
+
+let lastUnit='metric';
+function updateUnits(convert) {
+    const next=$('units').value;
+    for(const [name,entry] of fieldMap){
+        const suffix=name.endsWith('_mm')?(next==='metric'?' (mm)':' (in)')
+            : name==='target_weight_g'?(next==='metric'?' (g)':' (oz)'):'';
+        entry.label.firstChild.textContent=entry.title+suffix;
+        if (convert&&entry.numeric&&entry.field.value){
+            entry.field.value=Number((Number(entry.field.value)*factor(name,lastUnit)/factor(name,next)).toFixed(4));
+        }
+    }
+    lastUnit=next;
+}
+function collectSpec() {
+    const result={};
+    for(const [name,{field,numeric}] of fieldMap){
+        const value=field.value.trim();
+        if(value) result[name]=numeric?Math.round(Number(value)*factor(name,lastUnit)):value;
+    }
+    return result;
+}
+function populateSpec(project){
+    $('specification').elements.title.value=project.title;
+    for(const [name,{field,numeric}] of fieldMap){
+        const value=project.specification[name];
+        field.value=value===undefined?'':numeric?Number((value/factor(name,lastUnit)).toFixed(4)):value;
+    }
+    editDirty=false;
+}
+async function list() {
+    const query=new URLSearchParams({page,q:$('project-search').value,state:$('project-filter').value});
+    const result=await api(root+'/projects?'+query);
+    const items=result.items.map(project=>{
+        const b=button(project.title,()=>select(project.id,true));
+        if(project.id===current?.id) b.setAttribute('aria-current','true');
+        return b;
+    });
+    $('project-list').replaceChildren(...(items.length?items:[node('p','No projects here yet.')]));
+    const paging=[];
+    if(page>1)paging.push(button('Previous',()=>{page--;return list();}));
+    if(result.has_more)paging.push(button('Next',()=>{page++;return list();}));
+    $('project-pages').replaceChildren(...paging);
+}
+function updateCredits(){
+    $('credits').textContent=config.free+' free generations remaining · '+config.granted+' granted credits';
+}
+async function refreshOptions(){
+    config=await api(root);
+    updateCredits();
+}
+function clearViewer(){
+    viewing?.abort();
+    viewing=undefined;
+    $('viewer').replaceChildren();
+    $('viewer').hidden=true;
+    $('version-tools').replaceChildren();
+    $('model-status').textContent='';
+}
+async function select(id,userAction=false){
+    if(userAction&&editDirty&&!confirm('Leave the unsaved specification?')) return;
+    selecting?.abort();
+    const token=new AbortController();
+    selecting=token;
+    try {
+        const project=await api(path(id),{signal:token.signal});
+        if(selecting!==token) return;
+        const previous=current;
+        if(previous?.id!==id) {
+            clearViewer();
+            $('conversation').reset();
+            $('generate').reset();
+            generateKey=crypto.randomUUID();
+        }
+        current=project;
+        if(userAction){
+            const url=new URL(location.href);
+            url.searchParams.delete('product');url.searchParams.delete('variant');url.searchParams.set('project',id);
+            history.replaceState(null,'',url);
+            for(const b of $('project-list').children) b.toggleAttribute('aria-current',b.textContent===project.title);
+        }
+        $('project').hidden=false;$('empty').hidden=true;$('create').hidden=true;
+        if(previous?.id!==id||(!editDirty&&previous?.revision!==project.revision)) populateSpec(project);
+        render(previous?.id!==id);
+    } catch(error){if(error.name!=='AbortError')throw error;}
+}
+async function refresh(){
+    if(current) await select(current.id);
+    await refreshOptions();
+}
+function projectActions(project){
+    const setState=async state=>{
+        if(state==='deleted'&&!confirm('Delete this project and schedule eligible files for removal?'))return;
+        await api(path(project.id,'/state'),{method:'PATCH',body:{state}});
+        if(state==='deleted'){
+            current=null;clearViewer();$('project').hidden=true;$('empty').hidden=false;
+            history.replaceState(null,'','/studio/');
+        } else await select(project.id);
+        await list();
+    };
+    const actions=[
+        button(project.state==='archived'?'Restore project':'Archive project',()=>setState(project.state==='archived'?'draft':'archived')),
+        button('Duplicate specification',async()=>{const data=await api(path(project.id,'/duplicate'),{method:'POST'});await list();await select(data.id,true);}),
+        button('Delete project',()=>setState('deleted')),
+    ];
+    $('project-actions').replaceChildren(...actions);
+}
+function renderMessages(project){
+    const list=$('messages');
+    const signature=project.messages.map(m=>m.id).join();
+    if(list.dataset.signature===signature&&list.dataset.project===project.id)return;
+    list.dataset.signature=signature;list.dataset.project=project.id;
+    const items=project.messages.map(message=>{
+        const element=node('div',undefined,'message '+message.role);
+        const speaker=message.role==='customer'?'You':message.role==='staff'?'Design team':config.assistant_name;
+        element.append(node('small',speaker),document.createTextNode(message.body));
+        return element;
+    });
+    list.replaceChildren(...(items.length?items:[node('p',config.welcome)]));
+    list.scrollTop=list.scrollHeight;
+}
+function files(project, fresh){
+    if(!fresh&&$('file-list').dataset.signature===project.files.map(f=>f.id).join())return;
+    $('file-list').dataset.signature=project.files.map(f=>f.id).join();
+    const list=project.files.map(file=>{
+        const item=node('div',undefined,'record');
+        item.append(link(file.name,path(project.id,'/files/'+file.id)));
+        if(file.kind==='reference'&&project.state==='draft'){
+            item.append(' ',button('Remove',async()=>{
+                await api(path(project.id,'/files/'+file.id),{method:'DELETE'}); await refresh();
+            }));
+        }
+        return item;
+    });
+    $('file-list').replaceChildren(...list);
+    const imageFiles=project.files.filter(f=>f.kind==='reference');
+    $('conversation-files').hidden=imageFiles.length===0;
+    $('conversation-files').replaceChildren(node('legend','Reference images to include'),
+        ...imageFiles.map(f=>{
+            const [label,check]=input(f.name,'checkbox',{name:'reference',value:f.id});
+            label.className='check';check.checked=imageFiles.length===1;return label;
+        }));
+    buildViews(project);
+}
+function buildViews(project) {
+    const choices=project.files.filter(f=>f.kind==='reference');
+    const operation=$('generation-method').value;
+    const views=operation==='image'?['reference']:operation==='multiview'?['front','left','back','right']:[];
+    const previous=Object.fromEntries([...$('views').querySelectorAll('select')].map(s=>[s.name,s.value]));
+    const elements=views.map((name,i)=>{
+        const [label,select]=input(name[0].toUpperCase()+name.slice(1),'select',{name});
+        select.append(new Option('Select a reference',''));
+        for(const file of choices) select.add(new Option(file.name,file.id));
+        select.required=operation==='image'||name==='front';
+        select.value=previous[name]??(select.required?choices[i]?.id??'':'');
+        return label;
+    });
+    $('views').replaceChildren(...elements);
+    $('generation-guidance').textContent=operation==='text'
+        ? 'Tripo uses these instructions to create a new model.'
+        : 'Tripo uses the selected images for geometry. Written instructions are retained for safety review and staff.';
+}
+function jobs(project){
+    const rows=project.jobs.map(job=>{
+        const text=jobStates[job.status]??job.status;
+        const entry=node('div',undefined,'record');
+        entry.append(node('p',(methods[job.operation]??job.operation)+' · '+text));
+        if(activeJobs.has(job.status)){
+            const progress=node('progress');progress.max=100;progress.value=job.progress;
+            progress.setAttribute('aria-label','Generation progress');entry.append(progress);
+        }
+        if(job.status==='queued') entry.append(button('Cancel queued generation',async()=>{
+            await api(path(project.id,'/jobs/'+job.id+'/cancel'),{method:'POST'});await refresh();
+        }));
+        return entry;
+    });
+    $('jobs').replaceChildren(...(rows.length?rows:[node('p','No generations yet.')]));
+}
+function versions(project){
+    const rows=project.versions.map((version,i)=>{
+        const entry=node('div',undefined,'record');
+        const active=version.id===project.active_version;
+        const date=new Date(version.created_at).toLocaleString();
+        entry.append(node('p',(active?'Current · ':'')+date+(version.review?' · '+version.review.decision:'')));
+        if(version.geometry){
+            const geo=version.geometry;
+            entry.append(node('p',geo.triangles+' triangles · '+geo.dimensions.map(n=>Number(n.toFixed(2))).join(' × ')+' '+geo.coordinate_units));
+        }
+        if(version.review?.note) entry.append(node('p',version.review.note));
+        if(version.can_preview) entry.append(button('Preview',async()=>{
+            clearViewer();
+            const controller=new AbortController();viewing=controller;
+            $('viewer').hidden=false;
+            $('model-status').textContent='Loading model…';
+            try{
+                await modelViewer($('viewer'),path(project.id,'/files/'+version.file_id),$('version-tools'),controller.signal);
+                $('model-status').textContent='Visual preview. Review the version status for manufacturing approval.';
+            }catch(error){
+                if(error.name!=='AbortError'){clearViewer();throw error;}
+            }
+        }));
+        if(!active&&project.state==='draft') entry.append(button('Restore specification and version',async()=>{
+            await api(path(project.id,'/versions/'+version.id+'/restore'),{method:'POST'});
+            editDirty=false;await refresh();
+        }));
+        if(i+1<project.versions.length) entry.append(button('Compare dimensions',()=>{
+            const other=project.versions[i+1];
+            const label=v=>v.geometry?.dimensions.map(n=>Number(n.toFixed(2))).join(' × ')??'Unavailable';
+            $('model-status').textContent='Selected version '+label(version)+' · Previous version '+label(other)+' (native units)';
+        }));
+        if(active&&version.can_preview) entry.append(button('Estimate production',async()=>{
+            const estimate=await api(path(project.id,'/versions/'+version.id+'/estimate'));
+            const parts=[money(estimate.total_cents)+' estimated total'];
+            if(estimate.print_minutes!==undefined)parts.push(estimate.print_minutes+' minutes per item');
+            if(estimate.estimated_weight_g!==undefined)parts.push('about '+estimate.estimated_weight_g+' g per item');
+            if(estimate.material_consumption_g!==undefined)parts.push(estimate.material_consumption_g+' g estimated material per item');
+            $('model-status').textContent=parts.join(' · ');
+        }));
+        if(active&&version.review?.decision==='approved'&&project.state==='draft')entry.append(button('Create scaled version',async()=>{
+            const {width_mm,height_mm,depth_mm}=collectSpec();
+            if(!width_mm||!height_mm||!depth_mm)throw new Error('Enter width, height and depth in the specification first.');
+            await api(path(project.id,'/versions/'+version.id+'/resize'),{method:'POST',body:{width_mm,height_mm,depth_mm}});
+            editDirty=false;await refresh();
+        }));
+        return entry;
+    });
+    $('versions').replaceChildren(...(rows.length?rows:[node('p','No model versions yet.')]));
+}
+function services(project){
+    const actions=[];
+    for(const [kind,title] of Object.entries(requestTypes)){
+        if ((kind==='professional'&&!config.professional)||(kind==='manufacturing'&&!project.active_version)||project.state!=='draft') continue;
+        actions.push(button(title,async()=>{await api(path(project.id,'/services'),{method:'POST',body:{kind}});await refresh();}));
+    }
+    $('service-actions').replaceChildren(...actions);
+    const rows=project.requests.map(request=>{
+        const record=node('div',undefined,'record');
+        record.append(node('p',requestTypes[request.kind]+' · '+request.state));
+        const quote=request.quote;
+        if(!quote)return record;
+        record.append(node('p',money(quote.amount_cents)+' · Expires '+new Date(quote.expires_at).toLocaleDateString()),node('p',quote.note));
+        if(!quote.decision&&new Date(quote.expires_at)>new Date()){
+            for(const [name,decision] of [['Accept','accepted'],['Decline','declined'],['Request changes','changes']]){
+                record.append(button(name,async()=>{
+                    await api(root+'/quotes/'+quote.id+'/decision',{method:'POST',body:{decision}});await refresh();
+                }));
+            }
+        }
+        if(quote.decision==='accepted'&&request.kind==='manufacturing')record.append(button('Review collection order',async()=>{
+            const checkout=root+'/quotes/'+quote.id+'/collection';
+            const price=await api(checkout);
+            if(!confirm('Pay '+money(price.total_cents)+' on collection at '+price.location+'?'))return;
+            const order=await api(checkout,{method:'POST',body:{revision:price.revision,total_cents:price.total_cents}});
+            location.assign('/shop/?order='+order.id);
+        }));
+        return record;
+    });
+    $('requests').replaceChildren(...rows);
+}
+function render(fresh) {
+    const project=current;
+    $('project-title').textContent=project.title;
+    $('assistant-name').textContent=config.assistant_name;
+    $('catalog-source').hidden=!project.catalog;
+    if(project.catalog){
+        $('catalog-source').href='/shop/?product='+encodeURIComponent(project.catalog.slug);
+        $('catalog-source').textContent='Original Shop product';
+    }
+    $('specification').querySelector('button').hidden=project.state!=='draft';
+    $('upload').hidden=project.state!=='draft';
+    $('conversation').hidden=project.state!=='draft'||(!config.openai&&!project.requests.length);
+    $('send').textContent=project.requests.length?'Send message to staff':'Send to design assistant';
+    $('generation').hidden=!config.tripo||!config.openai||project.state!=='draft'||!['text','image','multiview'].includes(project.method);
+    if(fresh){
+        const options=['text','image','multiview'].filter(name=>config[name]);
+        $('generation-method').replaceChildren(...options.map(name=>new Option(methods[name],name)));
+        if(options.includes(project.method)) $('generation-method').value=project.method;
+        $('generate').elements.generation_prompt.value=project.specification.product_name??'';
+    }
+    projectActions(project);renderMessages(project);files(project,fresh);jobs(project);versions(project);services(project);
+    if(fresh)buildViews(project);
+}
+async function notifications(){
+    const rows=await api(root+'/notifications');
+    $('notifications').replaceChildren(...rows.map(item=>{
+        const row=node('div',undefined,'record');
+        row.append(node('p',item.body));
+        if(item.project_id)row.append(button('Open project',()=>select(item.project_id,true)));
+        if(!item.read_at)row.append(button('Mark read',async()=>{
+            await api(root+'/notifications/'+item.id+'/read',{method:'POST'});await notifications();
+        }));
+        return row;
+    }));
+}
+function newPanel(on) {
+    $('create').hidden=!on;
+    if(on)$('create').elements.title.focus();
+}
+$('new-project').onclick=()=>newPanel(true);
+$('close-create').onclick=()=>newPanel(false);
+$('units').onchange=()=>updateUnits(true);
+$('project-filter').onchange=()=>{page=1;list().catch(e=>show(e.message));};
+$('project-search').oninput=()=>{clearTimeout(search);search=setTimeout(()=>{page=1;list().catch(e=>show(e.message));},240);};
+$('specification').oninput=()=>{editDirty=true;};
+$('generation-method').onchange=()=>buildViews(current);
+$('generate').oninput=()=>{generateKey=crypto.randomUUID();};
+$('conversation').oninput=()=>{conversationKey=crypto.randomUUID();};
+
+const launch=new URLSearchParams(location.search);
+formAction($('create'),async form=>{
+    const data=Object.fromEntries(new FormData(form));
+    if(launch.get('product')&&data.method==='catalog'){
+        data.product=launch.get('product');data.variant=launch.get('variant');
+    }
+    const created=await api(root+'/projects',{method:'POST',body:data});
+    await list();await select(created.id,true);
+});
+formAction($('specification'),async form=>{
+    await api(path(current.id),{method:'PUT',body:{revision:current.revision,title:form.elements.title.value,specification:collectSpec()}});
+    editDirty=false;await refresh();await list();show('Specification saved.');
+});
+formAction($('upload'),async form=>{
+    await api(path(current.id,'/files'),{method:'PUT',file:$('file').files[0]});
+    form.reset();await refresh();show('Attachment uploaded.');
+});
+formAction($('conversation'),async form=>{
+    const text=form.elements.text.value;
+    if(current.requests.length)await api(path(current.id,'/message'),{method:'POST',body:{body:text}});
+    else {
+        if(editDirty)throw new Error('Save your specification before sending a design message.');
+        await api(path(current.id,'/conversation'),{method:'POST',body:{
+            id:conversationKey,revision:current.revision,text,references:new FormData(form).getAll('reference')
+        }});
+    }
+    form.elements.text.value='';conversationKey=crypto.randomUUID();await refresh();
+});
+formAction($('generate'),async form=>{
+    if(editDirty)throw new Error('Save the specification before generating.');
+    const operation=form.elements.operation.value;
+    const references=[...$('views').querySelectorAll('select')].filter(s=>s.value).map(s=>({id:s.value,view:s.name==='reference'?'front':s.name}));
+    await api(path(current.id,'/generate'),{method:'POST',body:{
+        id:generateKey,revision:current.revision,operation,prompt:form.elements.generation_prompt.value,
+        references,confirmed:form.elements.confirmed.checked,repeat:form.elements.repeat.checked
+    }});
+    form.elements.confirmed.checked=false;form.elements.repeat.checked=false;generateKey=crypto.randomUUID();
+    await refresh();show('Generation queued.');
+});
+formAction($('notification-preferences'),async form=>{
+    await api(root+'/preferences',{method:'POST',body:{completion_email:form.elements.completion_email.checked,
+        failure_email:form.elements.failure_email.checked}});
+    show('Email preferences saved.');
+});
+function suggestions(){
+    $('suggestions').replaceChildren();
+    for(const text of (config.suggested_prompts??'').split(/\r?\n/).map(s=>s.trim()).filter(Boolean).slice(0,6)){
+    $('suggestions').append(button(text,()=>{$('prompt').value=text;$('prompt').focus();}));
+}
+}
+async function init(){
+    fields();updateUnits(false);await refreshOptions();
+    $('workspace').hidden=false;
+    $('welcome').textContent=config.welcome;
+    $('start-guidance').textContent=config.openai?'Start with a description or reference image.':'You can prepare a project and request human design assistance.';
+    const items=Object.entries(methods).filter(([key])=>key!=='catalog'||(config.catalog&&launch.has('product')));
+    const options=items.filter(([key])=>!['upload','professional'].includes(key)||(key==='upload'?config.uploaded_models:config.professional));
+    $('create').elements.method.replaceChildren(...options.map(([value,label])=>new Option(label,value)));
+    $('new-project').hidden=!config.enabled;
+    if(launch.has('product')&&config.catalog){
+        $('create').elements.method.value='catalog';newPanel(true);
+    }
+    suggestions();
+    const preferences=await api(root+'/preferences');
+    for(const [name,value] of Object.entries(preferences))$('notification-preferences').elements[name].checked=value;
+    await Promise.all([list(),notifications()]);
+    if(launch.has('project'))await select(launch.get('project'));
+    poll=setInterval(async()=>{
+        if(!current||document.hidden||!current.jobs.some(j=>activeJobs.has(j.status)))return;
+        try{await refresh();}catch(error){show(error.message);}
+    },6500);
+}
+window.addEventListener('pagehide',()=>{clearInterval(poll);clearViewer();});
+init().catch(error=>show(error.message,true));

@@ -1,0 +1,63 @@
+<!doctype html>
+<html lang="en">
+<head>
+ <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+ <title>AI Control Center | Ravan3D</title>
+ <link rel="icon" href="/favicon.png">
+ <link rel="stylesheet" href="/admin/dashboard.css">
+ <link rel="stylesheet" href="/shop/catalog.css">
+ <link rel="stylesheet" href="/admin/catalog/layout.css">
+ <link rel="stylesheet" href="/admin/studio/studio.css">
+ <script type="importmap">{"imports":{"three":"/assets/vendor/three/build/three.module.js"}}</script>
+ <script src="/auth/admin.js" defer></script>
+ <script src="/admin/studio/studio.js" type="module"></script>
+</head>
+<body class="rv-catalog-admin">
+<aside><img src="/images/branding/logo.png" alt="Ravan3D">
+ <nav aria-label="Administration">
+  <a href="/admin/#dashboard">Dashboard</a><a href="/admin/catalog/">Product management</a>
+  <a href="/admin/commerce/">Collection orders</a><a href="/admin/studio/" aria-current="page">AI Control Center</a>
+  <a href="/admin/#audit">Audit logs</a>
+ </nav>
+</aside>
+<div class="workspace">
+ <header><span id="profile">Checking session…</span><button id="logout">Sign out</button></header>
+ <main class="catalog">
+  <h1>AI Control Center</h1>
+  <p id="studio-status" role="status" tabindex="-1"></p>
+  <section class="studio-admin">
+   <h2>Creation queue</h2>
+   <form id="queue-filters">
+    <label>Search projects or customer email<input name="q" type="search" maxlength="120"></label>
+    <label>Status<select name="state">
+     <option value="">All statuses</option><option>queued</option><option>generating</option><option>review</option>
+     <option>assigned</option><option>quoted</option><option>reconcile</option><option>failed</option>
+    </select></label>
+    <div><button type="submit">Search</button></div>
+   </form>
+   <p id="queue-status" role="status"></p><div id="queue"></div><div id="queue-pages"></div>
+   <article id="project" hidden>
+    <h3 id="project-title"></h3>
+    <div id="project-detail"></div>
+    <div id="viewer-tools"></div><div id="viewer" hidden></div>
+   </article>
+  </section>
+  <details class="studio-admin" id="configuration">
+   <summary>Studio, assistant and provider configuration</summary>
+   <p id="configuration-status" role="status"></p><div id="provider-forms"></div>
+   <h3>Studio settings</h3><form id="settings"></form>
+   <h3>Material and printer estimates</h3><div id="material-list"></div><form id="material"></form>
+   <h3>Professional design pricing</h3><form id="professional"></form>
+  </details>
+  <details class="studio-admin">
+   <summary>Customer allowances and credits</summary>
+   <form id="allowances"></form><form id="grants"></form>
+  </details>
+  <details class="studio-admin">
+   <summary>AI usage and finance</summary>
+   <button id="load-finance" type="button">Load usage</button><div id="finance"></div>
+  </details>
+ </main>
+</div>
+</body>
+</html>

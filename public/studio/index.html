@@ -1,0 +1,115 @@
+<!doctype html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Creation Studio | Ravan3D</title>
+    <link rel="icon" href="/favicon.png">
+    <link rel="stylesheet" href="/css/public-header.css">
+    <link rel="stylesheet" href="/css/public-footer.css">
+    <link rel="stylesheet" href="/studio/studio.css">
+    <script type="importmap">{"imports":{"three":"/assets/vendor/three/build/three.module.js"}}</script>
+    <script src="/js/public-header.js" defer></script>
+    <script src="/studio/studio.js" type="module"></script>
+</head>
+<body class="rv-public">
+<header id="rv-header" class="rv-header">
+    <div class="rv-wrap rv-main">
+        <a class="rv-brand" href="/" aria-label="Ravan3D home"><img src="/images/branding/logo.png" alt="Ravan3D"></a>
+        <button id="rv-toggle" type="button" aria-label="Menu" aria-expanded="false" aria-controls="rv-nav">☰</button>
+        <nav id="rv-nav" class="rv-nav" aria-label="Main navigation">
+            <div class="rv-menu-links"><a href="/">Home</a><a href="/shop/">Shop</a><a href="/studio/" aria-current="page">Creation Studio</a></div>
+            <div class="rv-actions"><a href="/account/" class="rv-account">My Account</a></div>
+        </nav>
+    </div>
+</header>
+<main class="studio">
+    <h1>Creation Studio</h1>
+    <p id="studio-status" role="status" tabindex="-1"></p>
+    <div id="workspace" class="workspace" hidden>
+        <aside class="project-panel" aria-label="Projects">
+            <button id="new-project" type="button" class="primary">New project</button>
+            <label class="search-label">Find a project<input id="project-search" type="search" maxlength="120"></label>
+            <label>Show<select id="project-filter"><option value="draft">Active</option><option value="archived">Archived</option><option value="all">All projects</option></select></label>
+            <nav id="project-list" aria-label="Your projects"></nav>
+            <div id="project-pages" class="actions"></div>
+            <details>
+                <summary>Notifications</summary>
+                <div id="notifications"></div>
+                <form id="notification-preferences">
+                    <label class="check"><input type="checkbox" name="completion_email"> Completion and quotation email</label>
+                    <label class="check"><input type="checkbox" name="failure_email"> Generation failure email</label>
+                    <button type="submit">Save email preferences</button>
+                </form>
+            </details>
+        </aside>
+        <section class="work-panel">
+            <form id="create" class="card compact" hidden>
+                <h2>Start a project</h2>
+                <label>Project name<input name="title" required maxlength="120" placeholder="Desk phone stand"></label>
+                <label>Starting point<select name="method"></select></label>
+                <div class="actions"><button class="primary" type="submit">Create project</button><button id="close-create" type="button">Cancel</button></div>
+            </form>
+            <section id="empty" class="card"><h2>Your design workspace</h2><p id="welcome"></p><p id="start-guidance"></p></section>
+            <section id="project" hidden>
+                <header class="project-heading">
+                    <div><h2 id="project-title"></h2><p id="credits"></p></div>
+                    <details class="project-menu"><summary>Project actions</summary><div id="project-actions"></div></details>
+                </header>
+                <a id="catalog-source" hidden></a>
+                <div class="project-grid">
+                    <section class="card thread">
+                        <h3 id="assistant-name">Design conversation</h3>
+                        <div id="messages" class="messages" role="log" aria-label="Design conversation"></div>
+                        <div id="suggestions" class="actions"></div>
+                        <form id="conversation">
+                            <label id="message-label" for="prompt">Message</label>
+                            <textarea id="prompt" name="text" rows="3" maxlength="3600" placeholder="Describe your design or ask for a change"></textarea>
+                            <fieldset id="conversation-files" hidden><legend>Reference images to include</legend></fieldset>
+                            <div class="actions"><button id="send" type="submit" class="primary">Send to design assistant</button></div>
+                        </form>
+                        <details id="attachments">
+                            <summary>Attachments</summary>
+                            <div id="file-list"></div>
+                            <form id="upload">
+                                <label>Reference image or model<input id="file" type="file" accept=".png,.jpg,.jpeg,.glb,.stl,.obj" required></label>
+                                <button type="submit">Upload privately</button>
+                            </form>
+                        </details>
+                    </section>
+                    <div class="side-stack">
+                        <details class="card" id="spec-panel" open>
+                            <summary>Design specification</summary>
+                            <form id="specification">
+                                <label>Project title<input name="title" maxlength="120" required></label>
+                                <label>Measurement units<select id="units"><option value="metric">Millimetres and grams</option><option value="imperial">Inches and ounces</option></select></label>
+                                <div id="spec-fields" class="spec-fields"></div>
+                                <details><summary>Additional design details</summary><div id="extra-fields" class="spec-fields"></div></details>
+                                <button type="submit">Save specification</button>
+                            </form>
+                        </details>
+                        <section class="card" id="generation" hidden>
+                            <h3>Generate a model</h3>
+                            <form id="generate">
+                                <label>Generation method<select id="generation-method" name="operation"></select></label>
+                                <label>Design instructions<textarea name="generation_prompt" rows="3" maxlength="900"></textarea></label>
+                                <p id="generation-guidance"></p>
+                                <div id="views"></div>
+                                <p>Generation uses one available allowance or credit. Staff review generated files before customer preview.</p>
+                                <label class="check"><input name="confirmed" type="checkbox" required> I confirm this generation and the selected references.</label>
+                                <label class="check"><input name="repeat" type="checkbox"> Generate a fresh result if these inputs were used before</label>
+                                <button type="submit" class="primary">Confirm generation</button>
+                            </form>
+                        </section>
+                        <section class="card"><h3>Generation activity</h3><div id="jobs"></div></section>
+                        <section class="card"><h3>Model versions</h3><div id="versions"></div><div id="version-tools" class="actions"></div><div id="viewer" hidden></div><p id="model-status" role="status"></p></section>
+                        <section class="card"><h3>Design assistance and quotations</h3><div id="service-actions" class="actions"></div><div id="requests"></div></section>
+                    </div>
+                </div>
+            </section>
+        </section>
+    </div>
+</main>
+<footer class="rv-footer"><div class="rv-footer-bottom"><small>Ravan3D · Serving Canada · CAD</small><a href="/shop/">Shop Ravan3D</a></div></footer>
+</body>
+</html>

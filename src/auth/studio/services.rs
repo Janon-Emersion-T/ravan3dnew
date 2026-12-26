@@ -1,0 +1,289 @@
+use super::*;
+use axum::extract::Path;
+
+#[derive(Deserialize)]
+struct Service {
+    kind: String,
+}
+async fn request(
+    State(db): State<PgPool>,
+    h: HeaderMap,
+    Path(project): Path<Uuid>,
+    Json(input): Json<Service>,
+) -> Result<Response> {
+    origin(&h)?;
+    let user = owner(&db, &h).await?;
+    if !matches!(input.kind.as_str(), "professional" | "manufacturing") {
+        return Err(bad());
+    }
+    let mut tx = db.begin().await?;
+    let p = projects::lock(&mut tx, project, user).await?;
+    let permitted:bool=sqlx::query_scalar(
+        "SELECT enabled AND CASE WHEN $1='professional' THEN professional ELSE $2::uuid IS NOT NULL END FROM studio_settings",
+    ).bind(&input.kind).bind(p.active_version).fetch_one(&mut *tx).await?;
+    if !permitted {
+        return Err(UNAVAILABLE);
+    }
+    let id = Uuid::new_v4();
+    let saved:Option<Uuid>=sqlx::query_scalar(
+        "INSERT INTO studio_service_requests(id,project_id,kind,version_id,specification)
+         VALUES($1,$2,$3,$4,$5::jsonb)
+         ON CONFLICT(project_id,kind) WHERE state IN ('requested','assigned','quoted','changes') DO NOTHING RETURNING id",
+    ).bind(id).bind(project).bind(&input.kind).bind(p.active_version).bind(p.specification).fetch_optional(&mut *tx).await?;
+    let result = if let Some(id) = saved {
+        id
+    } else {
+        sqlx::query_scalar(
+            "SELECT id FROM studio_service_requests WHERE project_id=$1 AND kind=$2
+                            AND state IN ('requested','assigned','quoted','changes')",
+        )
+        .bind(project)
+        .bind(input.kind)
+        .fetch_one(&mut *tx)
+        .await?
+    };
+    tx.commit().await?;
+    Ok(private(json!({"id":result})))
+}
+
+#[derive(Deserialize)]
+struct Text {
+    body: String,
+}
+async fn customer_message(
+    State(db): State<PgPool>,
+    h: HeaderMap,
+    Path(id): Path<Uuid>,
+    Json(input): Json<Text>,
+) -> Result<StatusCode> {
+    origin(&h)?;
+    let user = owner(&db, &h).await?;
+    let body = clean(&input.body, 2400, false)?;
+    let mut tx = db.begin().await?;
+    projects::lock(&mut tx, id, user).await?;
+    let open:bool=sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM studio_service_requests WHERE project_id=$1 AND state IN ('requested','assigned','changes','quoted','accepted'))
+          AND (SELECT count(*) FROM studio_messages WHERE project_id=$1 AND role='customer'
+                    AND created_at>now()-interval '1 hour')<30",
+    ).bind(id).fetch_one(&mut *tx).await?;
+    if !open {
+        return Err(CHANGED);
+    }
+    save_message(&mut tx, id, "customer", body).await?;
+    tx.commit().await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+pub(super) async fn save_message(
+    tx: &mut Tx<'_>,
+    project: Uuid,
+    role: &str,
+    text: &str,
+) -> Result<()> {
+    sqlx::query("INSERT INTO studio_messages(id,project_id,role,body) VALUES($1,$2,$3,$4)")
+        .bind(Uuid::new_v4())
+        .bind(project)
+        .bind(role)
+        .bind(text)
+        .execute(&mut **tx)
+        .await?;
+    Ok(())
+}
+
+#[derive(Deserialize)]
+struct Decision {
+    decision: String,
+}
+async fn decide(
+    State(db): State<PgPool>,
+    h: HeaderMap,
+    Path(id): Path<Uuid>,
+    Json(input): Json<Decision>,
+) -> Result<StatusCode> {
+    origin(&h)?;
+    let user = owner(&db, &h).await?;
+    if !matches!(input.decision.as_str(), "accepted" | "declined" | "changes") {
+        return Err(bad());
+    }
+    let mut tx = db.begin().await?;
+    let request:Option<Uuid>=sqlx::query_scalar(
+        "SELECT r.id FROM studio_service_requests r JOIN studio_quotes q ON q.request_id=r.id
+         JOIN studio_projects p ON p.id=r.project_id
+         WHERE q.id=$1 AND p.user_id=$2 AND p.state<>'deleted' AND r.state='quoted' AND q.expires_at>now()
+         AND q.id=(SELECT q2.id FROM studio_quotes q2 WHERE q2.request_id=r.id ORDER BY q2.created_at DESC LIMIT 1)
+         FOR UPDATE OF r",
+    ).bind(id).bind(user).fetch_optional(&mut *tx).await?;
+    let request = request.ok_or(CHANGED)?;
+    sqlx::query("INSERT INTO studio_quote_decisions(quote_id,decision) VALUES($1,$2)")
+        .bind(id)
+        .bind(&input.decision)
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query("UPDATE studio_service_requests SET state=$2 WHERE id=$1")
+        .bind(request)
+        .bind(input.decision)
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(sqlx::FromRow)]
+struct Payable {
+    model: Uuid,
+    amount: i64,
+    snapshot: String,
+    enabled: bool,
+    revision: i64,
+    location: String,
+    instructions: String,
+    tax_basis_points: i32,
+    hold_hours: i32,
+}
+async fn payable(tx: &mut Tx<'_>, id: Uuid, user: Uuid) -> Result<Payable> {
+    sqlx::query_as(
+        "SELECT r.version_id AS model,q.amount_cents AS amount,q.snapshot::text,cp.enabled,cp.revision,
+           cp.location,cp.instructions,cp.tax_basis_points,cp.hold_hours
+         FROM studio_quotes q JOIN studio_service_requests r ON r.id=q.request_id
+         JOIN studio_projects p ON p.id=r.project_id JOIN studio_quote_decisions d ON d.quote_id=q.id
+         CROSS JOIN collection_policy cp
+         WHERE q.id=$1 AND p.user_id=$2 AND r.state='accepted' AND d.decision='accepted'
+         AND q.expires_at>now() AND r.kind='manufacturing' AND r.version_id IS NOT NULL
+         AND (SELECT decision FROM studio_reviews WHERE version_id=r.version_id ORDER BY id DESC LIMIT 1)='approved'
+         FOR SHARE OF cp,r",
+    ).bind(id).bind(user).fetch_optional(&mut **tx).await?.ok_or(MISSING)
+}
+
+fn order_tax(price: &Payable) -> Result<(i64, i64)> {
+    if !price.enabled {
+        return Err(UNAVAILABLE);
+    }
+    let tax = (price.amount * i64::from(price.tax_basis_points) + 5000) / 10000;
+    Ok((tax, price.amount + tax))
+}
+
+async fn payable_preview(
+    State(db): State<PgPool>,
+    h: HeaderMap,
+    Path(id): Path<Uuid>,
+) -> Result<Response> {
+    let user = owner(&db, &h).await?;
+    let mut tx = db.begin().await?;
+    let p = payable(&mut tx, id, user).await?;
+    let (tax, total) = order_tax(&p)?;
+    Ok(private(
+        json!({"subtotal_cents":p.amount,"tax_cents":tax,"total_cents":total,
+        "revision":p.revision,"location":p.location,"instructions":p.instructions,"currency":"CAD"}),
+    ))
+}
+#[derive(Deserialize)]
+struct Confirm {
+    revision: i64,
+    total_cents: i64,
+}
+async fn payable_confirm(
+    State(db): State<PgPool>,
+    h: HeaderMap,
+    Path(id): Path<Uuid>,
+    Json(input): Json<Confirm>,
+) -> Result<Response> {
+    origin(&h)?;
+    let user = owner(&db, &h).await?;
+    let mut tx = db.begin().await?;
+    cart::lock_account(&mut tx, user).await?;
+    if let Some((existing,)) = sqlx::query_as::<_, (Uuid,)>(
+        "SELECT id FROM commerce_orders WHERE user_id=$1 AND studio_quote_id=$2",
+    )
+    .bind(user)
+    .bind(id)
+    .fetch_optional(&mut *tx)
+    .await?
+    {
+        return Ok(private(json!({"id":existing})));
+    }
+    let price = payable(&mut tx, id, user).await?;
+    let (tax, total) = order_tax(&price)?;
+    if input.revision != price.revision || input.total_cents != total {
+        return Err(CHANGED);
+    }
+    let order = Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO commerce_orders(id,user_id,checkout_key,studio_quote_id,payment_method,delivery_method,currency,
+              subtotal_cents,tax_cents,total_cents,policy_revision,tax_basis_points,location,instructions,expires_at)
+         VALUES($1,$2,$1,$3,'cash_on_collection','collection','CAD',$4,$5,$6,$7,$8,$9,$10,now()+make_interval(hours=>$11))",
+    ).bind(order).bind(user).bind(id).bind(price.amount).bind(tax).bind(total).bind(price.revision)
+        .bind(price.tax_basis_points).bind(price.location).bind(price.instructions).bind(price.hold_hours)
+        .execute(&mut *tx).await?;
+    let snapshot = parse(&price.snapshot)?;
+    let line = json!({"name":snapshot["title"],"sku":null,"variant_name":null,"made_to_order":true,
+                  "studio_quote":id,"model_version":price.model,"specification":snapshot["specification"]});
+    sqlx::query(
+        "INSERT INTO commerce_order_lines(id,order_id,studio_version_id,origin,quantity,unit_cents,stock_reserved,specification)
+         VALUES($1,$2,$3,'studio_model',1,$4,false,$5::jsonb)",
+    ).bind(Uuid::new_v4()).bind(order).bind(price.model).bind(price.amount).bind(encode(&line)?).execute(&mut *tx).await?;
+    tx.commit().await?;
+    Ok(private(json!({"id":order})))
+}
+
+async fn estimated(
+    State(db): State<PgPool>,
+    h: HeaderMap,
+    Path((project, version)): Path<(Uuid, Uuid)>,
+) -> Result<Response> {
+    let p = projects::owned(&db, project, owner(&db, &h).await?).await?;
+    let result = estimate::calculate(&db, &p, version).await?;
+    let scope: String = sqlx::query_scalar("SELECT pricing_visibility FROM studio_settings")
+        .fetch_one(&db)
+        .await?;
+    let mut fields = json!({"total_cents":result.total_cents,"currency":"CAD","quantity":result.quantity,
+         "width_mm":result.width_mm,"height_mm":result.height_mm,"depth_mm":result.depth_mm,
+         "estimated_weight_g":result.estimated_weight_g,"print_minutes":result.print_minutes});
+    if scope == "detailed" {
+        fields["model_volume_mm3"] = json!(result.model_volume_mm3);
+        fields["material_consumption_g"] = json!(result.material_consumption_g);
+    }
+    if scope == "total" {
+        fields =
+            json!({"total_cents":result.total_cents,"currency":"CAD","quantity":result.quantity});
+    }
+    Ok(private(fields))
+}
+
+async fn notifications(State(db): State<PgPool>, h: HeaderMap) -> Result<Response> {
+    let owner = owner(&db, &h).await?;
+    let rows:String=sqlx::query_scalar(
+        "SELECT coalesce(json_agg(n),'[]')::text FROM (
+           SELECT id,project_id,event,body,read_at,created_at FROM studio_notifications WHERE user_id=$1
+           ORDER BY created_at DESC LIMIT 50) n",
+    ).bind(owner).fetch_one(&db).await?;
+    Ok(private(parse(&rows)?))
+}
+async fn read_notification(
+    State(db): State<PgPool>,
+    h: HeaderMap,
+    Path(id): Path<Uuid>,
+) -> Result<StatusCode> {
+    origin(&h)?;
+    let owner = owner(&db, &h).await?;
+    sqlx::query("UPDATE studio_notifications SET read_at=coalesce(read_at,now()) WHERE user_id=$1 AND id=$2")
+        .bind(owner).bind(id).execute(&db).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+pub(super) fn routes() -> Router<PgPool> {
+    Router::new()
+        .route("/api/studio/projects/{id}/services", post(request))
+        .route("/api/studio/projects/{id}/message", post(customer_message))
+        .route(
+            "/api/studio/projects/{id}/versions/{version}/estimate",
+            get(estimated),
+        )
+        .route("/api/studio/quotes/{id}/decision", post(decide))
+        .route(
+            "/api/studio/quotes/{id}/collection",
+            get(payable_preview).post(payable_confirm),
+        )
+        .route("/api/studio/notifications", get(notifications))
+        .route(
+            "/api/studio/notifications/{id}/read",
+            post(read_notification),
+        )
+}

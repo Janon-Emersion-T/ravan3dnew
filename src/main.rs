@@ -17,6 +17,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!("PostgreSQL connected; migrations applied");
     tokio::spawn(auth::worker(pool.clone()));
     tokio::spawn(auth::commerce_worker(pool.clone()));
+    tokio::spawn(auth::studio_worker(pool.clone()));
     let auth_routes = auth::routes(pool.clone());
     let app = Router::new()
         .merge(auth_routes)
@@ -41,6 +42,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let bind_addr = std::env::var("BIND_ADDR").unwrap_or_else(|_| "127.0.0.1:3000".to_owned());
     let listener = tokio::net::TcpListener::bind(&bind_addr).await?;
     println!("Ravan3D running at http://{}", listener.local_addr()?);
-    axum::serve(listener, app).await?;
+    axum::serve(
+        listener,
+        app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+    )
+    .await?;
     Ok(())
 }

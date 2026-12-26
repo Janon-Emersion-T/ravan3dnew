@@ -1,0 +1,285 @@
+use super::*;
+use axum::{
+    extract::{Path, Query},
+    routing::patch,
+};
+use sqlx::FromRow;
+
+#[derive(FromRow)]
+pub(super) struct Project {
+    pub id: Uuid,
+    pub method: String,
+    pub revision: i64,
+    pub specification: String,
+    pub summary: String,
+    pub active_version: Option<Uuid>,
+}
+
+pub(super) async fn owned(db: &PgPool, project: Uuid, user: Uuid) -> Result<Project> {
+    sqlx::query_as(
+        "SELECT id,user_id,title,method,state,revision,specification::text AS specification,summary,active_version
+         FROM studio_projects WHERE id=$1 AND user_id=$2 AND state<>'deleted'",
+    ).bind(project).bind(user).fetch_optional(db).await?.ok_or(MISSING)
+}
+
+pub(super) async fn lock(tx: &mut Tx<'_>, project: Uuid, user: Uuid) -> Result<Project> {
+    sqlx::query_as(
+        "SELECT id,user_id,title,method,state,revision,specification::text AS specification,summary,active_version
+         FROM studio_projects WHERE id=$1 AND user_id=$2 AND state='draft' FOR UPDATE",
+    ).bind(project).bind(user).fetch_optional(&mut **tx).await?.ok_or(MISSING)
+}
+
+#[derive(Deserialize)]
+struct NewProject {
+    title: String,
+    method: String,
+    product: Option<Uuid>,
+    variant: Option<Uuid>,
+}
+
+#[derive(Deserialize)]
+struct Search {
+    q: Option<String>,
+    page: Option<i32>,
+    state: Option<String>,
+}
+
+async fn listing(
+    State(db): State<PgPool>,
+    h: HeaderMap,
+    Query(input): Query<Search>,
+) -> Result<Response> {
+    let user = owner(&db, &h).await?;
+    let q = clean(input.q.as_deref().unwrap_or(""), 120, true)?;
+    let page = input.page.unwrap_or(1);
+    let state = input.state.as_deref().unwrap_or("draft");
+    if !(1..=100).contains(&page) || !matches!(state, "draft" | "archived" | "all") {
+        return Err(bad());
+    }
+    let result: String = sqlx::query_scalar(
+        "SELECT coalesce(json_agg(row),'[]')::text FROM
+         (SELECT id,title,method,state,updated_at FROM studio_projects
+          WHERE user_id=$1 AND state<>'deleted' AND ($2='all' OR state=$2)
+          AND strpos(lower(title),lower($3))>0 ORDER BY updated_at DESC,id LIMIT 26 OFFSET $4) row",
+    )
+    .bind(user)
+    .bind(state)
+    .bind(q)
+    .bind((page - 1) * 25)
+    .fetch_one(&db)
+    .await?;
+    let mut rows: Vec<Value> = serde_json::from_str(&result).map_err(|_| UNAVAILABLE)?;
+    let more = rows.len() > 25;
+    rows.truncate(25);
+    Ok(private(
+        json!({"items":rows,"has_more":more&&page<100,"page":page}),
+    ))
+}
+
+async fn new_project(
+    State(db): State<PgPool>,
+    h: HeaderMap,
+    Json(input): Json<NewProject>,
+) -> Result<Response> {
+    origin(&h)?;
+    let user = owner(&db, &h).await?;
+    let title = clean(&input.title, 120, false)?;
+    if !matches!(
+        input.method.as_str(),
+        "text" | "image" | "multiview" | "upload" | "catalog" | "professional"
+    ) || (input.method == "catalog") != input.product.is_some()
+        || (input.variant.is_some() && input.product.is_none())
+    {
+        return Err(bad());
+    }
+    let mut tx = db.begin().await?;
+    cart::lock_account(&mut tx, user).await?;
+    let allowed:bool=sqlx::query_scalar(
+        "SELECT enabled AND CASE $2 WHEN 'catalog' THEN catalog WHEN 'upload' THEN uploaded_models
+           WHEN 'professional' THEN professional ELSE true END
+         AND projects_limit>(SELECT count(*) FROM studio_projects WHERE user_id=$1 AND state<>'deleted')
+         FROM studio_settings",
+    ).bind(user).bind(&input.method).fetch_one(&mut *tx).await?;
+    if !allowed {
+        return Err(UNAVAILABLE);
+    }
+    let catalog: Option<String> = if let Some(product) = input.product {
+        Some(sqlx::query_scalar(
+            "SELECT jsonb_build_object('product_name',o.name,'original_sku',o.sku,'material',o.material,
+                    'height_mm',o.height_mm,'width_mm',o.width_mm,'depth_mm',o.depth_mm,'primary_color',o.color,
+                    'surface_finish',o.finish,'slug',o.slug,
+                    'has_preview',EXISTS(SELECT 1 FROM catalog_preview_models WHERE product_id=o.product_id))::text
+             FROM catalog_sellable_offers o JOIN catalog_customization_rules r ON r.product_id=o.product_id
+             WHERE o.product_id=$1 AND o.variant_id IS NOT DISTINCT FROM $2 AND r.studio_enabled",
+        ).bind(product).bind(input.variant).fetch_optional(&mut *tx).await?.ok_or(MISSING)?)
+    } else {
+        None
+    };
+    let initial = catalog
+        .as_deref()
+        .map(parse)
+        .transpose()?
+        .unwrap_or(json!({}));
+    let mut values = initial;
+    if let Some(fields) = values.as_object_mut() {
+        for field in ["original_sku", "slug", "has_preview"] {
+            fields.remove(field);
+        }
+    }
+    let spec = spec::validate(values)?;
+    let id = Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO studio_projects(id,user_id,title,method,catalog_product,catalog_variant,catalog_snapshot,specification)
+         VALUES($1,$2,$3,$4,$5,$6,$7::jsonb,$8::jsonb)",
+    ).bind(id).bind(user).bind(title).bind(input.method).bind(input.product).bind(input.variant)
+        .bind(catalog).bind(encode(&spec)?).execute(&mut *tx).await?;
+    tx.commit().await?;
+    Ok(private(json!({"id":id})))
+}
+
+pub(super) async fn detail(db: &PgPool, project: Uuid, customer: Option<Uuid>) -> Result<Response> {
+    let row:Option<String>=sqlx::query_scalar(
+        "SELECT jsonb_build_object(
+            'id',p.id,'title',p.title,'method',p.method,'state',p.state,'revision',p.revision,
+            'specification',p.specification,'catalog',p.catalog_snapshot,'catalog_product',p.catalog_product,
+            'active_version',p.active_version,
+            'messages',coalesce((SELECT jsonb_agg(m ORDER BY m.created_at,m.id) FROM (
+                SELECT id,role,body,created_at FROM studio_messages WHERE project_id=p.id ORDER BY created_at DESC,id DESC LIMIT 150) m),'[]'),
+            'files',coalesce((SELECT jsonb_agg(f ORDER BY f.created_at) FROM (
+                SELECT id,name,kind,mime,created_at FROM studio_files WHERE project_id=p.id AND kind IN ('reference','uploaded')) f),'[]'),
+            'jobs',coalesce((SELECT jsonb_agg(j ORDER BY j.created_at DESC) FROM (
+                SELECT id,operation,status,progress,created_at FROM studio_jobs WHERE project_id=p.id ORDER BY created_at DESC LIMIT 30) j),'[]'),
+            'versions',coalesce((SELECT jsonb_agg(v ORDER BY v.created_at DESC) FROM (
+                SELECT x.id,x.parent_id,x.file_id,x.snapshot,x.geometry,x.created_at,
+                       (SELECT jsonb_build_object('decision',r.decision,'note',r.note) FROM studio_reviews r
+                        WHERE r.version_id=x.id ORDER BY r.id DESC LIMIT 1) AS review,
+                       (f.kind='uploaded' OR $2::uuid IS NULL OR EXISTS(
+                           SELECT 1 FROM studio_reviews r WHERE r.id=(SELECT max(id) FROM studio_reviews WHERE version_id=x.id)
+                             AND r.decision='approved')) AS can_preview
+                FROM studio_versions x JOIN studio_files f ON f.id=x.file_id WHERE x.project_id=p.id) v),'[]'),
+            'requests',coalesce((SELECT jsonb_agg(r ORDER BY r.created_at DESC) FROM (
+                SELECT s.id,s.kind,s.state,s.version_id,s.created_at,(SELECT jsonb_build_object(
+                    'id',q.id,'amount_cents',q.amount_cents,'note',q.note,'expires_at',q.expires_at,
+                    'decision',(SELECT decision FROM studio_quote_decisions WHERE quote_id=q.id))
+                    FROM studio_quotes q WHERE q.request_id=s.id ORDER BY q.created_at DESC LIMIT 1) quote
+                FROM studio_service_requests s WHERE s.project_id=p.id ORDER BY s.created_at DESC LIMIT 30) r),'[]')
+           )::text FROM studio_projects p WHERE p.id=$1 AND ($2::uuid IS NULL OR p.user_id=$2) AND p.state<>'deleted'",
+    ).bind(project).bind(customer).fetch_optional(db).await?;
+    Ok(private(parse(&row.ok_or(MISSING)?)?))
+}
+
+async fn get_project(
+    State(db): State<PgPool>,
+    h: HeaderMap,
+    Path(id): Path<Uuid>,
+) -> Result<Response> {
+    detail(&db, id, Some(owner(&db, &h).await?)).await
+}
+
+#[derive(Deserialize)]
+struct Update {
+    revision: i64,
+    title: String,
+    specification: Value,
+}
+async fn edit(
+    State(db): State<PgPool>,
+    h: HeaderMap,
+    Path(id): Path<Uuid>,
+    Json(input): Json<Update>,
+) -> Result<StatusCode> {
+    origin(&h)?;
+    let user = owner(&db, &h).await?;
+    let title = clean(&input.title, 120, false)?;
+    let spec = encode(&spec::validate(input.specification)?)?;
+    let changed=sqlx::query(
+        "UPDATE studio_projects SET title=$3,specification=$4::jsonb,revision=revision+1,updated_at=now()
+         WHERE id=$1 AND user_id=$2 AND state='draft' AND revision=$5",
+    ).bind(id).bind(user).bind(title).bind(spec).bind(input.revision).execute(&db).await?;
+    if changed.rows_affected() != 1 {
+        return Err(CHANGED);
+    }
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(Deserialize)]
+struct Lifecycle {
+    state: String,
+}
+async fn lifecycle(
+    State(db): State<PgPool>,
+    h: HeaderMap,
+    Path(id): Path<Uuid>,
+    Json(input): Json<Lifecycle>,
+) -> Result<StatusCode> {
+    origin(&h)?;
+    let user = owner(&db, &h).await?;
+    if !matches!(input.state.as_str(), "draft" | "archived" | "deleted") {
+        return Err(bad());
+    }
+    let mut tx = db.begin().await?;
+    let updated=sqlx::query(
+        "UPDATE studio_projects p SET state=$3,revision=revision+1,updated_at=now()
+         WHERE id=$1 AND user_id=$2 AND state<>'deleted'
+           AND ($3<>'deleted' OR
+               (NOT EXISTS(SELECT 1 FROM studio_service_requests WHERE project_id=p.id AND state NOT IN ('declined'))
+                AND NOT EXISTS(SELECT 1 FROM studio_jobs WHERE project_id=p.id AND status IN ('queued','submitting','submitted','generating','processing','reconcile'))
+                AND NOT EXISTS(SELECT 1 FROM studio_usage WHERE project_id=p.id AND status='reserved')))",
+    ).bind(id).bind(user).bind(input.state).execute(&mut *tx).await?;
+    if updated.rows_affected() != 1 {
+        return Err(CHANGED);
+    }
+    tx.commit().await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn duplicate(
+    State(db): State<PgPool>,
+    h: HeaderMap,
+    Path(id): Path<Uuid>,
+) -> Result<Response> {
+    origin(&h)?;
+    let user = owner(&db, &h).await?;
+    let mut tx = db.begin().await?;
+    cart::lock_account(&mut tx, user).await?;
+    let target = Uuid::new_v4();
+    let inserted=sqlx::query(
+        "INSERT INTO studio_projects(id,user_id,title,method,catalog_product,catalog_variant,catalog_snapshot,specification,summary,copied_from)
+         SELECT $3,user_id,left(title,110)||' (copy)',method,catalog_product,catalog_variant,catalog_snapshot,specification,summary,id
+         FROM studio_projects p CROSS JOIN studio_settings s WHERE p.id=$1 AND p.user_id=$2 AND p.state<>'deleted'
+         AND s.enabled AND s.projects_limit>(SELECT count(*) FROM studio_projects WHERE user_id=$2 AND state<>'deleted')",
+    ).bind(id).bind(user).bind(target).execute(&mut *tx).await?;
+    if inserted.rows_affected() != 1 {
+        return Err(MISSING);
+    }
+    tx.commit().await?;
+    Ok(private(json!({"id":target})))
+}
+
+async fn options(State(db): State<PgPool>, h: HeaderMap) -> Result<Response> {
+    let user = owner(&db, &h).await?;
+    let mut tx = db.begin().await?;
+    let (free, granted) = cost::allowance(&mut tx, user).await?;
+    let settings:String=sqlx::query_scalar(
+        "SELECT jsonb_build_object('enabled',s.enabled,'professional',s.professional,'catalog',s.catalog,
+          'uploaded_models',s.uploaded_models,'assistant_name',s.assistant_name,'welcome',s.welcome,'pricing',s.pricing_visibility,'suggested_prompts',s.suggested_prompts,
+          'openai',o.enabled AND o.credential_version IS NOT NULL,
+          'tripo',t.enabled AND t.credential_version IS NOT NULL,
+          'text',t.text_enabled,'image',t.image_enabled,'multiview',t.multiview_enabled,
+          'professional_policy',(SELECT to_jsonb(policy)-'singleton' FROM studio_professional_policy policy))::text
+         FROM studio_settings s JOIN studio_providers o ON o.name='openai' JOIN studio_providers t ON t.name='tripo'",
+    ).fetch_one(&mut *tx).await?;
+    let mut output = parse(&settings)?;
+    output["free"] = json!(free);
+    output["granted"] = json!(granted);
+    Ok(private(output))
+}
+
+pub(super) fn routes() -> Router<PgPool> {
+    Router::new()
+        .route("/api/studio", get(options))
+        .route("/api/studio/projects", get(listing).post(new_project))
+        .route("/api/studio/projects/{id}", get(get_project).put(edit))
+        .route("/api/studio/projects/{id}/state", patch(lifecycle))
+        .route("/api/studio/projects/{id}/duplicate", post(duplicate))
+}

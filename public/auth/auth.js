@@ -4,7 +4,7 @@ const form=document.querySelector('form');const message=document.querySelector('
     if (next) {
         try {
             const parsed = new URL(next, location.origin);
-            if (parsed.origin === location.origin && parsed.pathname === '/shop/') {
+            if (parsed.origin === location.origin && ['/shop/', '/studio/'].includes(parsed.pathname)) {
                 target = parsed.pathname + parsed.search;
             }
         } catch {

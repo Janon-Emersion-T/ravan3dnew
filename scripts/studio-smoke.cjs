@@ -1,0 +1,284 @@
+'use strict';
+
+const assert = require('node:assert/strict');
+const { createHash, createHmac, createCipheriv, randomBytes, randomUUID } = require('node:crypto');
+const { execFileSync } = require('node:child_process');
+
+const app = new URL(process.env.STUDIO_SMOKE_ORIGIN ?? 'http://127.0.0.1:43180');
+const db = new URL(process.env.STUDIO_SMOKE_DATABASE_URL ?? 'postgres://ravan_test@127.0.0.1:55432/studio_smoke');
+assert.equal(app.hostname, '127.0.0.1');
+assert.equal(db.hostname, '127.0.0.1');
+assert.equal(db.pathname, '/studio_smoke');
+const psql = process.env.STUDIO_SMOKE_PSQL ?? 'psql';
+
+function sql(statement) {
+    return execFileSync(psql, [db.href, '-X', '-t', '-A', '-q', '-v', 'ON_ERROR_STOP=1', '-c', statement], {
+        encoding: 'utf8',
+    }).trim();
+}
+
+async function call(path, { method = 'GET', body, cookie, status = 200, origin = app.origin, file } = {}) {
+    const headers = { Origin: origin };
+    if (cookie) headers.Cookie = cookie;
+    if (file) {
+        headers['X-File-Name'] = file.name;
+        headers['Content-Type'] = 'application/octet-stream';
+    } else if (body !== undefined) headers['Content-Type'] = 'application/json';
+    const response = await fetch(new URL(path, app), { method, headers,
+        body: file?.bytes ?? (body === undefined ? undefined : JSON.stringify(body)) });
+    const text = await response.text();
+    assert.equal(response.status, status, method + ' ' + path + ' ' + text);
+    return {
+        result: text && response.headers.get('content-type')?.includes('json') ? JSON.parse(text) : text,
+        headers: response.headers,
+    };
+}
+
+async function account() {
+    const email = randomUUID() + '@example.test';
+    const password = 'Isolated Studio test phrase only 123';
+    await call('/api/auth/register', { method: 'POST', body: { email, password, display_name: 'Local smoke customer' }, status: 202 });
+    const id = sql("SELECT id FROM users WHERE email = '" + email + "'");
+    assert.ok(id);
+    const emailBody = sql("SELECT body FROM email_outbox WHERE recipient = '" + email + "' ORDER BY created_at DESC LIMIT 1");
+    const verification = emailBody.match(/#([a-f0-9]{64})\b/)?.[1];
+    assert.ok(verification);
+    await call('/api/auth/verify', { method: 'POST', body: { token: verification }, status: 204 });
+    const response = await call('/api/auth/login', { method: 'POST', body: { email, password } });
+    const cookie = response.headers.get('set-cookie').split(';')[0];
+    const me = await call('/api/auth/me', { cookie });
+    assert.equal(me.result.id, id);
+    return { id, cookie, email, password };
+}
+
+function staffSession() {
+    const id = randomUUID();
+    const token = randomUUID().replaceAll('-', '') + randomUUID().replaceAll('-', '');
+    const hash = createHash('sha256').update(token).digest('hex');
+    sql("INSERT INTO users(id,email,password_hash,display_name,email_verified_at) VALUES('" + id
+        + "','" + id + "@example.test','unused','Fixture administrator',now());"
+        + "INSERT INTO user_roles(user_id,role_id) SELECT '" + id + "',id FROM roles WHERE name='Super Admin';"
+        + "INSERT INTO sessions(id,user_id,token_hash,csrf_hash,expires_at,staff_authenticated) VALUES('"
+        + randomUUID() + "','" + id + "',decode('" + hash + "','hex'),'','infinity',true);");
+    return { id, cookie: 'ravan_session=' + token };
+}
+
+const mesh = Buffer.from([
+    'v 0 0 0','v 10 0 0','v 0 10 0','v 0 0 10','f 1 3 2','f 1 2 4','f 2 3 4','f 3 1 4',
+].join('\n'));
+
+
+async function chromium(customer, staff, project) {
+    const debug = new URL(process.env.STUDIO_SMOKE_BROWSER);
+    assert.equal(debug.hostname, '127.0.0.1');
+    const targets = await (await fetch(new URL('/json/list', debug))).json();
+    const target = targets.find(entry => entry.type === 'page');
+    const socket = new WebSocket(target.webSocketDebuggerUrl);
+    await new Promise((resolve, reject) => {
+        socket.addEventListener('open', resolve, { once: true });
+        socket.addEventListener('error', reject, { once: true });
+    });
+    let sequence = 0;
+    const pending = new Map();
+    socket.addEventListener('message', message => {
+        const packet = JSON.parse(message.data);
+        const resolve = pending.get(packet.id);
+        if (resolve) { pending.delete(packet.id); resolve(packet); }
+    });
+
+    function cdp(method, params = {}) {
+        return new Promise((resolve, reject) => {
+            const id = ++sequence;
+            const timer = setTimeout(() => { pending.delete(id); reject(new Error(method + ' timed out')); }, 8000);
+            pending.set(id, packet => {
+                clearTimeout(timer);
+                if (packet.error) reject(new Error(packet.error.message));
+                else resolve(packet.result);
+            });
+            socket.send(JSON.stringify({ id, method, params }));
+        });
+    }
+
+    async function evaluate(expression) {
+        const response = await cdp('Runtime.evaluate', { expression, returnByValue: true });
+        assert.ok(!response.exceptionDetails, response.exceptionDetails?.text);
+        return response.result.value;
+    }
+
+    async function waitFor(expression) {
+        for (let attempt = 0; attempt < 100; attempt++) {
+            if (await evaluate(expression)) return;
+            await new Promise(resolve => setTimeout(resolve, 100));
+        }
+        throw new Error('Browser condition not met: ' + expression + ' · ' + await evaluate("document.getElementById('studio-status')?.textContent"));
+    }
+
+    async function setSession(account) {
+        const value = account.cookie.split('=')[1];
+        await cdp('Network.setCookie', { name: 'ravan_session', value, url: app.origin, path: '/', httpOnly: true });
+    }
+
+    try {
+        await setSession(customer);
+        await cdp('Page.navigate', { url: app.origin + '/studio/?project=' + project });
+        await waitFor("document.getElementById('project-title')?.textContent === 'Desk tray smoke'");
+        await evaluate("Array.from(document.querySelectorAll('#versions button')).find(b => b.textContent === 'Preview').click()");
+        await waitFor("Boolean(document.querySelector('#viewer canvas')) && document.getElementById('model-status')?.textContent.startsWith('Visual')");
+        await evaluate("Array.from(document.querySelectorAll('#version-tools button')).find(b => b.textContent === 'Projection').click()");
+        await cdp('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 1, mobile: true });
+        await waitFor("document.querySelector('#viewer')?.getBoundingClientRect().width <= 390");
+        await setSession(staff);
+        await cdp('Emulation.clearDeviceMetricsOverride');
+        await cdp('Page.navigate', { url: app.origin + '/admin/studio/' });
+        await waitFor("Array.from(document.querySelectorAll('#queue button')).some(b => b.textContent === 'Desk tray smoke')");
+        await evaluate("document.getElementById('configuration').open = true");
+        await waitFor("document.getElementById('provider-forms')?.textContent.includes('OpenAI')");
+        console.log('Studio browser smoke passed for desktop preview, mobile layout and the administrator console.');
+    } finally {
+        socket.close();
+    }
+}
+
+
+async function recoveryAccount(user) {
+    await call('/api/auth/forgot', { method: 'POST', body: { email: user.email }, status: 202 });
+    const message = sql("SELECT body FROM email_outbox WHERE recipient='" + user.email
+        + "' AND subject LIKE 'Reset%' ORDER BY created_at DESC LIMIT 1");
+    const token = message.match(/#([a-f0-9]{64})\b/)?.[1];
+    assert.ok(token);
+    await call('/api/auth/reset', { method: 'POST', body: { token, password: user.password }, status: 204 });
+    await call('/api/auth/me', { cookie: user.cookie, status: 401 });
+    const loggedIn = await call('/api/auth/login', { method: 'POST', body: { email: user.email, password: user.password } });
+    user.cookie = loggedIn.headers.get('set-cookie').split(';')[0];
+}
+
+async function verifyStaffMfa(staff, buyer) {
+    const testMaster = process.env.STUDIO_SMOKE_MFA_KEY;
+    if (!testMaster) return;
+    const mail = staff.id + '@example.test';
+    const secret = randomBytes(20);
+    const nonce = randomBytes(12);
+    const cipher = createCipheriv('aes-256-gcm', createHash('sha256').update(testMaster).digest(), nonce);
+    const encrypted = Buffer.concat([nonce, cipher.update(secret), cipher.final(), cipher.getAuthTag()]);
+    sql("UPDATE users SET password_hash=(SELECT password_hash FROM users WHERE id='" + buyer.id
+        + "') WHERE id='" + staff.id + "'; INSERT INTO user_mfa(user_id,encrypted_secret,enabled_at) VALUES('"
+        + staff.id + "',decode('" + encrypted.toString('hex') + "','hex'),now());");
+    const challenge = await call('/api/auth/staff/login', { method: 'POST', body: { email: mail, password: buyer.password } });
+    assert.equal(challenge.result.mfa_required, true);
+    const counter = Buffer.alloc(8);
+    counter.writeBigUInt64BE(BigInt(Math.floor(Date.now() / 30000)));
+    const hash = createHmac('sha1', secret).update(counter).digest();
+    const code = String((hash.readUInt32BE(hash[19] & 15) & 0x7fffffff) % 1000000).padStart(6, '0');
+    const verified = await call('/api/auth/staff/login', { method: 'POST', body: { email: mail, password: buyer.password, code } });
+    staff.cookie = verified.headers.get('set-cookie').split(';')[0];
+    await call('/api/auth/staff/login', { method: 'POST', body: { email: mail, password: buyer.password, code }, status: 401 });
+}
+
+async function main() {
+    await call('/api/ready', { status: 204 });
+    await call('/studio/');
+    await call('/admin/studio/');
+    await call('/api/studio', { status: 401 });
+    const customer = await account();
+    const stranger = await account();
+    const staff = staffSession();
+    await recoveryAccount(stranger);
+    await verifyStaffMfa(staff, customer);
+    const cookie = customer.cookie;
+    const admin = staff.cookie;
+    const { result: options } = await call('/api/studio', { cookie });
+    assert.equal(options.free, 1);
+    assert.equal(options.openai, false);
+    assert.equal(options.tripo, false);
+    await call('/api/admin/studio/finance', { cookie, status: 401 });
+    const configured = await call('/api/admin/studio/configuration', { cookie: admin });
+    const policy = configured.result.settings;
+    await call('/api/admin/studio/configuration', { cookie: admin, method: 'POST', status: 204, body: {
+        ...policy, additional_safety_terms: 'offlimits smoke fixture',
+    } });
+    await call('/api/studio/preferences', { cookie, method:'POST', status:204,
+        body:{completion_email:false,failure_email:true} });
+    assert.equal((await call('/api/studio/preferences',{cookie})).result.completion_email,false);
+    if (process.env.STUDIO_SMOKE_MFA_KEY) {
+        const key = 'inert-smoke-openai-fixture';
+        const credentialPath = '/api/admin/studio/providers/openai/credential';
+        await call(credentialPath,{cookie:admin,method:'POST',status:204,body:{key,password:customer.password}});
+        const masked=await call('/api/admin/studio/configuration',{cookie:admin});
+        assert.ok(!JSON.stringify(masked.result).includes(key));
+        assert.equal(masked.result.providers.find(p=>p.name==='openai').credential_configured,true);
+        await call(credentialPath,{cookie:admin,method:'POST',status:204,body:{key:null,password:customer.password}});
+    }
+    const { result: created } = await call('/api/studio/projects', { cookie, method: 'POST',
+        body: { title: 'Desk tray smoke', method: 'upload' } });
+    const path = '/api/studio/projects/' + created.id;
+    await call(path, { cookie: stranger.cookie, status: 404 });
+    await call(path, { cookie, method: 'PUT', status: 403, origin: 'http://127.0.0.1:1',
+        body: { title: 'Invalid origin', revision: 1, specification: {} } });
+    await call(path, { cookie, method: 'PUT', status: 204, body: {
+        title: 'Desk tray smoke', revision: 1, specification: {
+            product_name: 'Desk tray', material: 'PLA Test', height_mm: 80, width_mm: 100, depth_mm: 70, quantity: 2,
+        },
+    } });
+    await call(path + '/conversation',{cookie,method:'POST',status:422,body:{
+        id:randomUUID(),revision:2,text:'offlimits smoke fixture',references:[]
+    }});
+    await call(path + '/files', { cookie, method: 'PUT', status: 422, file: { name: '../unsafe.obj', bytes: mesh } });
+    await call(path + '/files', { cookie, method: 'PUT', status: 422, file: { name: 'invalid.png', bytes: mesh } });
+    const { result: upload } = await call(path + '/files', { cookie, method: 'PUT', file: { name: 'tray.obj', bytes: mesh } });
+    await call(path + '/files/' + upload.id, { cookie: stranger.cookie, status: 404 });
+    await call(path + '/files/' + upload.id, { cookie });
+    await call(path + '/services', { cookie, method: 'POST', body: { kind: 'professional' } });
+    await call(path + '/message', { cookie, method: 'POST', status: 204, body: { body: 'Can a designer check the fit?' } });
+    await call('/api/admin/studio/projects/' + created.id + '/message', { cookie: admin, method: 'POST', status: 204,
+        body: { body: 'We can check the fit before printing.' } });
+    await call('/api/admin/studio/projects/' + created.id + '/versions/' + upload.version + '/review',
+        { cookie: admin, method: 'POST', status: 204, body: { decision: 'approved', note: 'Approved local fixture.' } });
+    await call('/api/admin/studio/materials', { cookie: admin, method: 'POST', status: 204, body: {
+        name: 'PLA Test', enabled: true, density_mg_per_cm3: 1240, cents_per_kg: 2500, speed_mm3_per_minute: 750,
+        printer_cents_hour: 250, labor_cents: 100, setup_cents: 200, shell_microns: 800, infill_percent: 20,
+        support_percent: 5, waste_percent: 5, margin_basis_points: 2000, minimum_cents: 550,
+        printer_width_mm: 250, printer_height_mm: 250, printer_depth_mm: 250,
+    } });
+    const { result: estimate } = await call(path + '/versions/' + upload.version + '/estimate', { cookie });
+    assert.ok(estimate.total_cents >= 550);
+    assert.ok(estimate.estimated_weight_g > 0);
+    const { result: scaled } = await call(path + '/versions/' + upload.version + '/resize', {
+        cookie, method: 'POST', body: { width_mm: 102, height_mm: 80, depth_mm: 70 },
+    });
+    assert.notEqual(scaled.version, upload.version);
+    await call(path + '/versions/' + upload.version + '/restore', { cookie, method: 'POST', status: 204 });
+    const { result: request } = await call(path + '/services', { cookie, method: 'POST', body: { kind: 'manufacturing' } });
+    const { result: quote } = await call('/api/admin/studio/services/' + request.id + '/quote', {
+        cookie: admin, method: 'POST', body: { cents: 3200, note: 'Fixture quote for two units.', days: 10, version: upload.version },
+    });
+    await call('/api/studio/quotes/' + quote.id + '/decision', { cookie, method: 'POST', status: 204, body: { decision: 'accepted' } });
+    await call('/api/admin/commerce/collection', { cookie: admin, method: 'POST', status: 204, body: {
+        enabled: true, tax_basis_points: 500, location: 'Test collection location', instructions: 'Test only', hold_hours: 24,
+    } });
+    const checkout = '/api/studio/quotes/' + quote.id + '/collection';
+    const { result: receipt } = await call(checkout, { cookie });
+    assert.equal(receipt.total_cents, 3360);
+    const body = { revision: receipt.revision, total_cents: receipt.total_cents };
+    const { result: order } = await call(checkout, { cookie, method: 'POST', body });
+    const { result: retry } = await call(checkout, { cookie, method: 'POST', body });
+    assert.equal(order.id, retry.id);
+    const { result: existing } = await call('/api/orders/' + order.id, { cookie });
+    assert.equal(existing.items[0].origin, 'studio_model');
+    await call('/api/orders/' + order.id, { cookie: stranger.cookie, status: 404 });
+    const { result: ledger } = await call('/api/studio', { cookie });
+    assert.equal(ledger.free, 1);
+    await call('/api/admin/studio/customers/' + customer.id, { cookie: admin, method: 'POST', status: 204,
+        body: { free_allowance: 25, daily_micros: null, suspended: false, reason: 'Local acceptance test' } });
+    await call('/api/admin/studio/customers/' + customer.id + '/grants', { cookie: admin, method: 'POST', status: 204,
+        body: { amount: 2, expires_days: 1, reason: 'Local acceptance test' } });
+    const { result: credited } = await call('/api/studio', { cookie });
+    assert.equal(credited.free, 25);
+    assert.equal(credited.granted, 2);
+    const { result: disposable } = await call('/api/studio/projects', { cookie, method: 'POST', body: { title: 'Disposable', method: 'text' } });
+    await call('/api/studio/projects/' + disposable.id + '/state', { cookie, method: 'PATCH', status: 204, body: { state: 'deleted' } });
+    await call('/api/studio/projects/' + disposable.id, { cookie, status: 404 });
+    await call('/api/studio/notifications', { cookie });
+    if (process.env.STUDIO_SMOKE_BROWSER) await chromium(customer, staff, created.id);
+    console.log('Studio HTTP smoke passed with local fixtures. Project ' + created.id);
+}
+main().catch(error => { console.error(error.message); process.exitCode = 1; });

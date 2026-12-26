@@ -1,0 +1,247 @@
+import { $, api, button, formAction, input, jobStates, link, methods, modelViewer, money, node, show } from '/studio/ui.js';
+
+const root='/api/admin/studio';
+const title = name => name.replaceAll('_',' ').replace(/^./,c=>c.toUpperCase());
+const micros = n => 'CAD '+(Number(n??0)/1000000).toFixed(4);
+const controls=(name,values)=>[name,'select',values];
+let configuration, selected, project, viewport, page=1;
+
+function fieldset(form, defs, values={}, submit='Save'){
+    const controls=[];
+    for(const [name,type,choices] of defs){
+        const label=title(name), [box,field]=input(label,type,{name});
+        if(type==='select')for(const value of choices)field.add(new Option(title(value),value));
+        if(type==='checkbox')field.checked=Boolean(values[name]);
+        else field.value=values[name]??'';
+        if(type==='number'){field.step='1';field.min='0';}
+        if(type==='password')field.autocomplete='current-password';
+        controls.push(box);
+    }
+    const submitButton=node('button',submit);submitButton.type='submit';
+    form.replaceChildren(...controls,submitButton);
+}
+function values(form){
+    const body={};
+    for(const field of form.elements){
+        if(!field.name)continue;
+        if(field.type==='checkbox')body[field.name]=field.checked;
+        else if(field.type==='number')body[field.name]=field.value===''?null:Number(field.value);
+        else body[field.name]=field.value===''?null:field.value;
+    }
+    return body;
+}
+function quickForm(defs,action,label,pre={}){
+    const form=node('form');
+    fieldset(form,defs,pre,label);
+    formAction(form,async f=>action(values(f),f));
+    return form;
+}
+async function list(){
+    const filters=new URLSearchParams(new FormData($('queue-filters')));filters.set('page',page);
+    const display=$('queue-status');display.textContent='Loading queue…';
+    try{
+        const response=await api(root+'/projects?'+filters);
+        $('queue').replaceChildren(...response.items.map(item=>{
+            const row=node('article',undefined,'row');
+            row.append(button(item.title,()=>openProject(item)),node('span',item.email),
+                node('span',methods[item.method]??item.method));
+            if(item.job)row.append(node('span',jobStates[item.job.status]??item.job.status));
+            if(item.request)row.append(node('span',title(item.request.kind)+' · '+item.request.state));
+            return row;
+        }));
+        display.textContent=response.items.length?'':'No projects match.';
+        const nav=[];
+        if(page>1)nav.push(button('Previous',()=>{page--;return list();}));
+        if(response.has_more)nav.push(button('Next',()=>{page++;return list();}));
+        $('queue-pages').replaceChildren(...nav);
+    }catch(error){display.textContent=error.message;}
+}
+function clearViewer(){
+    viewport?.abort();viewport=undefined;$('viewer').hidden=true;$('viewer').replaceChildren();$('viewer-tools').replaceChildren();
+}
+function copyCustomer(item){
+    $('allowances').elements.customer.value=item.user_id;
+    $('grants').elements.customer.value=item.user_id;
+    $('allowances').closest('details').open=true;
+    $('allowances').elements.free_allowance.focus();
+}
+async function refreshProject(){
+    if(selected)await openProject(selected);
+    await list();
+}
+async function openProject(item){
+    const id=item.id;
+    if(selected?.id!==id)clearViewer();
+    selected=item;
+    project=await api(root+'/projects/'+id);
+    if(selected.id!==id)return;
+    $('project').hidden=false;$('project-title').textContent=project.title;
+    const area=$('project-detail');
+    const actions=node('div',undefined,'row');
+    actions.append(button('Use this customer in allowances',()=>copyCustomer(item)));
+    area.replaceChildren(actions);
+    if(project.catalog)area.append(link('Original Shop product','/shop/?product='+encodeURIComponent(project.catalog.slug)));
+    const spec=node('dl');
+    for(const [key,value] of Object.entries(project.specification))spec.append(node('dt',title(key)),node('dd',String(value)));
+    if(spec.children.length)area.append(spec);
+    const attachments=node('div');
+    for(const f of project.files)attachments.append(link(f.name,root+'/projects/'+id+'/files/'+f.id),' ');
+    area.append(attachments);
+    const messages=node('div');
+    for(const m of project.messages)messages.append(node('p',title(m.role)+' · '+m.body,'note'));
+    area.append(messages,quickForm([['body','textarea']],async data=>{
+        await api(root+'/projects/'+id+'/message',{method:'POST',body:data});await refreshProject();
+    },'Send customer message'));
+    const upload=node('form');
+    const [label,file]=input('Design revision GLB, STL or OBJ','file',{accept:'.glb,.stl,.obj',required:true});
+    const submit=node('button','Upload revision');submit.type='submit';
+    upload.append(label,submit);area.append(upload);
+    formAction(upload,async()=>{
+        await api(root+'/projects/'+id+'/files',{method:'PUT',file:file.files[0]});await refreshProject();
+    });
+    for(const version of project.versions){
+        const card=node('article');
+        card.append(node('h3','Model '+version.id),node('p',version.review?.decision??'Awaiting review'));
+        if(version.geometry)card.append(node('p',version.geometry.triangles+' triangles · '+version.geometry.dimensions.map(n=>Number(n.toFixed(2))).join(' × ')+' '+version.geometry.coordinate_units));
+        card.append(button('View private model',async()=>{
+            clearViewer();viewport=new AbortController();$('viewer').hidden=false;
+            await modelViewer($('viewer'),root+'/projects/'+id+'/files/'+version.file_id,$('viewer-tools'),viewport.signal);
+        }));
+        card.append(quickForm([controls('decision',['approved','changes','rejected']),['note','textarea']],async data=>{
+            await api(root+'/projects/'+id+'/versions/'+version.id+'/review',{method:'POST',body:data});
+            await refreshProject();
+        },'Save model review'));
+        const digital=node('details');
+        digital.append(node('summary','Digital eligibility'),quickForm([
+            ['enabled','checkbox'],['price_cents','number'],controls('license',['personal','commercial']),
+            ['max_downloads','number'],['entitlement_days','number'],
+        ],async body=>{
+            await api(root+'/versions/'+version.id+'/digital',{method:'POST',body});
+            show('Digital eligibility saved.');
+        },'Save digital policy',{enabled:false,price_cents:0,max_downloads:1,entitlement_days:30}));
+        card.append(digital);area.append(card);
+    }
+    for(const req of project.requests){
+        const block=node('article');block.append(node('h3',title(req.kind)),node('p',req.state));
+        if(req.quote)block.append(node('p',money(req.quote.amount_cents)+' · '+req.quote.note));
+        if(['requested','assigned','changes'].includes(req.state))block.append(quickForm([
+            ['staff_id','text'],['note','textarea'],
+        ],async body=>{await api(root+'/services/'+req.id+'/assign',{method:'POST',body});await refreshProject();},
+        'Assign designer and save internal note',{staff_id:item.request?.assigned_to,note:item.request?.private_note}));
+        if(['requested','assigned','changes','quoted'].includes(req.state)){
+            block.append(quickForm([['cents','number'],['note','textarea'],['days','number'],['version','text']],
+                async body=>{await api(root+'/services/'+req.id+'/quote',{method:'POST',body});await refreshProject();},
+                'Issue quotation',{days:14,version:req.version_id??project.active_version}));
+        }
+        area.append(block);
+    }
+    for (const job of project.jobs.filter(j => j.status === 'failed' && j.credit_state === 'spent')) {
+        area.append(quickForm([['reason','textarea']],async body => {
+            await api(root+'/jobs/'+job.id+'/restore-credit',{method:'POST',body});
+            show('Credit restored. Provider accounting retained.');await refreshProject();
+        },'Restore credit for a confirmed failure'));
+    }
+    for(const job of project.jobs.filter(j=>j.status==='reconcile')){
+        const block=node('article');
+        block.append(node('h3','Reconcile generation '+job.id),quickForm([
+            ['task','text'],['release','checkbox'],['reason','textarea'],
+        ],async body=>{await api(root+'/jobs/'+job.id+'/reconcile',{method:'POST',body});await refreshProject();},
+        'Apply verified provider outcome'));
+        area.append(block);
+    }
+}
+const settingsDefs=[
+    ...['enabled','professional','catalog','uploaded_models','customer_email','failure_email'].map(key=>[key,'checkbox']),
+    ...['free_allowance','projects_limit','versions_limit','storage_bytes','retention_days','queue_limit','concurrency',
+        'project_generations','conversations_per_day'].map(key=>[key,'number']),
+    controls('recurrence',['once','day','week','month','year']),controls('pricing_visibility',['total','basic','detailed']),
+    ['assistant_name','text'],['welcome','textarea'],['instructions','textarea'],['suggested_prompts','textarea'],['additional_safety_terms','textarea'],['admin_email','email']
+];
+const materialDefs=[
+    ['name','text'],['enabled','checkbox'],
+    ...['density_mg_per_cm3','cents_per_kg','speed_mm3_per_minute','printer_cents_hour','labor_cents','setup_cents',
+        'shell_microns','infill_percent','support_percent','waste_percent','margin_basis_points','minimum_cents',
+        'printer_width_mm','printer_height_mm','printer_depth_mm'].map(name=>[name,'number']),
+];
+const serviceDefs=['consultation_cents','hourly_cents','minimum_cents','fixed_cents','included_revisions','revision_cents',
+    'estimated_days'].map(name=>[name,'number']);
+async function config(){
+    const output=$('configuration-status');output.textContent='Loading settings…';
+    try{configuration=await api(root+'/configuration');}
+    catch(error){output.textContent=error.message;return;}
+    output.textContent='Budget values are in millionths of a Canadian dollar.';
+    const providers=[];
+    for(const p of configuration.providers){
+        const provider=node('article');provider.append(node('h3',p.name==='openai'?'OpenAI':'Tripo AI'));
+        provider.append(node('p',p.credential_configured?'Credential configured.':'No credential configured.'));
+        provider.append(quickForm([['enabled','checkbox'],controls('model',configuration.available_models[p.name]),
+            ...['timeout_seconds','retry_limit','daily_micros','monthly_micros','customer_daily_micros','reserve_micros',
+                'input_micros_per_million','output_micros_per_million'].map(name=>[name,'number']),
+            ...(p.name==='tripo'?['text_enabled','image_enabled','multiview_enabled'].map(name=>[name,'checkbox']):[])
+        ],async body=>{
+            await api(root+'/providers/'+p.name,{method:'POST',body:{...p,...body}});
+            show('Provider settings saved.');await config();
+        },'Save provider',p));
+        const cred=quickForm([['key','password'],['password','password']],async(body,form)=>{
+            if(!body.key&&!confirm('Remove the active credential and disable new requests for this provider?'))return;
+            await api(root+'/providers/'+p.name+'/credential',{method:'POST',body});
+            form.reset();show('Credential settings saved.');await config();
+        },'Save or remove credential');
+        cred.elements.key.autocomplete='off';
+        provider.append(node('p','Enter your staff password to replace the key. Leave the key blank to remove it.'),cred,
+            button('Test connection',async()=>{
+                await api(root+'/providers/'+p.name+'/test',{method:'POST'});
+                show('Credential and endpoint check passed.');
+            }));
+        providers.push(provider);
+    }
+    $('provider-forms').replaceChildren(...providers);
+    fieldset($('settings'),settingsDefs,configuration.settings);
+    fieldset($('professional'),serviceDefs,configuration.professional_policy);
+    fieldset($('material'),materialDefs,{enabled:true,shell_microns:800,infill_percent:20});
+    $('material-list').replaceChildren(...configuration.materials.map(m=>button('Edit '+m.name,()=>{
+        fieldset($('material'),materialDefs,m);$('material').elements.name.focus();
+    })));
+}
+formAction($('queue-filters'),async()=>{page=1;await list();});
+formAction($('settings'),async form=>{
+    await api(root+'/configuration',{method:'POST',body:{...values(form),additional_safety_terms:form.elements.additional_safety_terms.value,revision:configuration.settings.revision}});
+    show('Studio settings saved.');await config();
+});
+formAction($('material'),async form=>{await api(root+'/materials',{method:'POST',body:values(form)});show('Material saved.');await config();});
+formAction($('professional'),async form=>{await api(root+'/professional-policy',{method:'POST',body:values(form)});show('Service pricing saved.');});
+fieldset($('allowances'),[['customer','text'],['free_allowance','number'],['daily_micros','number'],['suspended','checkbox'],['reason','textarea']],{},'Save override');
+fieldset($('grants'),[['customer','text'],['amount','number'],['expires_days','number'],['reason','textarea']],{},'Grant credits');
+formAction($('allowances'),async form=>{
+    const {customer,...body}=values(form);
+    await api(root+'/customers/'+encodeURIComponent(customer),{method:'POST',body});show('Customer override saved.');
+});
+formAction($('grants'),async form=>{
+    const {customer,...body}=values(form);
+    await api(root+'/customers/'+encodeURIComponent(customer)+'/grants',{method:'POST',body});show('Credits granted.');
+    form.elements.amount.value='';form.elements.reason.value='';
+});
+$('load-finance').onclick=async()=>{
+    try{
+        const [data,alerts]=await Promise.all([api(root+'/finance'),api(root+'/alerts')]);
+        const table=node('table'), head=node('tr');
+        for(const label of ['Provider','Operation','State','Requests','Estimated CAD','Reserved CAD','Input tokens','Output tokens'])head.append(node('th',label));
+        const header=node('thead');header.append(head);table.append(header);
+        const body=node('tbody');
+        for(const r of data.totals){
+            const row=node('tr');
+            for(const value of [r.provider,r.operation,r.status,r.requests,micros(r.estimated_spend_micros),
+                r.status==='reserved'||r.status==='uncertain'?micros(r.reservation_micros):'—',r.input_tokens??'—',r.output_tokens??'—'])
+                row.append(node('td',String(value)));
+            body.append(row);
+        }
+        table.append(body);
+        const wrap=node('div',undefined,'records');wrap.append(table);
+        const provider=node('ul');
+        for(const r of data.usage.filter(row=>row.provider_cost||row.provider_credits))provider.append(node('li',
+            r.operation+' · '+(r.provider_cost??'—')+' '+(r.provider_currency??'')+' · '+(r.provider_credits??'—')+' provider credits'));
+        $('finance').replaceChildren(node('p','Paid Studio manufacturing revenue '+money(data.revenue)),wrap,provider);
+    }catch(error){show(error.message,true);}
+};
+$('configuration').addEventListener('toggle',()=>{if($('configuration').open&&!configuration)config().catch(e=>show(e.message));});
+list().catch(e=>show(e.message));

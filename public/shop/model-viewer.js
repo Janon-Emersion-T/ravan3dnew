@@ -16,11 +16,16 @@ function release(model) {
     for (const resource of resources) resource.dispose();
 }
 
+const views = {
+    front:[0,0,1], back:[0,0,-1], left:[-1,0,0], right:[1,0,0],
+    top:[0,1,.0001], bottom:[0,-1,.0001],
+};
+
 export async function mount(container, url, signal) {
     const response = await fetch(url, { signal });
     if (!response.ok) throw new Error('Model preview is unavailable.');
     const model = (await new GLTFLoader().parseAsync(await response.arrayBuffer(), '')).scene;
-    let renderer;
+    let renderer, controls, observer, grid, bounds;
     try {
         signal.throwIfAborted();
         renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
@@ -39,37 +44,62 @@ export async function mount(container, url, signal) {
         const key = new THREE.DirectionalLight(0xffffff, 2);
         key.position.set(3, 5, 4);
         scene.add(key);
-        const camera = new THREE.PerspectiveCamera(42, 1, 0.01, 300);
-        camera.position.set(2.2, 1.5, 2.3);
+        grid = new THREE.GridHelper(3, 12, 0x526477, 0xa3b0bd);
+        grid.position.y = -span.y / (2 * max);
+        grid.visible = false;
+        bounds = new THREE.BoxHelper(framed, 0x1379b3);
+        bounds.visible = false;
+        scene.add(grid, bounds);
+
+        const perspective = new THREE.PerspectiveCamera(42, 1, 0.01, 300);
+        const ortho = new THREE.OrthographicCamera(-1, 1, 1, -1, 0.01, 300);
+        const initial = new THREE.Vector3(2.2, 1.5, 2.3);
+        let camera = perspective;
+        camera.position.copy(initial);
         renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
         const canvas = renderer.domElement;
         canvas.tabIndex = 0;
-        canvas.setAttribute('aria-label', '3D product preview. Use arrow keys to move the view.');
+        canvas.setAttribute('aria-label', '3D model. Drag to rotate and use arrow keys to pan.');
         container.replaceChildren(canvas);
-        const controls = new OrbitControls(camera, canvas);
-        controls.enableDamping = false;
+        controls = new OrbitControls(camera, canvas);
         controls.listenToKeyEvents(canvas);
         controls.update();
-        controls.saveState();
 
         const draw = () => renderer.render(scene, camera);
         const size = () => {
             const width = Math.max(1, container.clientWidth);
             const height = Math.max(1, container.clientHeight);
-            camera.aspect = width / height;
-            camera.updateProjectionMatrix();
+            const aspect = width / height;
+            perspective.aspect = aspect;
+            perspective.updateProjectionMatrix();
+            ortho.left = -1.25 * aspect;
+            ortho.right = 1.25 * aspect;
+            ortho.top = 1.25;
+            ortho.bottom = -1.25;
+            ortho.updateProjectionMatrix();
             renderer.setSize(width, height, false);
             draw();
         };
         size();
-        const observer = new ResizeObserver(size);
+        observer = new ResizeObserver(size);
         observer.observe(container);
         controls.addEventListener('change', draw);
 
+        const originalMaterials = new Map();
+        model.traverse(object => {
+            for (const mat of [object.material].flat().filter(Boolean)) {
+                if (mat.color && !originalMaterials.has(mat)) {
+                    originalMaterials.set(mat, [mat.color.clone(), mat.roughness, mat.metalness]);
+                }
+            }
+        });
         function dispose() {
             observer.disconnect();
             controls.dispose();
             release(model);
+            grid.dispose();
+            bounds.geometry.dispose();
+            bounds.material.dispose();
             renderer.dispose();
             canvas.remove();
         }
@@ -81,13 +111,58 @@ export async function mount(container, url, signal) {
                     camera.position.copy(camera.position.normalize().multiplyScalar(Math.max(height, width, depth) * 2.5));
                     controls.update();
                 }
+                grid.position.y = -height * span.y / (2 * max);
+                bounds.update();
                 draw();
             },
-            reset() { controls.reset(); draw(); },
+            direction(view) {
+                const vector = views[view];
+                if (!vector) return;
+                const distance = Math.max(2.5, camera.position.distanceTo(controls.target));
+                controls.target.set(0,0,0);
+                camera.position.set(...vector).normalize().multiplyScalar(distance);
+                controls.update();
+                draw();
+            },
+            projection() {
+                const next = camera === perspective ? ortho : perspective;
+                next.position.copy(camera.position);
+                next.lookAt(controls.target);
+                camera = next;
+                controls.object = next;
+                controls.update();
+                size();
+            },
+            grid() { grid.visible = !grid.visible; draw(); },
+            measurements() { bounds.visible = !bounds.visible; draw(); },
+            appearance(color, finish) {
+                const valid = color && CSS.supports('color', color);
+                for (const [mat,[initialColor,roughness,metalness]] of originalMaterials) {
+                    if (valid) mat.color.setStyle(color);
+                    else mat.color.copy(initialColor);
+                    if (roughness !== undefined) mat.roughness = finish === 'matte' ? .9 : finish === 'gloss' ? .22 : roughness;
+                    if (metalness !== undefined) mat.metalness = finish === 'metal' ? .75 : metalness;
+                }
+                draw();
+            },
+            reset() {
+                controls.target.set(0,0,0);
+                camera.position.copy(initial);
+                camera.zoom = 1;
+                camera.updateProjectionMatrix();
+                controls.update();
+                draw();
+            },
         };
     } catch (error) {
+        observer?.disconnect();
+        controls?.dispose();
+        grid?.dispose();
+        bounds?.geometry.dispose();
+        bounds?.material.dispose();
         release(model);
         renderer?.dispose();
+        renderer?.domElement.remove();
         throw error;
     }
 }
