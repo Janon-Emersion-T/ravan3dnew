@@ -4,6 +4,8 @@ use serde::Serialize;
 use serde_json::Value;
 use sqlx::FromRow;
 
+mod collection;
+
 #[derive(Deserialize, FromRow, Serialize)]
 struct Rules {
     #[serde(default)]
@@ -229,9 +231,10 @@ async fn list(db: &PgPool, user: Option<Uuid>, page: i64) -> Result<Response> {
     let raw: String = sqlx::query_scalar(
         "SELECT coalesce(json_agg(r ORDER BY r.status DESC, r.created_at DESC, r.id), '[]')::text
          FROM (
-            SELECT id, user_id, status, snapshot, quoted_cents, review_note, created_at
-            FROM catalog_customization_requests WHERE ($1::uuid IS NULL OR user_id = $1)
-            ORDER BY status DESC, created_at DESC, id LIMIT 26 OFFSET $2
+            SELECT r.id,r.user_id,r.status,r.snapshot,r.quoted_cents,r.review_note,r.created_at,r.quote_expires_at,
+                (SELECT o.id FROM commerce_orders o WHERE o.user_id=r.user_id AND o.catalog_request_id=r.id) AS order_id
+            FROM catalog_customization_requests r WHERE ($1::uuid IS NULL OR r.user_id=$1)
+            ORDER BY r.status DESC,r.created_at DESC,r.id LIMIT 26 OFFSET $2
          ) r",
     )
     .bind(user)
@@ -269,6 +272,7 @@ async fn staff_list(
 #[derive(Deserialize)]
 struct Review {
     quoted_cents: Option<i64>,
+    validity_days: Option<i32>,
     note: String,
 }
 
@@ -281,6 +285,10 @@ async fn review(
     origin(&h)?;
     let actor = staff::permission(&db, &h, "customization.review").await?;
     let note = input.note.trim();
+    let days = input.validity_days.unwrap_or(14);
+    if !(1..=90).contains(&days) {
+        return Err(bad());
+    }
     if note.is_empty()
         || note.len() > 2_000
         || input
@@ -295,12 +303,26 @@ async fn review(
         "declined"
     };
     let mut tx = db.begin().await?;
-    let changed = sqlx::query(
-        "UPDATE catalog_customization_requests SET status = $3, quoted_cents = $4, review_note = $5,
-                reviewed_by = $6, reviewed_at = now()
-         WHERE user_id = $1 AND id = $2 AND status = 'requested'",
+    sqlx::query_scalar::<_, Uuid>(
+        "SELECT id FROM catalog_customization_requests WHERE user_id=$1 AND id=$2 FOR UPDATE",
     )
-    .bind(user).bind(id).bind(status).bind(input.quoted_cents).bind(note).bind(actor)
+    .bind(user)
+    .bind(id)
+    .fetch_optional(&mut *tx)
+    .await?
+    .ok_or(Error(
+        StatusCode::NOT_FOUND,
+        "Customization request unavailable",
+    ))?;
+    let changed = sqlx::query(
+        "UPDATE catalog_customization_requests r SET status=$3,quoted_cents=$4,review_note=$5,
+                reviewed_by=$6,reviewed_at=now(),
+                quote_expires_at=CASE WHEN $3='quoted' THEN now()+make_interval(days=>$7) END
+         WHERE user_id=$1 AND id=$2 AND (status='requested' OR (status='quoted'
+            AND (quote_expires_at IS NULL OR quote_expires_at<=now())
+            AND NOT EXISTS(SELECT 1 FROM commerce_orders o WHERE o.user_id=r.user_id AND o.catalog_request_id=r.id)))",
+    )
+    .bind(user).bind(id).bind(status).bind(input.quoted_cents).bind(note).bind(actor).bind(days)
     .execute(&mut *tx).await?;
     if changed.rows_affected() != 1 {
         return Err(Error(
@@ -382,6 +404,7 @@ async fn save_rules(
 
 pub(super) fn routes() -> Router<PgPool> {
     Router::new()
+        .merge(collection::routes())
         .route(
             "/api/catalog/customization/{product}",
             get(public_rules).post(preview),

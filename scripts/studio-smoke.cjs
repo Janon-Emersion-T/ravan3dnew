@@ -127,6 +127,9 @@ async function chromium(customer, staff, project) {
         await evaluate("Array.from(document.querySelectorAll('#version-tools button')).find(b => b.textContent === 'Projection').click()");
         await cdp('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 1, mobile: true });
         await waitFor("document.querySelector('#viewer')?.getBoundingClientRect().width <= 390");
+        await cdp('Page.navigate', { url: app.origin + '/account/addresses/' });
+        await waitFor("document.getElementById('address-list')?.textContent.includes('Smoke address')");
+        await waitFor("document.documentElement.scrollWidth <= 390");
         await setSession(staff);
         await cdp('Emulation.clearDeviceMetricsOverride');
         await cdp('Page.navigate', { url: app.origin + '/admin/studio/' });
@@ -178,6 +181,50 @@ async function stripeWebhookSmoke(customer, stranger, staff, order) {
     assert.equal((await call(target,{cookie:customer.cookie})).result.status,'paid');
     const recorded = await call('/api/admin/orders/' + order + '/stripe',{cookie:staff.cookie});
     assert.equal(recorded.result.events.length,1);
+}
+
+async function canadianDelivery(customer,stranger,staff,product) {
+    const cookie=customer.cookie;
+    const admin=staff.cookie;
+    const policy=(await call('/api/admin/commerce/delivery',{cookie:admin})).result.policy;
+    await call('/api/admin/commerce/delivery',{cookie:admin,method:'POST',status:204,body:{
+        ...policy,enabled:true,transfer_instructions:'Fixture bank transfer only',
+    }});
+    await call('/api/admin/commerce/delivery/zones',{cookie:admin,method:'POST',status:204,body:{
+        province:'ON',postal_prefix:'M5V',enabled:true,name:'Fixture delivery',carrier:'Fixture carrier',
+        base_cents:500,per_kg_cents:333,free_from_cents:null,tare_g:100,max_gross_g:1000,
+        length_mm:220,width_mm:180,height_mm:160,padding_mm:10,dim_divisor:5000
+    }});
+    await call('/api/admin/commerce/delivery/taxes',{cookie:admin,method:'POST',status:204,body:{
+        province:'ON',gst_bps:0,hst_bps:1300,pst_bps:0,qst_bps:0,
+        gst_shipping:false,hst_shipping:true,pst_shipping:false,qst_shipping:false,
+    }});
+    const address={label:'Smoke address',recipient:'Fixture recipient',line1:'1 Test Street',city:'Toronto',
+        province:'ON',postal_code:'m5v1a1',is_default:true};
+    const {result:{id}}=await call('/api/account/addresses',{cookie,method:'POST',body:address});
+    await call('/api/account/addresses/'+id,{cookie:stranger.cookie,method:'PUT',body:address,status:404});
+    await call('/api/cart/items/'+product,{cookie,method:'PUT',body:{quantity:1},status:204});
+    const {result:review}=await call('/api/checkout/delivery/quote?shipping='+id,{cookie});
+    assert.equal(review.quote.shipping_address.postal_code,'M5V 1A1');
+    assert.equal(review.quote.shipping_cents,923);
+    assert.equal(review.quote.tax_cents,419);
+    const body={key:randomUUID(),shipping:id,quote_version:review.quote_version};
+    const {result:{id:order}}=await call('/api/checkout/delivery/quote',{cookie,method:'POST',body});
+    const retry=await call('/api/checkout/delivery/quote',{cookie,method:'POST',body});
+    assert.equal(retry.result.id,order);
+    await call('/api/account/addresses/'+id,{cookie,method:'PUT',body:{...address,line1:'2 Test Street'},status:204});
+    await call('/api/orders/'+order,{cookie:stranger.cookie,status:404});
+    const path='/api/admin/orders/'+order;
+    const shipment={carrier:'Fixture carrier',tracking_number:'LOCAL-ORDER',tracking_url:'https://example.test/track/LOCAL-ORDER'};
+    await call(path+'/shipment',{cookie:admin,method:'POST',body:shipment,status:409});
+    await call(path,{cookie:admin,method:'POST',body:'confirm_payment',status:204});
+    await call(path+'/shipment',{cookie:admin,method:'POST',body:shipment,status:204});
+    await call(path+'/shipment/delivered',{cookie:admin,method:'POST',body:{},status:204});
+    const delivered=await call('/api/orders/'+order,{cookie});
+    assert.equal(delivered.result.status,'fulfilled');
+    assert.equal(delivered.result.shipment.status,'delivered');
+    assert.equal(delivered.result.delivery.shipping_address.line1,'1 Test Street');
+    console.log('Canadian delivery smoke passed for tax, address privacy, bank transfer and shipment tracking.');
 }
 
 async function recoveryAccount(user) {
@@ -345,6 +392,23 @@ async function main() {
     assert.equal(sql("SELECT height_mm FROM catalog_products WHERE id='" + product + "'"), '120');
     assert.equal((await call('/api/studio', { cookie })).result.free, 25);
 
+    const customizationId=randomUUID();
+    await call('/api/catalog/customization/'+product+'/requests/'+customizationId,{cookie,method:'POST',status:204,
+        body:{scale_percent:100,quantity:3}});
+    await call('/api/admin/customization/requests/'+customer.id+'/'+customizationId,{cookie:admin,method:'POST',status:204,
+        body:{quoted_cents:1000,note:'Fixture customized batch',validity_days:14}});
+    const catalogQuote='/api/customization/requests/'+customizationId+'/collection';
+    await call(catalogQuote,{cookie:stranger.cookie,status:404});
+    const catalogReview=(await call(catalogQuote,{cookie})).result;
+    const acceptance={revision:catalogReview.revision,quote_version:catalogReview.quote_version,total_cents:catalogReview.total_cents};
+    const customOrder=(await call(catalogQuote,{cookie,method:'POST',body:acceptance})).result;
+    assert.equal((await call(catalogQuote,{cookie,method:'POST',body:acceptance})).result.id,customOrder.id);
+    const ordered=(await call('/api/orders/'+customOrder.id,{cookie})).result;
+    assert.equal(ordered.total_cents,1050);
+    assert.equal(ordered.items.reduce((sum,row)=>sum+row.quantity*row.unit_cents,0),1000);
+    assert.equal(ordered.items[0].origin,'catalog_customized');
+    assert.equal((await call('/api/studio',{cookie})).result.free,25);
+    await canadianDelivery(customer,stranger,staff,product);
     const { result: disposable } = await call('/api/studio/projects', { cookie, method: 'POST', body: { title: 'Disposable', method: 'text' } });
     await call('/api/studio/projects/' + disposable.id + '/state', { cookie, method: 'PATCH', status: 204, body: { state: 'deleted' } });
     await call('/api/studio/projects/' + disposable.id, { cookie, status: 404 });

@@ -4,6 +4,7 @@ This matrix tracks the numbered consolidated brief. A partially delivered sectio
 
 - Studio settings and intake use `src/auth/studio/`, `public/studio/` and `public/admin/studio/`. See [Creation Studio](creation-studio.md) for migrations, provider configuration, permissions and verification.
 - Checkout, payment and refund work uses `src/auth/checkout.rs`, `src/auth/orders.rs`, `src/auth/payments/`, `public/shop/` and `public/admin/commerce/`. See [Collection payments and refunds](checkout-payments.md) for configuration, safety boundaries, dependencies and operator steps.
+- Canadian delivery uses migrations 0017–0018, the shared cart, `src/auth/addresses.rs`, `src/auth/delivery/`, the account address book and Commerce administration. See the [Canadian delivery operator guide](canadian-delivery.md).
 - The Rust tests use local PostgreSQL and loopback providers. The HTTP fixture exercises authenticated commerce and Studio endpoints without a live payment or AI request.
 - The webhook signing secret test uses disposable fixture data. The Stripe connectivity check, hosted redirect, real sandbox webhook delivery and Stripe refund funds movement still require external sandbox verification.
 
@@ -27,14 +28,14 @@ This matrix tracks the numbered consolidated brief. A partially delivered sectio
 | 16. Stripe integration | Incomplete | Signed Checkout events, idempotency, expiry, reconciliation and amount-based sandbox refunds are implemented. Live verification, disputes, subscriptions and other order types remain open. |
 | 17. Payment provider administration | Incomplete | Test toggle, connection check, per-order payment events and reconciliation use Commerce administration. Secrets are deployment-managed. In-app credential rotation and additional settings remain open. |
 | 18. Unified shopping cart | Incomplete | Existing cart supports catalog and variants. Unified custom and digital cart paths remain open. |
-| 19. Direct customized product checkout | Incomplete | Direct checkout for deterministic catalog customizations remains open. |
-| 20. Complete quotation lifecycle | Incomplete | Studio quote acceptance and collection checkout exist. Catalog quote conversion and expanded quotation lifecycle remain open. |
+| 19. Direct customized product checkout | Incomplete | Migration 0019 lets customers accept a current staff catalog customization quote for collection through the shared order and payment records. Immediate checkout before staff approval remains open. |
+| 20. Complete quotation lifecycle | Incomplete | Studio and time-limited catalog quote acceptance convert to collection orders once per quote. Broader quotation negotiations and delivery remain open. |
 | 21. Complete order lifecycle | Incomplete | Collection payment, collection fulfillment, cancellation and expiry exist. Shipping and production states remain open. |
-| 22. Canadian address management | Incomplete | Canadian address book, billing and shipping address snapshots remain open. |
-| 23. Shipping configuration | Incomplete | Collection location and policy exist. Shipping zones, rate rules and carrier methods remain open. |
-| 24. Packaging and shipping weight | Incomplete | Catalog net product weight exists. Package dimensions, gross and dimensional shipping weight remain open. |
-| 25. Canadian tax calculation | Incomplete | Collection rate and immutable tax amounts exist. Jurisdiction, registrations, exemptions and Stripe Tax remain open. |
-| 26. Shipment management | Incomplete | Shipment records, tracking and customer delivery views remain open. |
+| 22. Canadian address management | Incomplete | Canadian address book, default address and immutable shipping and billing snapshots are implemented. External street deliverability validation remains open. |
+| 23. Shipping configuration | Incomplete | Province and postal-prefix zones, manual carrier rates, weight-based rates and free-shipping thresholds are implemented. Carrier rating adapters and local delivery remain open. |
+| 24. Packaging and shipping weight | Incomplete | Configured outer dimensions, gross and dimensional weight, maximum loaded weight and multiple per-unit parcels are implemented. Package consolidation and product-specific packaging remain open. |
+| 25. Canadian tax calculation | Incomplete | Destination GST/HST/PST/QST rules, freight applicability and snapshots are implemented for physical catalog delivery. Optional Stripe sandbox Tax comparison is verified with a mock. Transaction posting, registrations and exemptions remain open. |
+| 26. Shipment management | Incomplete | Staff dispatch and mark paid orders delivered. Customers can see the carrier and tracking. Split shipments and carrier callbacks remain open. |
 | 27. Refund management | Incomplete | Migration 0016 adds cash and Stripe sandbox refund records, caps, history and reconciliation. Line-item and shipping amounts, tax adjustments, customer requests and approval chains remain open. |
 | 28. Financial documents | Incomplete | Downloadable invoices, receipts, PDFs, numbering, branding and credit notes remain open. |
 | 29. Digital product configuration | Incomplete | Private Studio versions support digital eligibility policy. Digital listings and selling remain open. |
@@ -90,7 +91,7 @@ This matrix tracks the numbered consolidated brief. A partially delivered sectio
 | 79. Dynamic service controls | Incomplete | Database-backed Studio availability and isolated Stripe availability exist. Cross-platform controls remain open. |
 | 80. Background job reliability | Incomplete | Persistent Studio generation, expiry and known Stripe Session reconciliation exist. Generalized job control remains open. |
 | 81. Storage management | Incomplete | Private project files, version deletion and retention exist. Expanded storage administration remains open. |
-| 82. Database migrations | Incomplete | Migrations 0014–0016 tested locally. Migrations for remaining domain features remain open. |
+| 82. Database migrations | Incomplete | Migrations 0014–0019 tested locally. Migrations for remaining domain features remain open. |
 | 83. Backend organization | Incomplete | Payments, Stripe adapter and refunds are separate modules. Remaining platform modules remain open. |
 | 84. Future mobile compatibility | Incomplete | Existing JSON interfaces and responsive frontend are preserved. Formal mobile API versioning remains open. |
 | 85. Performance optimization | Incomplete | Existing pagination and lazy preview rendering retained. Comprehensive performance profiling remains open. |
@@ -99,7 +100,7 @@ This matrix tracks the numbered consolidated brief. A partially delivered sectio
 | 88. Existing functionality regression tests | Incomplete | Rust regression suite and authenticated HTTP fixtures exercised. |
 | 89. AI and credit tests | Incomplete | Mocked model and generation lifecycle, budget, idempotency and automatic free allowance eligibility exercised. |
 | 90. Payment tests | Incomplete | Stripe Checkout mock, signature validation, cash transition guard, expiry, duplicate delivery and refund cap exercised. External Stripe, disputes and subscriptions remain open. |
-| 91. Shipping and tax tests | Incomplete | Destination shipping and tax tests await those implementations. |
+| 91. Shipping and tax tests | Incomplete | Local PostgreSQL and HTTP fixtures cover packaging, destination tax, address ownership, stock, dispatch and delivery. External carrier and Stripe Tax verification remains open. |
 | 92. Membership and promotion tests | Incomplete | Membership and promotion tests await those implementations. |
 | 93. Manufacturing tests | Incomplete | Existing geometry, weight and estimate tests exercised. Slicer and production tests remain open. |
 | 94. Inventory tests | Incomplete | Finished-stock reservation and release tested. Raw inventory tests remain open. |
@@ -118,7 +119,7 @@ This matrix tracks the numbered consolidated brief. A partially delivered sectio
 | Scenario | Current evidence |
 | --- | --- |
 | 1. Standard physical product | Catalog cart and cash-on-collection regressions pass. Hosted Stripe Checkout is covered by a loopback provider. External Stripe sandbox confirmation remains open. |
-| 2. Customized catalog product | Deterministic customization estimate tests pass. Direct customized checkout remains open. |
+| 2. Customized catalog product | Deterministic estimate and accepted catalog quote-to-collection conversion pass with local fixtures. Immediate purchase before staff review and delivery remain open. |
 | 3. AI-generated product | Mocked provider generation, free allowances and budgets pass. Studio quotation and collection order conversion pass with locally uploaded geometry. Live generation remains unverified. |
 | 4. Paid regeneration | Purchased entitlements and checkout remain open. |
 | 5. Advanced modification | Existing Shop preview and professional intake pass. Advanced Tripo model processing remains open. |
@@ -126,7 +127,7 @@ This matrix tracks the numbered consolidated brief. A partially delivered sectio
 | 7. Membership | Tier management and subscription checkout remain open. |
 | 8. Returning customer benefits | Studio individual free allowances and grants pass. Membership and promotional benefits remain open. |
 | 9. Manufacturing | Geometry and material estimates pass. Production, slicing and quality control remain open. |
-| 10. Canadian shipping | Shipping quotes, carrier tracking and jurisdictional taxation remain open. |
+| 10. Canadian shipping | Canadian catalog delivery now supports posted zone rates, destination taxes and manual shipment tracking. Live carrier rates, split shipments and Stripe Tax remain open. |
 | 11. Refund | Order-wide cash and Stripe refund accounting passes with fixtures. A Stripe sandbox refund remains externally unverified. |
 | 12. Profitability | Actual margin, manufacturing attribution and financial documents remain open. |
 | 13. Administrator independence | Studio settings, generation modes, Stripe test toggle and refund actions use staff controls. The remaining platform requires additional controls. |

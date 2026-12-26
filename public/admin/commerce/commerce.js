@@ -84,13 +84,14 @@ async function showOrder(id) {
         detail.replaceChildren(
             element('h3', order.id),
             element('p', statuses[order.status] + ' · ' + money(order.total_cents)),
-            element('p', 'Collection ' + order.location),
+            element('p', order.delivery_method==='shipping'?'Delivery '+money(order.shipping_cents):'Collection '+order.location),
             items,
         );
         const actions = order.status === 'awaiting_payment'
-            ? (order.payment_method === 'cash_on_collection'
-                ? [['confirm_payment', 'Confirm cash received'], ['cancel', 'Cancel order']] : [])
-            : order.status === 'paid' ? [['fulfill', 'Mark collected']] : [];
+            ? (order.payment_method === 'stripe' ? [] :
+                [['confirm_payment', order.payment_method==='bank_transfer'?'Confirm bank transfer received':'Confirm cash received'],
+                 ['cancel','Cancel order']])
+            : order.status === 'paid' && order.delivery_method==='collection' ? [['fulfill', 'Mark collected']] : [];
         for (const [value, label] of actions) {
             const button = element('button', label);
             button.addEventListener('click', async () => {
@@ -107,6 +108,7 @@ async function showOrder(id) {
             detail.append(button);
         }
         detail.hidden = false;
+        if (order.delivery) showShipment(order,detail);
         if (order.payment_method === 'stripe' && order.can_reconcile) await showStripe(id, detail);
         showRefunds(order, detail);
     } catch (error) {
@@ -138,6 +140,56 @@ async function loadOrders(page) {
         $('orders-status').textContent = orders.items.length ? '' : 'No orders on this page.';
     } catch (error) {
         $('orders-status').textContent = error.message;
+    }
+}
+
+function showShipment(order,detail){
+    const section=element('section');
+    const to=order.delivery.shipping_address;
+    section.append(element('h4','Shipping address'),element('p',
+        [to.recipient,to.line1,to.line2,to.city,to.province,to.postal_code].filter(Boolean).join(', ')));
+    if(to.notes)section.append(element('p',to.notes));
+    if(order.shipment){
+        section.append(element('p',order.shipment.status+' · '+order.shipment.carrier+' · '+order.shipment.tracking_number));
+    }
+    detail.append(section);
+    if(order.status!=='paid')return;
+    const form=element('form');
+    for(const [key,label,value] of [
+        ['carrier','Carrier',order.shipment?.carrier ?? order.delivery.carrier],
+        ['tracking_number','Tracking number',order.shipment?.tracking_number],
+        ['tracking_url','Tracking link (HTTPS)',order.shipment?.tracking_url]
+    ]){
+        const wrapper=element('label',label);
+        const input=element('input');
+        input.name=key;
+        input.type=key==='tracking_url'?'url':'text';
+        input.required=key!=='tracking_url';
+        input.value=value ?? '';
+        wrapper.append(input);form.append(wrapper);
+    }
+    const submit=element('button',order.shipment?'Update tracking':'Record dispatch');
+    form.append(submit);section.append(form);
+    form.addEventListener('submit',async event=>{
+        event.preventDefault();
+        submit.disabled=true;
+        try{
+            await api('/orders/'+order.id+'/shipment',Object.fromEntries(new FormData(form)));
+            await showOrder(order.id);
+        }catch(error){$('orders-status').textContent=error.message;}
+        finally{submit.disabled=false;}
+    });
+    if(order.shipment?.status==='dispatched'){
+        const delivered=element('button','Mark delivered');
+        delivered.addEventListener('click',async()=>{
+            delivered.disabled=true;
+            try{
+                await api('/orders/'+order.id+'/shipment/delivered',{});
+                await Promise.all([showOrder(order.id),loadOrders(currentPage)]);
+            }catch(error){$('orders-status').textContent=error.message;}
+            finally{delivered.disabled=false;}
+        });
+        section.append(delivered);
     }
 }
 
@@ -186,17 +238,17 @@ function showRefunds(order, detail) {
     Object.assign(reason, {required:true, maxLength:500});
     reasonLabel.append(reason);
     form.append(amountLabel, reasonLabel);
-    const cash = order.payment_method === 'cash_on_collection';
+    const manual = order.payment_method !== 'stripe';
     const confirmed = element('input');
-    if (cash) {
-        const cashLabel = element('label', 'I have returned this cash to the customer');
+    if (manual) {
+        const cashLabel = element('label', 'I have returned this payment to the customer');
         Object.assign(confirmed, {type:'checkbox', required:true});
         cashLabel.prepend(confirmed);
         form.append(cashLabel);
     }
     let key = crypto.randomUUID();
     form.addEventListener('input', () => { key = crypto.randomUUID(); });
-    const button = element('button', cash ? 'Record cash refund' : 'Issue Stripe test refund');
+    const button = element('button', manual ? 'Record manual refund' : 'Issue Stripe test refund');
     form.append(button);
     form.addEventListener('submit', async event => {
         event.preventDefault();
@@ -205,7 +257,7 @@ function showRefunds(order, detail) {
         try {
             await api('/orders/' + order.id + '/refunds', {
                 key, amount_cents:Math.round(Number(amount.value)*100), reason:reason.value.trim(),
-                cash_returned:cash && confirmed.checked,
+                manual_returned:manual && confirmed.checked,
             });
             await showOrder(order.id);
         } catch (error) {

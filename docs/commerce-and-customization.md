@@ -16,7 +16,7 @@ Customers can sign in to set the quantity of a standard product or a specific va
 
 ## Collection checkout
 
-Collection checkout starts disabled. In **Collection orders**, authorized staff can enable cash on collection, record a collection location and instructions, select a collection-location tax rule and set the unpaid stock hold in hours. Enter the tax setting appropriate for the collection location and your registrations. The application rounds the tax to the nearest cent over the order subtotal. Only cash on collection is supported by this workflow.
+Collection checkout starts disabled. In **Collection orders**, authorized staff can enable cash on collection, record a collection location and instructions, select a collection-location tax rule and set the unpaid stock hold in hours. Enter the tax setting appropriate for the collection location and your registrations. The application rounds the tax to the nearest cent over the order subtotal. Cash on collection is available by default when collection checkout is enabled. Eligible isolated test orders can use the configured Stripe sandbox. Canadian catalog delivery uses the separate delivery policy and the same order records.
 
 A customer reviews the location, tax and total and explicitly places an order. The application rechecks the reviewed cart and collection policy, then locks and reserves finished stock while creating the order. Made-to-order lines leave finished stock untouched. Quantities, catalog origin, effective SKU, material, colour, dimensions, unit prices and the collection policy are snapshotted. A checkout key makes a successful submission safe to retry.
 
@@ -28,7 +28,7 @@ In **Product Management**, edit the product and enable **Accept customization re
 
 The estimate uses the ratio of requested bounding-box volume to baseline bounding-box volume. It scales the baseline weight and print minutes and applies the ratio to the baseline unit price before adding the surcharge. Each scaled value rounds up to its next whole unit. Variable geometry, infill and support material can make the actual result differ. Requested target weight and personalization instructions go into the review record.
 
-A customer can submit the proposed specifications and see the request in the Shop. **Collection orders → Customization requests** shows the staff queue. An authorized reviewer can issue a CAD quote and a note, or decline with a reason. The request retains the submitted specification and estimate when product details or rules change. These quotations require staff coordination for payment and production.
+A customer can submit the proposed specifications and see the request in the Shop. **Collection orders → Customization requests** shows the staff queue. An authorized reviewer can issue a CAD quote and a note, or decline with a reason. The request retains the submitted specification and estimate when product details or rules change. Staff set the quote validity when sending the offer. Eligible customers can review and accept it for collection. The server creates one made-to-order batch per quote, carries its specifications and exact quoted subtotal into the order, and consumes no AI allowance. Older quotations without a validity date require staff renewal before ordering. Collection checkout and sandbox Stripe payment use the existing order workflow.
 
 ## Public 3D previews
 
@@ -58,4 +58,4 @@ The local HTTP smoke used isolated fixtures for customer and staff sessions. It 
 
 ## Remaining scope
 
-Online payments and refunds, shipping and destination tax, direct purchase of approved customizations, the AI Creation Studio and its providers and credits, digital sales, memberships and promotions, raw-material inventory, production planning, notifications and profitability reporting require further implementation. Collection checkout and catalog customization can be enabled independently.
+See the [platform completion matrix](platform-completion-matrix.md) for active gaps, the [Canadian delivery guide](canadian-delivery.md) for rates and tax rules, and the [payment operator guide](checkout-payments.md) for Stripe sandbox and refund configuration. Collection checkout and catalog customization can be enabled independently.

@@ -68,7 +68,11 @@ impl Stripe {
         })
     }
 
-    fn request(&self, method: reqwest::Method, path: &str) -> Result<reqwest::RequestBuilder> {
+    pub(super) fn request(
+        &self,
+        method: reqwest::Method,
+        path: &str,
+    ) -> Result<reqwest::RequestBuilder> {
         let client = CLIENT.as_ref().map_err(|_| GATEWAY)?;
         Ok(client
             .request(method, format!("{}{}", self.base, path))
@@ -96,7 +100,7 @@ impl Stripe {
                 )
                 .append_pair(
                     "line_items[0][price_data][product_data][name]",
-                    "Ravan3D collection order",
+                    "Ravan3D order",
                 )
                 .append_pair("expires_at", &p.expires_at.timestamp().to_string())
                 .append_pair("success_url", &return_url)
@@ -182,7 +186,9 @@ impl Stripe {
     }
 }
 
-async fn decode<T: serde::de::DeserializeOwned>(request: reqwest::RequestBuilder) -> Result<T> {
+pub(super) async fn decode<T: serde::de::DeserializeOwned>(
+    request: reqwest::RequestBuilder,
+) -> Result<T> {
     let response = request
         .send()
         .await

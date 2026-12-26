@@ -1,7 +1,9 @@
+mod addresses;
 mod cart;
 mod catalog;
 mod checkout;
 mod customize;
+mod delivery;
 mod discovery;
 mod finish;
 pub use finish::worker;
@@ -294,6 +296,8 @@ pub fn routes(db: PgPool) -> Router {
         .merge(variants::routes())
         .merge(cart::routes())
         .merge(checkout::routes())
+        .merge(addresses::routes())
+        .merge(delivery::routes())
         .merge(customize::routes())
         .merge(previews::routes())
         .merge(studio::routes(db.clone()))

@@ -25,7 +25,9 @@
                     element('p', '~' + spec.estimated_weight_g + ' g each · ' + format.format(spec.estimated_subtotal_cents / 100) + ' estimated subtotal'));
                 if (spec.target_weight_g) item.append(element('p', 'Target weight ' + spec.target_weight_g + ' g'));
                 if (spec.instructions) item.append(element('p', spec.instructions));
-                if (request.status === 'requested') item.append(reviewForm(request, page));
+                const reissue=request.status==='quoted' && !request.order_id
+                    && (!request.quote_expires_at || new Date(request.quote_expires_at)<=new Date());
+                if (request.status === 'requested' || reissue) item.append(reviewForm(request, page));
                 else item.append(element('p', (request.status === 'quoted'
                     ? 'Quoted ' + format.format(request.quoted_cents / 100) : 'Declined') + ' · ' + request.review_note));
                 container.append(item);
@@ -63,7 +65,11 @@
         const decline = element('button', 'Decline');
         decline.type = 'submit';
         decline.value = 'decline';
-        form.append(noteLabel, priceLabel, quote, decline);
+        const expiryLabel=element('label','Quote validity (days)');
+        const expiry=element('input');
+        Object.assign(expiry,{type:'number',min:'1',max:'90',step:'1',value:'14',required:true});
+        expiryLabel.append(expiry);
+        form.append(noteLabel, priceLabel, expiryLabel, quote, decline);
         form.addEventListener('submit', async event => {
             event.preventDefault();
             const quoted = event.submitter === quote;
@@ -77,7 +83,7 @@
             try {
                 const response = await fetch(endpoint + '/' + request.user_id + '/' + request.id, {
                     method: 'POST', headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ note: note.value,
+                    body: JSON.stringify({ note: note.value, validity_days:Number(expiry.value),
                         quoted_cents: quoted ? Math.round(Number(price.value) * 100) : null }),
                 });
                 if (!response.ok) {

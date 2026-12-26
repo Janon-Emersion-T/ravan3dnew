@@ -3,13 +3,13 @@ use serde::Serialize;
 use sqlx::{FromRow, Postgres, Transaction};
 
 #[derive(FromRow, Serialize)]
-struct Policy {
+pub(super) struct Policy {
     enabled: bool,
-    revision: i64,
-    location: String,
-    instructions: String,
-    tax_basis_points: i32,
-    hold_hours: i32,
+    pub revision: i64,
+    pub location: String,
+    pub instructions: String,
+    pub tax_basis_points: i32,
+    pub hold_hours: i32,
 }
 
 #[derive(Deserialize)]
@@ -30,14 +30,14 @@ struct Confirmation {
 }
 
 #[derive(FromRow, Serialize)]
-struct Offer {
+pub(super) struct Offer {
     product_id: Uuid,
     variant_id: Option<Uuid>,
-    quantity: i32,
+    pub quantity: i32,
     unit_cents: Option<i64>,
     made_to_order: Option<bool>,
     stock: Option<i32>,
-    specification: Option<String>,
+    pub specification: Option<String>,
 }
 
 const POLICY_COLUMNS: &str = "SELECT enabled, revision, location, instructions, tax_basis_points,
@@ -47,7 +47,7 @@ async fn policy(db: &PgPool) -> Result<Policy> {
     Ok(sqlx::query_as(POLICY_COLUMNS).fetch_one(db).await?)
 }
 
-async fn offers(tx: &mut Transaction<'_, Postgres>, user: Uuid) -> Result<Vec<Offer>> {
+pub(super) async fn offers(tx: &mut Transaction<'_, Postgres>, user: Uuid) -> Result<Vec<Offer>> {
     Ok(sqlx::query_as(
         "SELECT l.product_id, l.variant_id, l.quantity,
                 o.unit_cents, o.stock, o.made_to_order,
@@ -67,13 +67,7 @@ async fn offers(tx: &mut Transaction<'_, Postgres>, user: Uuid) -> Result<Vec<Of
     .await?)
 }
 
-fn quote(items: &[Offer], policy: &Policy) -> Result<(i64, i64, i64)> {
-    if !policy.enabled {
-        return Err(Error(
-            StatusCode::CONFLICT,
-            "Collection checkout is unavailable",
-        ));
-    }
+pub(super) fn subtotal(items: &[Offer]) -> Result<i64> {
     if items.is_empty() {
         return Err(Error(StatusCode::CONFLICT, "Your cart is empty"));
     }
@@ -95,12 +89,28 @@ fn quote(items: &[Offer], policy: &Policy) -> Result<(i64, i64, i64)> {
         subtotal = i64::checked_add(subtotal, line_total)
             .ok_or(Error(StatusCode::CONFLICT, "This cart total is too large"))?;
     }
+    Ok(subtotal)
+}
+
+fn quote(items: &[Offer], policy: &Policy) -> Result<(i64, i64, i64)> {
+    let subtotal = subtotal(items)?;
+    let (tax, total) = collection_tax(subtotal, policy)?;
+    Ok((subtotal, tax, total))
+}
+
+pub(super) fn collection_tax(subtotal: i64, policy: &Policy) -> Result<(i64, i64)> {
+    if !policy.enabled {
+        return Err(Error(
+            StatusCode::CONFLICT,
+            "Collection checkout is unavailable",
+        ));
+    }
     let tax = (i128::from(subtotal) * i128::from(policy.tax_basis_points) + 5_000) / 10_000;
     let tax = tax as i64;
     let total = subtotal
         .checked_add(tax)
         .ok_or(Error(StatusCode::CONFLICT, "This cart total is too large"))?;
-    Ok((subtotal, tax, total))
+    Ok((tax, total))
 }
 
 fn offer_version(items: &[Offer]) -> Result<String> {
@@ -130,7 +140,16 @@ async fn preview(State(db): State<PgPool>, h: HeaderMap) -> Result<Response> {
         .into_response())
 }
 
-async fn lock_inventory(tx: &mut Transaction<'_, Postgres>, user: Uuid) -> Result<()> {
+pub(super) async fn collection_policy(tx: &mut Transaction<'_, Postgres>) -> Result<Policy> {
+    Ok(sqlx::query_as(
+        "SELECT enabled, revision, location, instructions, tax_basis_points, hold_hours
+         FROM collection_policy FOR SHARE",
+    )
+    .fetch_one(&mut **tx)
+    .await?)
+}
+
+pub(super) async fn lock_inventory(tx: &mut Transaction<'_, Postgres>, user: Uuid) -> Result<()> {
     sqlx::query(
         "SELECT p.id FROM catalog_products p
          WHERE EXISTS (SELECT 1 FROM cart_lines l WHERE l.product_id = p.id AND l.user_id = $1)
@@ -153,23 +172,22 @@ async fn lock_inventory(tx: &mut Transaction<'_, Postgres>, user: Uuid) -> Resul
 async fn place(db: &PgPool, user: Uuid, request: Confirmation) -> Result<Uuid> {
     let mut tx = db.begin().await?;
     cart::lock_account(&mut tx, user).await?;
-    let previous = sqlx::query_scalar(
-        "SELECT id FROM commerce_orders WHERE user_id = $1 AND checkout_key = $2",
+    let previous: Option<(Uuid, String)> = sqlx::query_as(
+        "SELECT id,delivery_method FROM commerce_orders WHERE user_id = $1 AND checkout_key = $2",
     )
     .bind(user)
     .bind(request.key)
     .fetch_optional(&mut *tx)
     .await?;
-    if let Some(order) = previous {
-        return Ok(order);
+    if let Some((order, method)) = previous {
+        return if method == "collection" {
+            Ok(order)
+        } else {
+            Err(delivery::CONFLICT)
+        };
     }
     lock_inventory(&mut tx, user).await?;
-    let policy: Policy = sqlx::query_as(
-        "SELECT enabled, revision, location, instructions, tax_basis_points, hold_hours
-         FROM collection_policy FOR SHARE",
-    )
-    .fetch_one(&mut *tx)
-    .await?;
+    let policy = collection_policy(&mut tx).await?;
     let items = offers(&mut tx, user).await?;
     let (subtotal, tax, total) = quote(&items, &policy)?;
     if total != request.total_cents
@@ -204,6 +222,17 @@ async fn place(db: &PgPool, user: Uuid, request: Confirmation) -> Result<Uuid> {
     .execute(&mut *tx)
     .await?;
 
+    store_lines(&mut tx, user, order, items).await?;
+    tx.commit().await?;
+    Ok(order)
+}
+
+pub(super) async fn store_lines(
+    tx: &mut Transaction<'_, Postgres>,
+    user: Uuid,
+    order: Uuid,
+    items: Vec<Offer>,
+) -> Result<()> {
     for item in items {
         let reserve = item.made_to_order != Some(true);
         if reserve {
@@ -211,13 +240,13 @@ async fn place(db: &PgPool, user: Uuid, request: Confirmation) -> Result<Uuid> {
                 sqlx::query("UPDATE catalog_product_variants SET stock = stock - $2 WHERE id = $1")
                     .bind(variant)
                     .bind(item.quantity)
-                    .execute(&mut *tx)
+                    .execute(&mut **tx)
                     .await?;
             } else {
                 sqlx::query("UPDATE catalog_products SET stock = stock - $2 WHERE id = $1")
                     .bind(item.product_id)
                     .bind(item.quantity)
-                    .execute(&mut *tx)
+                    .execute(&mut **tx)
                     .await?;
             }
         }
@@ -240,15 +269,14 @@ async fn place(db: &PgPool, user: Uuid, request: Confirmation) -> Result<Uuid> {
         .bind(item.unit_cents)
         .bind(reserve)
         .bind(item.specification)
-        .execute(&mut *tx)
+        .execute(&mut **tx)
         .await?;
     }
     sqlx::query("DELETE FROM cart_lines WHERE user_id = $1")
         .bind(user)
-        .execute(&mut *tx)
+        .execute(&mut **tx)
         .await?;
-    tx.commit().await?;
-    Ok(order)
+    Ok(())
 }
 
 async fn confirm(

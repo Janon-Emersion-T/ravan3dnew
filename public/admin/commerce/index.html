@@ -11,6 +11,7 @@
   <script src="/auth/admin.js" defer></script>
   <script src="/admin/commerce/commerce.js" defer></script>
   <script src="/admin/commerce/customization.js" defer></script>
+  <script src="/admin/commerce/delivery.js" defer></script>
 </head>
 <body class="rv-catalog-admin">
   <aside><img src="/images/branding/logo.png" alt="Ravan3D">
@@ -47,6 +48,15 @@
           </div>
         </form>
       </section>
+      <details id="delivery-configuration">
+        <summary>Canadian delivery and destination taxes</summary>
+        <p id="delivery-configuration-status" role="status"></p>
+        <h3>Delivery policy</h3><div id="delivery-policy"></div>
+        <h3>Delivery zones and parcel rates</h3><div id="delivery-zones"></div>
+        <h3>Destination tax rules</h3>
+        <p>Enter reviewed rates for the business registrations. 100 basis points equals 1%.</p>
+        <div id="delivery-taxes"></div>
+      </details>
       <section>
         <h2>Orders</h2>
         <p id="orders-status" role="status"></p>

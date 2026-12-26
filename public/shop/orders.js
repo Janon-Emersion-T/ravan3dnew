@@ -15,6 +15,8 @@
         expired: 'Expired',
     };
     let attempt;
+    let deliveryAttempt;
+    let cartRevision=0;
 
     function element(tag, value) {
         const node = document.createElement(tag);
@@ -87,6 +89,74 @@
         }
     }
 
+    async function reviewDelivery() {
+        const details=document.getElementById('checkout-details');
+        const button=document.getElementById('review-delivery');
+        const revision=cartRevision;
+        button.disabled=true;
+        try {
+            const addresses=await request('/api/account/addresses');
+            if (!addresses || revision!==cartRevision) return;
+            const manage=element('a','Manage your Canadian addresses');
+            manage.href='/account/addresses/';
+            details.replaceChildren(element('h2','Canadian delivery'),manage);
+            if (!addresses.length) return;
+            const form=element('form');
+            const shipLabel=element('label','Shipping address ');
+            const shipping=element('select');
+            shipping.required=true;
+            const billLabel=element('label','Billing address ');
+            const billing=element('select');
+            billing.add(new Option('Same as shipping',''));
+            for (const address of addresses) {
+                const summary=[address.label,address.line1,address.city,address.province,address.postal_code].join(', ');
+                shipping.add(new Option(summary,address.id));
+                billing.add(new Option(summary,address.id));
+            }
+            shipLabel.append(shipping);
+            billLabel.append(billing);
+            const calculate=element('button','Calculate delivery and tax');
+            const result=element('div');
+            form.append(shipLabel,billLabel,calculate);
+            details.append(form,result);
+            form.addEventListener('change',()=>result.replaceChildren());
+            form.addEventListener('submit',async event=>{
+                event.preventDefault();
+                result.replaceChildren();
+                calculate.disabled=true;
+                const selection={shipping:shipping.value};
+                if(billing.value)selection.billing=billing.value;
+                try {
+                    const reviewed=await request('/api/checkout/delivery/quote?'+new URLSearchParams(selection));
+                    if(!reviewed || revision!==cartRevision || selection.shipping!==shipping.value
+                       || (selection.billing ?? '')!==billing.value)return;
+                    const q=reviewed.quote;
+                    if(deliveryAttempt?.quote_version!==reviewed.quote_version){
+                        deliveryAttempt={ ...selection,quote_version:reviewed.quote_version,key:crypto.randomUUID() };
+                    }
+                    const confirm=element('button','Place delivery order');
+                    const order=deliveryAttempt;
+                    confirm.addEventListener('click',async()=>{
+                        confirm.disabled=true;
+                        try{
+                            const placed=await request('/api/checkout/delivery/quote',order);
+                            if(placed)location.assign('/shop/?order='+placed.id);
+                        }catch(error){status.textContent=error.message;}
+                        finally{confirm.disabled=false;}
+                    });
+                    result.replaceChildren(element('p',q.zone_name+' · '+q.carrier),
+                        element('p','Subtotal '+money(q.subtotal_cents)),
+                        element('p','Delivery '+money(q.shipping_cents)),
+                        ...q.taxes.map(t=>element('p',t.name+' '+money(t.amount_cents))),
+                        element('p','Total '+money(q.total_cents)),
+                        element('p','Payment instructions appear on your order.'),confirm);
+                }catch(error){result.textContent=error.message;}
+                finally{calculate.disabled=false;}
+            });
+        }catch(error){details.textContent=error.message;}
+        finally{button.disabled=false;}
+    }
+
     function setupOrders(title) {
         document.getElementById('shop-title').textContent = title;
         document.title = title + ' | Ravan3D';
@@ -107,7 +177,7 @@
                 const date = new Date(order.created_at).toLocaleString();
                 const link = element('a', date + ' · ' + money(order.total_cents));
                 link.href = '/shop/?order=' + order.id;
-                row.append(link, ' · ' + describe[order.status]);
+                row.append(link, ' · ' + (order.status==='fulfilled'&&order.delivery_method==='shipping'?'Delivered':describe[order.status]));
                 orders.append(row);
             }
             orderPane.append(orders);
@@ -138,15 +208,31 @@
             }
             orderPane.replaceChildren(
                 element('h2', order.status === 'awaiting_payment' && order.payment_method === 'cash_on_collection'
-                    ? 'Awaiting payment on collection' : describe[order.status]),
+                    ? 'Awaiting payment on collection' : order.status==='fulfilled'&&order.delivery_method==='shipping'
+                        ? 'Delivered' : describe[order.status]),
                 element('p', 'Order ' + order.id),
                 lines,
                 element('p', 'Subtotal ' + money(order.subtotal_cents)),
                 element('p', 'Tax ' + money(order.tax_cents)),
+                ...(order.delivery_method==='shipping'?[element('p','Delivery '+money(order.shipping_cents))]:[]),
                 element('p', 'Total ' + money(order.total_cents)),
                 element('p', order.location),
                 element('p', order.instructions),
             );
+            if(order.delivery){
+                const address=order.delivery.shipping_address;
+                orderPane.append(element('h3','Delivery address'),element('p',
+                    [address.recipient,address.line1,address.line2,address.city,address.province,address.postal_code].filter(Boolean).join(', ')));
+            }
+            if(order.shipment){
+                orderPane.append(element('p',order.shipment.carrier+' · '+order.shipment.tracking_number));
+                if(order.shipment.tracking_url){
+                    const tracking=element('a','Track shipment');
+                    tracking.href=order.shipment.tracking_url;
+                    tracking.rel='noreferrer';
+                    orderPane.append(tracking);
+                }
+            }
             if (order.status === 'awaiting_payment') {
                 const stripe = order.payment_method === 'stripe';
                 if (!stripe) orderPane.append(element('p', 'Hold ends ' + new Date(order.expires_at).toLocaleString()));
@@ -199,9 +285,20 @@
     if (params.has('order')) viewOrder(params.get('order'));
     else if (params.has('orders')) listOrders(1);
     document.getElementById('review-checkout').addEventListener('click', review);
-    document.addEventListener('cart:rendered', ({ detail }) => {
+    document.getElementById('review-delivery').addEventListener('click',reviewDelivery);
+    document.addEventListener('cart:rendered', async ({ detail }) => {
+        const revision=++cartRevision;
+        const deliveryButton=document.getElementById('review-delivery');
         checkout.hidden = !detail.length || detail.some(item => !item.available);
+        deliveryButton.hidden=true;
         document.getElementById('checkout-details').replaceChildren();
         attempt = undefined;
+        deliveryAttempt=undefined;
+        if (!checkout.hidden) {
+            try {
+                const availability=await request('/api/checkout/delivery');
+                if(revision===cartRevision)deliveryButton.hidden=!availability?.enabled;
+            }catch(error){status.textContent=error.message;}
+        }
     });
 })();

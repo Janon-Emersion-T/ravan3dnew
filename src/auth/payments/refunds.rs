@@ -37,7 +37,8 @@ pub(super) struct Input {
     key: Uuid,
     amount_cents: i64,
     reason: String,
-    cash_returned: bool,
+    #[serde(alias = "cash_returned")]
+    manual_returned: bool,
 }
 
 pub(super) async fn prepare_refund(
@@ -79,13 +80,16 @@ pub(super) async fn prepare_refund(
     if input.amount_cents > o.total_cents - committed {
         return Err(CONFLICT);
     }
-    let status = if o.payment_method == "cash_on_collection" {
-        if !input.cash_returned {
+    let status = if matches!(
+        o.payment_method.as_str(),
+        "cash_on_collection" | "bank_transfer"
+    ) {
+        if !input.manual_returned {
             return Err(bad());
         }
         "succeeded"
     } else {
-        if input.cash_returned {
+        if input.manual_returned {
             return Err(bad());
         }
         "initiating"

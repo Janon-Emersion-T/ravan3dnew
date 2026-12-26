@@ -22,7 +22,7 @@ async fn summaries(db: &PgPool, owner: Option<Uuid>, page: i64) -> Result<Json<V
     }
     let raw: String = sqlx::query_scalar(
         "SELECT coalesce(json_agg(summary ORDER BY created_at DESC, id), '[]')::text FROM (
-            SELECT id, status, currency, total_cents, created_at, expires_at
+            SELECT id, status, currency, total_cents, created_at, expires_at, delivery_method, payment_method
             FROM commerce_orders WHERE ($1::uuid IS NULL OR user_id = $1)
             ORDER BY created_at DESC, id LIMIT 26 OFFSET $2
          ) summary",
@@ -49,7 +49,9 @@ pub(super) async fn order_detail(
             'id', o.id, 'status', o.status, 'currency', o.currency, 'payment_method', o.payment_method,
             'delivery_method', o.delivery_method, 'subtotal_cents', o.subtotal_cents,
             'tax_cents', o.tax_cents, 'total_cents', o.total_cents, 'location', o.location,
-            'instructions', o.instructions, 'expires_at', o.expires_at, 'created_at', o.created_at,
+            'shipping_cents',o.shipping_cents,'delivery',o.delivery_snapshot,
+            'shipment',(SELECT to_jsonb(s)-'order_id' FROM commerce_shipments s WHERE s.order_id=o.id),
+            'instructions', CASE WHEN o.payment_method='stripe' AND o.delivery_method='shipping' THEN '' ELSE o.instructions END, 'expires_at', o.expires_at, 'created_at', o.created_at,
             'items', coalesce((
                 SELECT jsonb_agg(jsonb_build_object(
                     'product_id', l.product_id, 'variant_id', l.variant_id, 'origin', l.origin,
@@ -187,15 +189,15 @@ pub(super) async fn transition(
     owner: Option<Uuid>,
 ) -> Result<()> {
     let mut tx = db.begin().await?;
-    let current: Option<(String, bool, String)> = sqlx::query_as(
-        "SELECT status, expires_at <= clock_timestamp(), payment_method FROM commerce_orders
+    let current: Option<(String, bool, String, String)> = sqlx::query_as(
+        "SELECT status, expires_at <= clock_timestamp(), payment_method, delivery_method FROM commerce_orders
          WHERE id = $1 AND ($2::uuid IS NULL OR user_id = $2) FOR UPDATE",
     )
     .bind(id)
     .bind(owner)
     .fetch_optional(&mut *tx)
     .await?;
-    let (status, overdue, method) =
+    let (status, overdue, method, delivery) =
         current.ok_or(Error(StatusCode::NOT_FOUND, "Order unavailable"))?;
     if method == "stripe" && matches!(action, Action::ConfirmPayment | Action::Cancel) {
         return Err(Error(
@@ -217,23 +219,24 @@ pub(super) async fn transition(
             ));
         }
     };
-    if next == "fulfilled" {
-        let held:bool=sqlx::query_scalar("SELECT
-            EXISTS(SELECT 1 FROM commerce_refunds WHERE order_id=$1 AND status IN ('initiating','pending','requires_action'))
-            OR (SELECT coalesce(sum(amount_cents),0) FROM commerce_refunds WHERE order_id=$1 AND status='succeeded')
-                >= (SELECT total_cents FROM commerce_orders WHERE id=$1)
-                AND EXISTS(SELECT 1 FROM commerce_refunds WHERE order_id=$1 AND status='succeeded')")
-            .bind(id).fetch_one(&mut *tx).await?;
-        if held {
-            return Err(Error(
-                StatusCode::CONFLICT,
-                "This order has a full or pending refund",
-            ));
-        }
+    if next == "fulfilled" && (delivery != "collection" || fulfillment_held(&mut tx, id).await?) {
+        return Err(Error(
+            StatusCode::CONFLICT,
+            "Review the delivery or refund status before fulfillment",
+        ));
     }
     set_status(&mut tx, id, next, Some(actor)).await?;
     tx.commit().await?;
     Ok(())
+}
+
+pub(super) async fn fulfillment_held(tx: &mut Transaction<'_, Postgres>, id: Uuid) -> Result<bool> {
+    Ok(sqlx::query_scalar("SELECT
+        EXISTS(SELECT 1 FROM commerce_refunds WHERE order_id=$1 AND status IN ('initiating','pending','requires_action'))
+        OR ((SELECT coalesce(sum(amount_cents),0) FROM commerce_refunds WHERE order_id=$1 AND status='succeeded')
+           >= (SELECT total_cents FROM commerce_orders WHERE id=$1)
+           AND EXISTS(SELECT 1 FROM commerce_refunds WHERE order_id=$1 AND status='succeeded'))")
+        .bind(id).fetch_one(&mut **tx).await?)
 }
 
 pub(super) async fn set_status(
@@ -293,7 +296,7 @@ pub(super) async fn expire_one(db: &PgPool) -> Result<bool> {
     let mut tx = db.begin().await?;
     let next: Option<Uuid> = sqlx::query_scalar(
         "SELECT id FROM commerce_orders WHERE status = 'awaiting_payment' AND expires_at <= now()
-           AND payment_method = 'cash_on_collection'
+           AND payment_method IN ('cash_on_collection','bank_transfer')
          ORDER BY expires_at, id LIMIT 1 FOR UPDATE SKIP LOCKED",
     )
     .fetch_optional(&mut *tx)
@@ -309,6 +312,9 @@ pub(crate) async fn worker(db: PgPool) {
     timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     loop {
         timer.tick().await;
+        if delivery::clear_expired_checks(&db).await.is_err() {
+            eprintln!("Expired delivery tax verification cleanup failed");
+        }
         if payments::reconcile_due(&db).await.is_err() {
             eprintln!("Stripe payment reconciliation failed");
         }

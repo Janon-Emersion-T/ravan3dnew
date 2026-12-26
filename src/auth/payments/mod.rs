@@ -9,6 +9,7 @@ use sqlx::{FromRow, Postgres, Transaction};
 
 pub(super) mod refunds;
 mod stripe;
+pub(super) mod tax;
 
 const GATEWAY: Error = Error(
     StatusCode::BAD_GATEWAY,
@@ -45,6 +46,7 @@ struct Order {
     status: String,
     payment_method: String,
     subtotal_cents: i64,
+    shipping_cents: i64,
     tax_cents: i64,
     total_cents: i64,
     expires_at: DateTime<Utc>,
@@ -67,7 +69,7 @@ async fn locked_order(
     order: Uuid,
     owner: Option<Uuid>,
 ) -> Result<Order> {
-    sqlx::query_as("SELECT user_id,checkout_key,status,payment_method,subtotal_cents,tax_cents,total_cents,expires_at
+    sqlx::query_as("SELECT user_id,checkout_key,status,payment_method,subtotal_cents,shipping_cents,tax_cents,total_cents,expires_at
         FROM commerce_orders WHERE id=$1 AND ($2::uuid IS NULL OR user_id=$2) FOR UPDATE")
         .bind(order).bind(owner).fetch_optional(&mut **tx).await?.ok_or(MISSING)
 }
@@ -97,17 +99,19 @@ async fn prepare(db: &PgPool, order: Uuid, owner: Uuid, return_url: &str) -> Res
     if !enabled {
         return Err(OFFLINE);
     }
-    if o.payment_method != "cash_on_collection"
-        || o.expires_at < expiration
+    if !matches!(
+        o.payment_method.as_str(),
+        "cash_on_collection" | "bank_transfer"
+    ) || o.expires_at < expiration
         || !(50..=99_999_999).contains(&o.total_cents)
     {
         return Err(CONFLICT);
     }
     let p = sqlx::query_as(
-        "INSERT INTO commerce_payables(id,order_id,user_id,price_version,currency,subtotal_cents,tax_cents,total_cents,return_url,expires_at)
-         VALUES($1,$2,$3,$4,'CAD',$5,$6,$7,$8,$9) RETURNING *"
+        "INSERT INTO commerce_payables(id,order_id,user_id,price_version,currency,subtotal_cents,tax_cents,total_cents,return_url,expires_at,shipping_cents)
+         VALUES($1,$2,$3,$4,'CAD',$5,$6,$7,$8,$9,$10) RETURNING *"
     ).bind(Uuid::new_v4()).bind(order).bind(owner).bind(o.checkout_key).bind(o.subtotal_cents)
-        .bind(o.tax_cents).bind(o.total_cents).bind(return_url).bind(expiration).fetch_one(&mut *tx).await?;
+        .bind(o.tax_cents).bind(o.total_cents).bind(return_url).bind(expiration).bind(o.shipping_cents).fetch_one(&mut *tx).await?;
     sqlx::query("UPDATE commerce_orders SET payment_method='stripe',updated_at=now() WHERE id=$1")
         .bind(order)
         .execute(&mut *tx)

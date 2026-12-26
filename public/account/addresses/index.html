@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Canadian addresses | Ravan3D</title>
+  <link rel="stylesheet" href="/auth/auth.css">
+  <script defer src="/account/addresses/addresses.js"></script>
+</head>
+<body>
+  <main>
+    <nav aria-label="Account"><a href="/account/">Your account</a> <a href="/shop/">Shop</a></nav>
+    <h1>Canadian addresses</h1>
+    <p id="address-status" role="status"></p>
+    <div id="address-list"></div>
+    <h2 id="address-title">Add an address</h2>
+    <form id="address-form">
+      <label>Label <input name="label" required maxlength="60"></label>
+      <label>Recipient <input name="recipient" required maxlength="120" autocomplete="name"></label>
+      <label>Street address <input name="line1" required maxlength="160" autocomplete="address-line1"></label>
+      <label>Unit or second address line <input name="line2" maxlength="160" autocomplete="address-line2"></label>
+      <label>City <input name="city" required maxlength="100" autocomplete="address-level2"></label>
+      <label>Province or territory
+        <select name="province" required autocomplete="address-level1">
+          <option value="">Choose a province or territory</option>
+          <option value="AB">Alberta</option><option value="BC">British Columbia</option><option value="MB">Manitoba</option>
+          <option value="NB">New Brunswick</option><option value="NL">Newfoundland and Labrador</option>
+          <option value="NS">Nova Scotia</option><option value="NT">Northwest Territories</option><option value="NU">Nunavut</option>
+          <option value="ON">Ontario</option><option value="PE">Prince Edward Island</option><option value="QC">Quebec</option>
+          <option value="SK">Saskatchewan</option><option value="YT">Yukon</option>
+        </select>
+      </label>
+      <label>Postal code <input name="postal_code" required maxlength="7" autocomplete="postal-code"></label>
+      <label>Delivery notes <input name="notes" maxlength="240"></label>
+      <label><input type="checkbox" name="is_default"> Use as my default address</label>
+      <button type="submit">Save address</button>
+      <button type="reset">Clear form</button>
+    </form>
+  </main>
+</body>
+</html>

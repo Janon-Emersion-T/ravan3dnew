@@ -195,6 +195,40 @@
                     node('p', state[item.status] + ' · ' + spec.quantity + ' × ' + spec.dimensions_mm.join(' × ') + ' mm'));
                 if (item.quoted_cents !== null) entry.append(node('p', format.format(item.quoted_cents / 100)));
                 if (item.review_note) entry.append(node('p', item.review_note));
+                if (item.order_id) {
+                    const order=node('a','View order');
+                    order.href='/shop/?order='+item.order_id;
+                    entry.append(order);
+                } else if (item.quote_expires_at && new Date(item.quote_expires_at)>new Date()) {
+                    entry.append(node('p','Quote valid until '+new Date(item.quote_expires_at).toLocaleString()));
+                    const review=node('button','Review collection order');
+                    const payment=node('div');
+                    const endpoint='/api/customization/requests/'+item.id+'/collection';
+                    review.addEventListener('click',async()=>{
+                        review.disabled=true;
+                        try{
+                            const totals=await api(endpoint);
+                            if(!totals)return;
+                            const place=node('button','Accept quote and place order');
+                            place.addEventListener('click',async()=>{
+                                place.disabled=true;
+                                try{
+                                    const order=await api(endpoint,{method:'POST',headers:{'Content-Type':'application/json'},
+                                        body:JSON.stringify({revision:totals.revision,quote_version:totals.quote_version,total_cents:totals.total_cents})});
+                                    if(order)location.assign('/shop/?order='+order.id);
+                                }catch(error){status.textContent=error.message;}
+                                finally{place.disabled=false;}
+                            });
+                            payment.replaceChildren(node('p',totals.location),node('p',totals.instructions),
+                                node('p','Tax '+format.format(totals.tax_cents/100)),
+                                node('p','Total '+format.format(totals.total_cents/100)),place);
+                        }catch(error){status.textContent=error.message;}
+                        finally{review.disabled=false;}
+                    });
+                    entry.append(review,payment);
+                } else if(item.status==='quoted'){
+                    entry.append(node('p','This quote requires staff renewal.'));
+                }
                 requests.append(entry);
             }
             if (page > 1) {
