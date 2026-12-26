@@ -266,6 +266,7 @@ async function detail() {
             if (option.in_stock || option.made_to_order) {
                 offer.append(cartControls(product, option === product ? null : option));
             }
+            document.dispatchEvent(new CustomEvent('catalog:offer-selected', { detail: { product, offer: option } }));
         }
 
         if (product.variants.length) {
@@ -292,8 +293,8 @@ async function detail() {
 
 if (url.searchParams.get('cart') === '1') {
     showCart();
-} else if (url.searchParams.has('order') || url.searchParams.has('orders')) {
-    // Orders are loaded by orders.js.
+} else if (['order', 'orders', 'requests'].some(key => url.searchParams.has(key))) {
+    // Dedicated scripts load orders and customization requests.
 } else if (slug) {
     detail();
 } else {

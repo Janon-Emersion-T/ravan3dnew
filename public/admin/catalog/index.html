@@ -1,4 +1,18 @@
 <!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Product Management | Ravan3D</title><link rel="icon" href="/favicon.png"><link rel="stylesheet" href="/admin/dashboard.css"><link rel="stylesheet" href="/shop/catalog.css"><link rel="stylesheet" href="/admin/catalog/layout.css"></head><body class="rv-catalog-admin"><aside><img src="/images/branding/logo.png" alt="Ravan3D"><nav aria-label="Administration"><a href="/admin/#dashboard">Dashboard</a><details id="userManagement"><summary>User Management</summary><div class="nav-submenu"><a href="/admin/#users">Users</a><a href="/admin/#staff">Staff invitations</a><a href="/admin/#roles">Roles & permissions</a><a href="/admin/#security">Account security</a></div></details><a href="/admin/catalog/" class="active" aria-current="page">Product Management</a><a href="/admin/commerce/">Collection orders</a><a href="/admin/#audit">Audit logs</a></nav></aside><div class="workspace"><header><span id="profile">Checking session…</span><button id="logout">Sign out</button></header><main class="catalog"><h1>Product Management</h1><p id="message" role="status"></p><div id="controls" hidden><section><h2>Categories</h2><form id="category"><label>Name<input name="name" required maxlength="120"></label><label><input name="active" type="checkbox" checked> Active</label><div class="catalog-actions"><button>Save category</button><button type="reset">New category</button></div></form><div id="categories"></div></section><section><h2>Products</h2><form id="product"><label>Category<select name="category_id" required></select></label><label>Name<input name="name" type="text"  required></label><label>Slug<input name="slug" type="text"  required></label><label>Sku<input name="sku" type="text"  required></label><label>Price (CAD cents)<input name="price_cents" type="number" min=0 step=1 required></label><label>Sale price (CAD cents, optional)<input name="sale_cents" type="number" min=0 step=1 ></label><label>Stock<input name="stock" type="number" min=0 step=1 required></label><label>Material<input name="material" type="text"  required></label><label>Color<input name="color" type="text"  required></label><label>Height Mm<input name="height_mm" type="number" min=0 step=1 required></label><label>Width Mm<input name="width_mm" type="number" min=0 step=1 required></label><label>Depth Mm<input name="depth_mm" type="number" min=0 step=1 required></label><label>Weight G<input name="weight_g" type="number" min=0 step=1 required></label><label>Image path (/images/..., optional)<input name="image_url" type="text"  ></label><label>Description<textarea name="description" required></textarea></label><label><input type="checkbox" name="made_to_order"> Made to order</label><label><input type="checkbox" name="published"> Published</label><div class="catalog-actions"><button>Save product</button><button type="reset">New product</button></div></form><div id="products"></div></section>
+<section id="customization-rules" hidden>
+  <h2>Customization rules for <span id="customization-rule-product"></span></h2>
+  <p id="customization-rule-status" role="status"></p>
+  <form id="customization-rule-form" hidden>
+    <label><input name="enabled" type="checkbox"> Accept customization requests</label>
+    <label><input name="independent_scaling" type="checkbox"> Allow individual dimensions</label>
+    <label>Minimum scale (%)<input name="min_scale_percent" type="number" min="10" max="100" required></label>
+    <label>Maximum scale (%)<input name="max_scale_percent" type="number" min="100" max="300" required></label>
+    <label>Base print duration (minutes)<input name="base_print_minutes" type="number" min="1" max="10080" required></label>
+    <label>Customization charge per item (CAD cents)<input name="surcharge_cents" type="number" min="0" max="10000000" required></label>
+    <label>Maximum request quantity<input name="max_quantity" type="number" min="1" max="99" required></label>
+    <div class="catalog-actions"><button type="submit">Save customization rules</button></div>
+  </form>
+</section>
 <section id="variant-section" hidden>
   <h2>Variants for <span id="variant-product"></span></h2>
   <p>Leave overrides blank to inherit the product values.</p>
@@ -31,4 +45,4 @@
       <button type="reset">New variant</button>
     </div>
   </form>
-</section></div></main></div><script src="/auth/admin.js" defer></script><script src="/admin/catalog/variants.js" defer></script><script src="/admin/catalog/catalog.js" defer></script></body></html>
+</section></div></main></div><script src="/auth/admin.js" defer></script><script src="/admin/catalog/customization.js" defer></script><script src="/admin/catalog/variants.js" defer></script><script src="/admin/catalog/catalog.js" defer></script></body></html>

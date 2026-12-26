@@ -40,7 +40,7 @@
 <main class="catalog">
   <h1 id="shop-title">Shop 3D printed products</h1>
   <a id="browse-shop" href="/shop/" hidden>Back to Shop</a>
-  <a id="view-cart" href="/shop/?cart=1">View cart</a> <a href="/shop/?orders=1">Your orders</a>
+  <a id="view-cart" href="/shop/?cart=1">View cart</a> <a href="/shop/?orders=1">Your orders</a> <a href="/shop/?requests=1">Customization requests</a>
   <form id="shop-filters" hidden>
     <label>Search <input id="search" name="q" type="search" maxlength="120"></label>
     <label>Category <select id="filter" name="category"><option value="">All</option></select></label>
@@ -57,6 +57,8 @@
   <p id="message" role="status"></p>
   <div id="products" class="catalog-grid"></div>
   <article id="product-detail" hidden></article>
+  <section id="customization" hidden></section>
+  <section id="customization-requests" aria-labelledby="shop-title" hidden></section>
   <section id="cart" aria-labelledby="shop-title" hidden>
     <div id="cart-lines" class="catalog-grid"></div>
     <p id="cart-subtotal"></p>
@@ -81,6 +83,7 @@
 <a class="rv-back-top" href="#rv-header" aria-label="Back to top" title="Back to top">&#8593;</a></footer>
 <script src="/shop/shop.js" defer></script>
 <script src="/shop/orders.js" defer></script>
+<script src="/shop/customization.js" defer></script>
 <script src="/js/back-to-top.js" defer></script>
 </body>
 

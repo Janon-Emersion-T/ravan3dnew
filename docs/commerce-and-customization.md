@@ -1,0 +1,55 @@
+# Shop, collection orders and catalog customization
+
+## Application and database
+
+The Axum application serves static storefront and administrator pages and PostgreSQL-backed JSON APIs. It shares the existing verified customer sessions, staff permissions and audit log. Storefront quantities, prices, availability and quote estimates are calculated on the server. Currency values are integer CAD cents. The product dimensions and weights used here are millimetres and grams.
+
+`database::connect` applies the embedded SQLx migrations before serving requests. Migrations 0004–0007 add catalog variants, an authenticated cart, cash-on-collection orders and customization requests. Variant overrides are resolved with `catalog_resolved_variants`. A shared catalog offer view applies the live price, publication and variant activity rules.
+
+## Shop and catalog
+
+Use **Product Management** to create a category and product and then publish them. A product appears publicly when it is published and its category is active. Search matches name, description, category, SKU and active variant names and SKUs. The storefront offers category filtering, name or price sorting, recently updated sorting and pagination.
+
+Edit an existing product to manage its variants. Give each variant a name, SKU and its own stock count. Leave fields blank to inherit price, fulfillment, material, colour, dimensions, weight and image as applicable. An override price replaces the product sale price for that variant. A variant can be deactivated independently, which removes it from public selection and blocks checkout for existing cart entries.
+
+Customers can sign in to set the quantity of a standard product or a specific variant. The cart rechecks live prices, publication and availability. Available cart totals exclude rows that can no longer be purchased.
+
+## Collection checkout
+
+Collection checkout starts disabled. In **Collection orders**, authorized staff can enable cash on collection, record a collection location and instructions, select a collection-location tax rule and set the unpaid stock hold in hours. Enter the tax setting appropriate for the collection location and your registrations. The application rounds the tax to the nearest cent over the order subtotal. Only cash on collection is supported by this workflow.
+
+A customer reviews the location, tax and total and explicitly places an order. The application rechecks the reviewed cart and collection policy, then locks and reserves finished stock while creating the order. Made-to-order lines leave finished stock untouched. Quantities, catalog origin, effective SKU, material, colour, dimensions, unit prices and the collection policy are snapshotted. A checkout key makes a successful submission safe to retry.
+
+An order starts awaiting payment. Staff with payment-confirmation rights record cash after receiving it. Staff can then mark the order collected. A customer or authorized staff can cancel an unpaid order. The expiration worker processes overdue unpaid orders, also releasing the stock once. Customers can see their own collection orders and status through the Shop.
+
+## Customization requests
+
+In **Product Management**, edit the product and enable **Accept customization requests**. Set the allowed percentage range, whether separate dimensions may be requested, the baseline print duration, the per-item surcharge and the quantity limit. A selected variant supplies the baseline dimensions, weight, material, colour and sale or standard price. Rules apply per product.
+
+The estimate uses the ratio of requested bounding-box volume to baseline bounding-box volume. It scales the baseline weight and print minutes and applies the ratio to the baseline unit price before adding the surcharge. Each scaled value rounds up to its next whole unit. Variable geometry, infill and support material can make the actual result differ. Requested target weight and personalization instructions go into the review record.
+
+A customer can submit the proposed specifications and see the request in the Shop. **Collection orders → Customization requests** shows the staff queue. An authorized reviewer can issue a CAD quote and a note, or decline with a reason. The request retains the submitted specification and estimate when product details or rules change. These quotations require staff coordination for payment and production.
+
+## Access control
+
+| Permission | Operations |
+| --- | --- |
+| `catalog.manage` | Change product data, variants and customization rules |
+| `commerce.configure` | Change the collection checkout policy |
+| `orders.manage` | View and process collection orders |
+| `payments.confirm`, with `orders.manage` | Confirm cash received |
+| `customization.review` | View and review the customization queue |
+
+New permissions are assigned to Super Admin by migration. Existing role management controls additional assignments. Customer endpoints enforce account ownership. Mutating browser requests check the configured `APP_URL` origin.
+
+## Local verification
+
+Set `DATABASE_URL` to an isolated PostgreSQL instance. The cart migration uses `UNIQUE NULLS NOT DISTINCT`, which requires PostgreSQL 15 or newer. Set `APP_URL` to the server origin. `BIND_ADDR` defaults to `127.0.0.1:3000`. Use `COOKIE_SECURE=false` only for an isolated HTTP development server.
+
+Run `cargo fmt --check`, `cargo clippy --locked --all-targets`, and `cargo test --locked -- --include-ignored`. The ignored tests create disposable databases and apply the full migration chain. They cover catalog visibility, variant inheritance, cart ownership and repricing, concurrent checkout, checkout retries, order snapshots, stock release and customization calculations.
+
+The local HTTP smoke used isolated fixtures for customer and staff sessions. It exercised catalog editing and variant creation, cart ownership and origin validation, disabled checkout, quoted amount checking, order placement and retry, staff payment confirmation and order privacy, then customization rule setup, estimation, submission and staff review.
+
+## Remaining scope
+
+Online payments and refunds, shipping and destination tax, direct purchase of approved customizations, the AI Creation Studio and its providers and credits, digital sales, memberships and promotions, raw-material inventory, production planning, notifications and profitability reporting require further implementation. Collection checkout and catalog customization can be enabled independently.

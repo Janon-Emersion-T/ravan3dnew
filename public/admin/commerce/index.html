@@ -10,6 +10,7 @@
   <link rel="stylesheet" href="/admin/catalog/layout.css">
   <script src="/auth/admin.js" defer></script>
   <script src="/admin/commerce/commerce.js" defer></script>
+  <script src="/admin/commerce/customization.js" defer></script>
 </head>
 <body class="rv-catalog-admin">
   <aside><img src="/images/branding/logo.png" alt="Ravan3D">
@@ -40,6 +41,11 @@
         <p id="orders-status" role="status"></p>
         <div id="order-list"></div>
         <article id="admin-order" hidden></article>
+      </section>
+      <section>
+        <h2>Customization requests</h2>
+        <p id="customization-queue-status" role="status"></p>
+        <div id="customization-queue"></div>
       </section>
     </main>
   </div>
