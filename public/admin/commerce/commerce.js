@@ -88,7 +88,8 @@ async function showOrder(id) {
             items,
         );
         const actions = order.status === 'awaiting_payment'
-            ? [['confirm_payment', 'Confirm cash received'], ['cancel', 'Cancel order']]
+            ? (order.payment_method === 'cash_on_collection'
+                ? [['confirm_payment', 'Confirm cash received'], ['cancel', 'Cancel order']] : [])
             : order.status === 'paid' ? [['fulfill', 'Mark collected']] : [];
         for (const [value, label] of actions) {
             const button = element('button', label);
@@ -106,6 +107,8 @@ async function showOrder(id) {
             detail.append(button);
         }
         detail.hidden = false;
+        if (order.payment_method === 'stripe' && order.can_reconcile) await showStripe(id, detail);
+        showRefunds(order, detail);
     } catch (error) {
         $('orders-status').textContent = error.message;
     }
@@ -138,5 +141,164 @@ async function loadOrders(page) {
     }
 }
 
+function showRefunds(order, detail) {
+    const section = element('section');
+    const refunds = order.refunds ?? [];
+    if (!refunds.length && (!order.can_refund || !['paid','fulfilled'].includes(order.status))) return;
+    section.append(element('h4', 'Refunds'));
+    detail.append(section);
+    for (const refund of refunds) {
+        section.append(element('p', money(refund.amount_cents) + ' · ' + refund.status.replaceAll('_', ' ')));
+        if (refund.method !== 'stripe' || !order.can_reconcile
+            || !['initiating','pending','requires_action'].includes(refund.status)) continue;
+        const form = element('form');
+        const label = element('label', 'Stripe refund ID');
+        const reference = element('input');
+        reference.value = refund.stripe_refund ?? '';
+        reference.required = true;
+        reference.maxLength = 183;
+        label.append(reference);
+        const button = element('button', 'Reconcile refund');
+        form.append(label, button);
+        form.addEventListener('submit', async event => {
+            event.preventDefault();
+            button.disabled = true;
+            try {
+                await api('/orders/' + order.id + '/refunds/' + refund.id, {provider_refund: reference.value.trim()});
+                await showOrder(order.id);
+            } catch (error) {
+                $('orders-status').textContent = error.message;
+            } finally { button.disabled = false; }
+        });
+        section.append(form);
+    }
+    const remaining = order.total_cents - refunds
+        .filter(refund => !['failed','canceled'].includes(refund.status))
+        .reduce((sum,refund) => sum + refund.amount_cents, 0);
+    if (!order.can_refund || remaining <= 0 || !['paid','fulfilled'].includes(order.status)) return;
+    const form = element('form');
+    const amountLabel = element('label', 'Refund amount in CAD');
+    const amount = element('input');
+    Object.assign(amount, {type:'number', required:true, min:'0.01', max:(remaining/100).toFixed(2), step:'0.01', value:(remaining/100).toFixed(2)});
+    amountLabel.append(amount);
+    const reasonLabel = element('label', 'Reason');
+    const reason = element('input');
+    Object.assign(reason, {required:true, maxLength:500});
+    reasonLabel.append(reason);
+    form.append(amountLabel, reasonLabel);
+    const cash = order.payment_method === 'cash_on_collection';
+    const confirmed = element('input');
+    if (cash) {
+        const cashLabel = element('label', 'I have returned this cash to the customer');
+        Object.assign(confirmed, {type:'checkbox', required:true});
+        cashLabel.prepend(confirmed);
+        form.append(cashLabel);
+    }
+    let key = crypto.randomUUID();
+    form.addEventListener('input', () => { key = crypto.randomUUID(); });
+    const button = element('button', cash ? 'Record cash refund' : 'Issue Stripe test refund');
+    form.append(button);
+    form.addEventListener('submit', async event => {
+        event.preventDefault();
+        if (!confirm(button.textContent + ' for ' + money(Math.round(Number(amount.value)*100)) + '?')) return;
+        button.disabled = true;
+        try {
+            await api('/orders/' + order.id + '/refunds', {
+                key, amount_cents:Math.round(Number(amount.value)*100), reason:reason.value.trim(),
+                cash_returned:cash && confirmed.checked,
+            });
+            await showOrder(order.id);
+        } catch (error) {
+            $('orders-status').textContent = error.message;
+        } finally { button.disabled = false; }
+    });
+    section.append(form);
+}
+
+async function showStripe(id, detail) {
+    const section = element('section');
+    section.append(element('h4', 'Stripe test payment'));
+    detail.append(section);
+    let payment;
+    try {
+        payment = await api('/orders/' + id + '/stripe');
+    } catch (error) {
+        section.append(element('p', error.message));
+        return;
+    }
+    section.append(element('p', payment.status));
+    const events = element('ul');
+    for (const event of payment.events) {
+        events.append(element('li', event.event_type + ' · ' + new Date(event.received_at).toLocaleString()));
+    }
+    section.append(events);
+    if (!['creating', 'open'].includes(payment.status)) return;
+    const form = element('form');
+    const label = element('label', 'Stripe Checkout Session ID');
+    const field = element('input');
+    field.value = payment.session ?? '';
+    field.required = true;
+    field.maxLength = 188;
+    label.append(field);
+    const submit = element('button','Reconcile with Stripe');
+    submit.type = 'submit';
+    form.append(label, submit);
+    form.addEventListener('submit', async event => {
+        event.preventDefault();
+        submit.disabled = true;
+        try {
+            await api('/orders/' + id + '/stripe', { session: field.value.trim() });
+            await Promise.all([showOrder(id), loadOrders(currentPage)]);
+        } catch (error) {
+            $('orders-status').textContent = error.message;
+        } finally {
+            submit.disabled = false;
+        }
+    });
+    section.append(form);
+}
+
+async function stripeSettings() {
+    const form = $('stripe-settings');
+    try {
+        const settings = await api('/commerce/stripe');
+        form.elements.enabled.checked = settings.enabled;
+        form.elements.enabled.disabled = !settings.configured && !settings.enabled;
+        $('stripe-connection').disabled = !settings.configured;
+        $('stripe-status').textContent = settings.configured ? '' : 'Set the Stripe test key and webhook secret on the server.';
+        form.hidden = false;
+    } catch (error) {
+        $('stripe-status').textContent = error.message;
+    }
+}
+
+$('stripe-settings').addEventListener('submit', async event => {
+    event.preventDefault();
+    const submit = event.submitter;
+    submit.disabled = true;
+    try {
+        await api('/commerce/stripe', { enabled: event.currentTarget.elements.enabled.checked });
+        $('stripe-status').textContent = 'Stripe settings saved.';
+    } catch (error) {
+        $('stripe-status').textContent = error.message;
+    } finally {
+        submit.disabled = false;
+    }
+});
+
+$('stripe-connection').addEventListener('click', async event => {
+    const button = event.currentTarget;
+    button.disabled = true;
+    try {
+        await api('/commerce/stripe/connection', {});
+        $('stripe-status').textContent = 'Stripe test connection succeeded.';
+    } catch (error) {
+        $('stripe-status').textContent = error.message;
+    } finally {
+        button.disabled = false;
+    }
+});
+
 loadPolicy();
 loadOrders(1);
+stripeSettings();

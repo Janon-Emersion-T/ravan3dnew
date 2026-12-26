@@ -148,7 +148,7 @@ pub(super) async fn detail(
         "SELECT jsonb_build_object(
             'id',p.id,'title',p.title,'method',p.method,'state',p.state,'revision',p.revision,
             'specification',p.specification,'catalog',p.catalog_snapshot,'catalog_product',p.catalog_product,
-            'active_version',p.active_version,'can_manage_usage',$2::uuid IS NULL AND $3,
+            'active_version',p.active_version,'generation_opt_in',p.generation_opt_in,'can_manage_usage',$2::uuid IS NULL AND $3,
             'messages',coalesce((SELECT jsonb_agg(m ORDER BY m.created_at,m.id) FROM (
                 SELECT id,role,body,created_at FROM studio_messages WHERE project_id=p.id ORDER BY created_at DESC,id DESC LIMIT 150) m),'[]'),
             'files',coalesce((SELECT jsonb_agg(f ORDER BY f.created_at) FROM (
@@ -201,6 +201,7 @@ struct Update {
     revision: i64,
     title: String,
     specification: Value,
+    generation_opt_in: Option<bool>,
 }
 async fn edit(
     State(db): State<PgPool>,
@@ -213,9 +214,10 @@ async fn edit(
     let title = clean(&input.title, 120, false)?;
     let spec = encode(&spec::validate(input.specification)?)?;
     let changed=sqlx::query(
-        "UPDATE studio_projects SET title=$3,specification=$4::jsonb,revision=revision+1,updated_at=now()
+        "UPDATE studio_projects SET title=$3,specification=$4::jsonb,revision=revision+1,updated_at=now(),
+            generation_opt_in=CASE WHEN method='text' THEN coalesce($6,generation_opt_in) ELSE false END
          WHERE id=$1 AND user_id=$2 AND state='draft' AND revision=$5",
-    ).bind(id).bind(user).bind(title).bind(spec).bind(input.revision).execute(&db).await?;
+    ).bind(id).bind(user).bind(title).bind(spec).bind(input.revision).bind(input.generation_opt_in).execute(&db).await?;
     if changed.rows_affected() != 1 {
         return Err(CHANGED);
     }
@@ -293,7 +295,7 @@ async fn options(State(db): State<PgPool>, h: HeaderMap) -> Result<Response> {
     let (free, granted) = cost::allowance(&mut tx, user).await?;
     let settings:String=sqlx::query_scalar(
         "SELECT jsonb_build_object('enabled',s.enabled,'professional',s.professional,'catalog',s.catalog,
-          'uploaded_models',s.uploaded_models,'assistant_name',s.assistant_name,'welcome',s.welcome,'pricing',s.pricing_visibility,'suggested_prompts',s.suggested_prompts,
+          'uploaded_models',s.uploaded_models,'generation_mode',s.generation_mode,'assistant_name',s.assistant_name,'welcome',s.welcome,'pricing',s.pricing_visibility,'suggested_prompts',s.suggested_prompts,
           'openai',o.enabled AND o.credential_version IS NOT NULL,
           'tripo',t.enabled AND t.credential_version IS NOT NULL,
           'text',t.text_enabled,'image',t.image_enabled,'multiview',t.multiview_enabled,

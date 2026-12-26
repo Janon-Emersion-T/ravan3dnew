@@ -25,7 +25,7 @@ async fn response(Json(input): Json<Value>) -> Json<Value> {
     let schema = &input["text"]["format"]["schema"]["properties"];
     let data = if schema.get("reply").is_some() {
         json!({"decision":"allow","reply":"How wide should the pen tray be?","summary":"A desktop pen tray",
-            "specification":{"product_name":"Pen tray","height_mm":24,"material":"PLA"}})
+            "specification":{"product_name":"Pen tray","height_mm":24,"material":"PLA"},"ready_for_generation":false})
     } else {
         json!({"decision":"allow"})
     };
@@ -98,6 +98,7 @@ fn request(id: Uuid, prompt: &str) -> Generate {
         references: vec![],
         confirmed: true,
         repeat: false,
+        automatic: false,
     }
 }
 
@@ -140,6 +141,7 @@ async fn mocked_job_lifecycle_credit_budget_and_recovery(pool: PgPool) {
                 .await
                 .unwrap();
             assert_eq!(answer.specification["height_mm"], 24);
+            assert!(!answer.ready_for_generation);
             let first = Uuid::new_v4();
             let same = Uuid::new_v4();
             let prompt = "A rectangular desktop pen tray";
@@ -296,6 +298,50 @@ async fn mocked_job_lifecycle_credit_budget_and_recovery(pool: PgPool) {
         })
         .await;
     server.abort();
+}
+
+#[sqlx::test(migrations = "./migrations")]
+#[ignore = "requires isolated PostgreSQL and a disposable STUDIO_MASTER_KEY"]
+async fn automatic_generation_requires_opt_in_readiness_and_a_free_allowance(pool: PgPool) {
+    let (user, project) = provision(&pool).await;
+    let key = Uuid::new_v4();
+    assert!(auto_enqueue(&pool, user, project, key, 1).await.is_err());
+    sqlx::query("UPDATE studio_settings SET generation_mode='automatic'")
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert!(auto_enqueue(&pool, user, project, key, 1).await.is_err());
+    sqlx::query("UPDATE studio_projects SET generation_opt_in=true WHERE id=$1")
+        .bind(project)
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert!(auto_enqueue(&pool, user, project, key, 1).await.is_err());
+    sqlx::query("UPDATE studio_projects SET specification=specification || $2::jsonb WHERE id=$1")
+        .bind(project).bind(r#"{"purpose":"Store pens","functional_requirements":"Keep three pens from rolling off the desk"}"#)
+        .execute(&pool).await.unwrap();
+
+    sqlx::query("UPDATE studio_settings SET free_allowance=0")
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO studio_credit_grants(id,user_id,actor,amount,reason) VALUES($1,$2,$2,2,'Fixture')")
+        .bind(Uuid::new_v4()).bind(user).execute(&pool).await.unwrap();
+    assert!(matches!(
+        auto_enqueue(&pool, user, project, key, 1).await,
+        Err(Error(StatusCode::PAYMENT_REQUIRED, _))
+    ));
+    sqlx::query("UPDATE studio_settings SET free_allowance=1")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let (first, duplicate) = tokio::join!(
+        auto_enqueue(&pool, user, project, key, 1),
+        auto_enqueue(&pool, user, project, Uuid::new_v4(), 1)
+    );
+    assert_eq!(first.unwrap(), duplicate.unwrap());
+    let mut tx = pool.begin().await.unwrap();
+    assert_eq!(cost::allowance(&mut tx, user).await.unwrap(), (0, 2));
 }
 
 #[sqlx::test(migrations = "./migrations")]

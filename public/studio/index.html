@@ -83,6 +83,7 @@
                             <form id="specification">
                                 <label>Project title<input name="title" maxlength="120" required></label>
                                 <label>Measurement units<select id="units"><option value="metric">Millimetres and grams</option><option value="imperial">Inches and ounces</option></select></label>
+                                <label id="automatic-consent" class="check" hidden><input name="generation_opt_in" type="checkbox"> Allow automatic text generation in this project when I ask to generate. Each result uses one free allowance.</label>
                                 <div id="spec-fields" class="spec-fields"></div>
                                 <details><summary>Additional design details</summary><div id="extra-fields" class="spec-fields"></div></details>
                                 <button type="submit">Save specification</button>

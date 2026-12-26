@@ -8,7 +8,7 @@
     const format = new Intl.NumberFormat('en-CA', { style: 'currency', currency: 'CAD' });
     const money = cents => format.format(cents / 100);
     const describe = {
-        awaiting_payment: 'Awaiting payment on collection',
+        awaiting_payment: 'Awaiting payment',
         paid: 'Paid',
         fulfilled: 'Collected',
         cancelled: 'Cancelled',
@@ -137,7 +137,8 @@
                 lines.append(element('li', item.quantity + ' × ' + label + ' · ' + money(item.unit_cents) + ' each'));
             }
             orderPane.replaceChildren(
-                element('h2', describe[order.status]),
+                element('h2', order.status === 'awaiting_payment' && order.payment_method === 'cash_on_collection'
+                    ? 'Awaiting payment on collection' : describe[order.status]),
                 element('p', 'Order ' + order.id),
                 lines,
                 element('p', 'Subtotal ' + money(order.subtotal_cents)),
@@ -147,19 +148,47 @@
                 element('p', order.instructions),
             );
             if (order.status === 'awaiting_payment') {
-                orderPane.append(element('p', 'Hold ends ' + new Date(order.expires_at).toLocaleString()));
+                const stripe = order.payment_method === 'stripe';
+                if (!stripe) orderPane.append(element('p', 'Hold ends ' + new Date(order.expires_at).toLocaleString()));
+                if (order.stripe_online) {
+                    const pay = element('button', stripe ? 'View Stripe test checkout' : 'Pay with Stripe in test mode');
+                    pay.addEventListener('click', async () => {
+                        pay.disabled = true;
+                        try {
+                            const result = await request('/api/orders/' + order.id + '/stripe', {});
+                            if (result?.url) location.assign(result.url);
+                            else if (result) await viewOrder(order.id);
+                        } catch (error) {
+                            status.textContent = error.message;
+                            pay.disabled = false;
+                        }
+                    });
+                    orderPane.append(pay);
+                }
+                if (stripe) {
+                    const refresh = element('button', 'Refresh order status');
+                    refresh.addEventListener('click', () => viewOrder(order.id));
+                    orderPane.append(refresh);
+                }
                 const cancel = element('button', 'Cancel order');
                 cancel.addEventListener('click', async () => {
                     if (!window.confirm('Cancel this order and release its reserved stock?')) return;
                     cancel.disabled = true;
                     try {
-                        if (await request('/api/orders/' + order.id + '/cancel', {})) await viewOrder(order.id);
+                        if (await request('/api/orders/' + order.id + (stripe ? '/stripe/cancel' : '/cancel'), {})) await viewOrder(order.id);
                     } catch (error) {
                         status.textContent = error.message;
                         cancel.disabled = false;
                     }
                 });
                 orderPane.append(cancel);
+            }
+            if (order.refunds?.length) {
+                const refunds = element('ul');
+                for (const refund of order.refunds) {
+                    refunds.append(element('li', money(refund.amount_cents) + ' · ' + refund.status.replaceAll('_', ' ')));
+                }
+                orderPane.append(element('h3','Refunds'),refunds);
             }
             status.textContent = '';
         } catch (error) {

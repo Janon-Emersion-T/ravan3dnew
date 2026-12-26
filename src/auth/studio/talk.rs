@@ -77,9 +77,10 @@ async fn converse(
         tx.commit().await?;
         return Err(provider::Failure::Blocked.api());
     }
-    let style: String = sqlx::query_scalar("SELECT instructions FROM studio_settings")
-        .fetch_one(&mut *tx)
-        .await?;
+    let (style, mode): (String, String) =
+        sqlx::query_as("SELECT instructions,generation_mode FROM studio_settings")
+            .fetch_one(&mut *tx)
+            .await?;
     let policy =
         cost::reserve(&mut tx, "openai", "conversation", user, project, request.id).await?;
     tx.commit().await?;
@@ -124,7 +125,41 @@ async fn converse(
             if updated.rows_affected() == 0 {
                 return Ok(private(json!({"saved":true,"specification_conflict":true})));
             }
-            Ok(private(json!({"saved":true})))
+            if answer.ready_for_generation
+                && mode == "automatic"
+                && images.is_empty()
+                && p.method == "text"
+            {
+                let eligible: bool =
+                    sqlx::query_scalar("SELECT generation_opt_in FROM studio_projects WHERE id=$1")
+                        .bind(project)
+                        .fetch_one(&db)
+                        .await?;
+                if eligible {
+                    match jobs::auto_enqueue(&db, user, project, request.id, request.revision + 1)
+                        .await
+                    {
+                        Ok(job) => return Ok(private(json!({"saved":true,"generation_job":job}))),
+                        Err(error) => {
+                            if operations::refusal(&db, user, project, &error)
+                                .await
+                                .is_err()
+                            {
+                                eprintln!(
+                                    "Studio automatic generation refusal alert was not recorded"
+                                );
+                            }
+                            return Ok(private(
+                                json!({"saved":true,"generation_confirmation_required":true}),
+                            ));
+                        }
+                    }
+                }
+            }
+            Ok(private(
+                json!({"saved":true,"generation_confirmation_required":
+                mode=="hybrid" && answer.ready_for_generation}),
+            ))
         }
         Err(failure) => {
             // A failed moderation or invalid structured reply may have followed a chargeable response.

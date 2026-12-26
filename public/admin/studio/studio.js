@@ -173,7 +173,7 @@ const settingsDefs=[
     ...['enabled','professional','catalog','uploaded_models','customer_email','failure_email'].map(key=>[key,'checkbox']),
     ...['free_allowance','projects_limit','versions_limit','storage_bytes','retention_days','queue_limit','concurrency',
         'project_generations','conversations_per_day'].map(key=>[key,'number']),
-    controls('recurrence',['once','day','week','month','year']),controls('pricing_visibility',['total','basic','detailed']),
+    controls('recurrence',['once','day','week','month','year']),controls('generation_mode',['manual','hybrid','automatic']),controls('pricing_visibility',['total','basic','detailed']),
     ['assistant_name','text'],['welcome','textarea'],['instructions','textarea'],['suggested_prompts','textarea'],['additional_safety_terms','textarea'],['admin_email','email']
 ];
 const materialDefs=[

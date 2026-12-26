@@ -65,6 +65,7 @@ function collectSpec() {
 }
 function populateSpec(project){
     $('specification').elements.title.value=project.title;
+    $('specification').elements.generation_opt_in.checked=project.generation_opt_in;
     for(const [name,{field,numeric}] of fieldMap){
         const value=project.specification[name];
         field.value=value===undefined?'':numeric?Number((value/factor(name,lastUnit)).toFixed(4)):value;
@@ -323,6 +324,7 @@ function render(fresh) {
         $('catalog-source').textContent='Original Shop product';
     }
     $('specification').querySelector('button').hidden=project.state!=='draft';
+    $('automatic-consent').hidden=config.generation_mode!=='automatic'||project.method!=='text'||project.state!=='draft';
     $('upload').hidden=project.state!=='draft';
     $('conversation').hidden=project.state!=='draft'||(!config.openai&&!project.requests.length);
     $('send').textContent=project.requests.length?'Send message to staff':'Send to design assistant';
@@ -373,7 +375,8 @@ formAction($('create'),async form=>{
     await list();await select(created.id,true);
 });
 formAction($('specification'),async form=>{
-    await api(path(current.id),{method:'PUT',body:{revision:current.revision,title:form.elements.title.value,specification:collectSpec()}});
+    await api(path(current.id),{method:'PUT',body:{revision:current.revision,title:form.elements.title.value,specification:collectSpec(),
+        generation_opt_in:form.elements.generation_opt_in.checked}});
     editDirty=false;await refresh();await list();show('Specification saved.');
 });
 formAction($('upload'),async form=>{
@@ -385,9 +388,11 @@ formAction($('conversation'),async form=>{
     if(current.requests.length)await api(path(current.id,'/message'),{method:'POST',body:{body:text}});
     else {
         if(editDirty)throw new Error('Save your specification before sending a design message.');
-        await api(path(current.id,'/conversation'),{method:'POST',body:{
+        const result=await api(path(current.id,'/conversation'),{method:'POST',body:{
             id:conversationKey,revision:current.revision,text,references:new FormData(form).getAll('reference')
         }});
+        if(result.generation_job)show('Automatic generation queued using one free allowance.');
+        else if(result.generation_confirmation_required)show('Review the saved specification and confirm generation when ready.');
     }
     form.elements.text.value='';conversationKey=crypto.randomUUID();await refresh();
 });

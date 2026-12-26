@@ -64,7 +64,22 @@ pub(super) async fn order_detail(
     .fetch_optional(db)
     .await?;
     let raw = raw.ok_or(Error(StatusCode::NOT_FOUND, "Order unavailable"))?;
-    Ok(Json(serde_json::from_str(&raw).map_err(|_| bad())?))
+    let mut data: Value = serde_json::from_str(&raw).map_err(|_| bad())?;
+    data["stripe_online"] = json!(
+        owner.is_some()
+            && data["status"] == "awaiting_payment"
+            && data["total_cents"]
+                .as_i64()
+                .is_some_and(|cents| (50..=99_999_999).contains(&cents))
+            && (data["payment_method"] == "stripe"
+                || data["expires_at"]
+                    .as_str()
+                    .and_then(|v| chrono::DateTime::parse_from_rfc3339(v).ok())
+                    .is_some_and(|v| v > chrono::Utc::now() + chrono::Duration::hours(1)))
+            && payments::available(db).await?
+    );
+    data["refunds"] = payments::refunds::history(db, id, owner.is_none()).await?;
+    Ok(Json(data))
 }
 
 async fn customer_list(
@@ -112,11 +127,18 @@ async fn staff_detail(
     Path(id): Path<Uuid>,
 ) -> Result<Response> {
     staff::permission(&db, &h, "orders.manage").await?;
-    Ok((
-        [("cache-control", "no-store")],
-        order_detail(&db, None, id).await?,
-    )
-        .into_response())
+    let Json(mut data) = order_detail(&db, None, id).await?;
+    data["can_refund"] = json!(optional_permission(&db, &h, "payments.refund").await?);
+    data["can_reconcile"] = json!(optional_permission(&db, &h, "payments.reconcile").await?);
+    Ok(([("cache-control", "no-store")], Json(data)).into_response())
+}
+
+async fn optional_permission(db: &PgPool, h: &HeaderMap, name: &str) -> Result<bool> {
+    match staff::permission(db, h, name).await {
+        Ok(_) => Ok(true),
+        Err(Error(StatusCode::UNAUTHORIZED, _)) => Ok(false),
+        Err(error) => Err(error),
+    }
 }
 
 async fn restore(tx: &mut Transaction<'_, Postgres>, order: Uuid) -> Result<()> {
@@ -165,15 +187,22 @@ pub(super) async fn transition(
     owner: Option<Uuid>,
 ) -> Result<()> {
     let mut tx = db.begin().await?;
-    let current: Option<(String, bool)> = sqlx::query_as(
-        "SELECT status, expires_at <= clock_timestamp() FROM commerce_orders
+    let current: Option<(String, bool, String)> = sqlx::query_as(
+        "SELECT status, expires_at <= clock_timestamp(), payment_method FROM commerce_orders
          WHERE id = $1 AND ($2::uuid IS NULL OR user_id = $2) FOR UPDATE",
     )
     .bind(id)
     .bind(owner)
     .fetch_optional(&mut *tx)
     .await?;
-    let (status, overdue) = current.ok_or(Error(StatusCode::NOT_FOUND, "Order unavailable"))?;
+    let (status, overdue, method) =
+        current.ok_or(Error(StatusCode::NOT_FOUND, "Order unavailable"))?;
+    if method == "stripe" && matches!(action, Action::ConfirmPayment | Action::Cancel) {
+        return Err(Error(
+            StatusCode::CONFLICT,
+            "Manage this payment through Stripe",
+        ));
+    }
     let next = match (action, status.as_str(), overdue) {
         (Action::ConfirmPayment, "awaiting_payment", false) => "paid",
         (Action::Fulfill, "paid", _) => "fulfilled",
@@ -188,12 +217,26 @@ pub(super) async fn transition(
             ));
         }
     };
+    if next == "fulfilled" {
+        let held:bool=sqlx::query_scalar("SELECT
+            EXISTS(SELECT 1 FROM commerce_refunds WHERE order_id=$1 AND status IN ('initiating','pending','requires_action'))
+            OR (SELECT coalesce(sum(amount_cents),0) FROM commerce_refunds WHERE order_id=$1 AND status='succeeded')
+                >= (SELECT total_cents FROM commerce_orders WHERE id=$1)
+                AND EXISTS(SELECT 1 FROM commerce_refunds WHERE order_id=$1 AND status='succeeded')")
+            .bind(id).fetch_one(&mut *tx).await?;
+        if held {
+            return Err(Error(
+                StatusCode::CONFLICT,
+                "This order has a full or pending refund",
+            ));
+        }
+    }
     set_status(&mut tx, id, next, Some(actor)).await?;
     tx.commit().await?;
     Ok(())
 }
 
-async fn set_status(
+pub(super) async fn set_status(
     tx: &mut Transaction<'_, Postgres>,
     id: Uuid,
     status: &str,
@@ -250,6 +293,7 @@ pub(super) async fn expire_one(db: &PgPool) -> Result<bool> {
     let mut tx = db.begin().await?;
     let next: Option<Uuid> = sqlx::query_scalar(
         "SELECT id FROM commerce_orders WHERE status = 'awaiting_payment' AND expires_at <= now()
+           AND payment_method = 'cash_on_collection'
          ORDER BY expires_at, id LIMIT 1 FOR UPDATE SKIP LOCKED",
     )
     .fetch_optional(&mut *tx)
@@ -265,6 +309,9 @@ pub(crate) async fn worker(db: PgPool) {
     timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     loop {
         timer.tick().await;
+        if payments::reconcile_due(&db).await.is_err() {
+            eprintln!("Stripe payment reconciliation failed");
+        }
         for _ in 0..50 {
             match expire_one(&db).await {
                 Ok(true) => {}

@@ -68,7 +68,8 @@ async fn save_settings(
            project_generations=v.project_generations,conversations_per_day=v.conversations_per_day,
            assistant_name=v.assistant_name,welcome=v.welcome,instructions=v.instructions,
            customer_email=v.customer_email,failure_email=v.failure_email,admin_email=v.admin_email,
-           pricing_visibility=v.pricing_visibility,additional_safety_terms=v.additional_safety_terms,suggested_prompts=v.suggested_prompts
+           pricing_visibility=v.pricing_visibility,additional_safety_terms=v.additional_safety_terms,suggested_prompts=v.suggested_prompts,
+           generation_mode=coalesce(v.generation_mode,s.generation_mode)
          FROM jsonb_populate_record(NULL::studio_settings,$1::jsonb) v WHERE v.revision=s.revision
          RETURNING s.revision,to_jsonb(s)::text",
     ).bind(encode(&input)?).fetch_optional(&mut *tx).await.map_err(admin_input)?;

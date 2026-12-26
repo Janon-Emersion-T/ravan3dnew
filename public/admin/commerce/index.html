@@ -28,12 +28,23 @@
         <h2>Collection checkout</h2>
         <p id="policy-status" role="status"></p>
         <form id="policy" hidden>
-          <label><input name="enabled" type="checkbox"> Enable cash on collection</label>
+          <label><input name="enabled" type="checkbox"> Enable collection checkout</label>
           <label>Collection location<input name="location" maxlength="500"></label>
           <label>Customer instructions<textarea name="instructions" maxlength="3000"></textarea></label>
           <label>Tax rate (%)<input name="tax_percent" type="number" min="0" max="30" step="0.01" required></label>
           <label>Unpaid hold (hours)<input name="hold_hours" type="number" min="1" max="720" step="1" required></label>
           <div class="catalog-actions"><button type="submit">Save collection policy</button></div>
+        </form>
+      </section>
+      <section>
+        <h2>Stripe test checkout</h2>
+        <p id="stripe-status" role="status"></p>
+        <form id="stripe-settings" hidden>
+          <label><input name="enabled" type="checkbox"> Enable Stripe test checkout for collection orders</label>
+          <div class="catalog-actions">
+            <button type="submit">Save Stripe settings</button>
+            <button type="button" id="stripe-connection">Test connection</button>
+          </div>
         </form>
       </section>
       <section>

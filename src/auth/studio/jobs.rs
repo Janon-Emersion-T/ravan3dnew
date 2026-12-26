@@ -19,6 +19,8 @@ struct Generate {
     confirmed: bool,
     #[serde(default)]
     repeat: bool,
+    #[serde(skip)]
+    automatic: bool,
 }
 #[derive(Deserialize, Serialize)]
 struct Snapshot {
@@ -90,6 +92,31 @@ async fn submit(
     Ok(private(json!({"id":id})))
 }
 
+pub(super) async fn auto_enqueue(
+    db: &PgPool,
+    user: Uuid,
+    project: Uuid,
+    conversation: Uuid,
+    revision: i64,
+) -> Result<Uuid> {
+    enqueue(
+        db,
+        user,
+        project,
+        Generate {
+            id: conversation,
+            revision,
+            operation: "text".into(),
+            prompt: String::new(),
+            references: Vec::new(),
+            confirmed: true,
+            repeat: false,
+            automatic: true,
+        },
+    )
+    .await
+}
+
 async fn enqueue(db: &PgPool, user: Uuid, project: Uuid, input: Generate) -> Result<Uuid> {
     let mut tx = db.begin().await?;
     cost::policy_lock(&mut tx).await?;
@@ -122,6 +149,25 @@ async fn enqueue(db: &PgPool, user: Uuid, project: Uuid, input: Generate) -> Res
         return Err(MISSING);
     }
     let spec = parse(&p.specification)?;
+    if input.automatic {
+        let opted_in: bool = sqlx::query_scalar(
+            "SELECT p.method='text' AND p.generation_opt_in AND s.generation_mode='automatic'
+             FROM studio_projects p CROSS JOIN studio_settings s WHERE p.id=$1",
+        )
+        .bind(project)
+        .fetch_one(&mut *tx)
+        .await?;
+        let ready = ["product_name", "purpose", "functional_requirements"]
+            .iter()
+            .all(|key| {
+                spec[key]
+                    .as_str()
+                    .is_some_and(|value| !value.trim().is_empty())
+            });
+        if !opted_in || !ready {
+            return Err(UNAVAILABLE);
+        }
+    }
     let instructions = input.prompt.trim();
     let prompt = if input.operation == "text" {
         spec::text_prompt(&spec, instructions)?
@@ -158,6 +204,12 @@ async fn enqueue(db: &PgPool, user: Uuid, project: Uuid, input: Generate) -> Res
         ));
     }
     let grant = cost::choose_credit(&mut tx, user).await?;
+    if input.automatic && grant.is_some() {
+        return Err(Error(
+            StatusCode::PAYMENT_REQUIRED,
+            "Automatic generation requires a free allowance",
+        ));
+    }
     let usage = Uuid::new_v4();
     let safety = Uuid::new_v4();
     cost::reserve(

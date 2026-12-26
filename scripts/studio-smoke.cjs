@@ -140,6 +140,46 @@ async function chromium(customer, staff, project) {
 }
 
 
+async function stripeWebhookSmoke(customer, stranger, staff, order) {
+    const secret = process.env.RAVAN_STRIPE_WEBHOOK_SECRET;
+    if (!secret) return;
+    const payable = randomUUID();
+    const session = 'cs_test_' + payable.replaceAll('-', '');
+    const expire = Math.floor(Date.now() / 1000) + 3600;
+    sql("UPDATE commerce_orders SET payment_method='stripe' WHERE id='" + order + "';"
+        + "INSERT INTO commerce_payables(id,order_id,user_id,price_version,currency,subtotal_cents,tax_cents,total_cents,"
+        + "return_url,expires_at,stripe_session,status) SELECT '" + payable
+        + "',id,user_id,checkout_key,currency,subtotal_cents,tax_cents,total_cents,'http://127.0.0.1',to_timestamp("
+        + expire + "),'" + session + "','open' FROM commerce_orders WHERE id='" + order + "';");
+    const priceVersion = sql("SELECT checkout_key FROM commerce_orders WHERE id='" + order + "'");
+    const amount = Number(sql("SELECT total_cents FROM commerce_orders WHERE id='" + order + "'"));
+    const target = '/api/orders/' + order;
+    await call(target, { cookie: stranger.cookie, status: 404 });
+    await call(target + '/cancel', { cookie: customer.cookie, method: 'POST', status: 409, body: {} });
+    await call('/api/admin/orders/' + order, { cookie: staff.cookie, method: 'POST', status: 409, body: 'confirm_payment' });
+    const event = { id:'evt_' + payable.replaceAll('-', ''), type:'checkout.session.completed', livemode:false,
+        data:{ object:{ id:session, mode:'payment', status:'complete', payment_status:'paid', amount_total:amount,
+            currency:'cad', client_reference_id:payable,
+            metadata:{payable,customer:customer.id,price_version:priceVersion},
+            livemode:false,expires_at:expire,payment_intent:'pi_' + payable.replaceAll('-','') }} };
+    async function deliver(payload, signingSecret, status) {
+        const body = JSON.stringify(payload);
+        const timestamp = Math.floor(Date.now() / 1000);
+        const signature = createHmac('sha256', signingSecret).update(timestamp + '.' + body).digest('hex');
+        const result = await fetch(new URL('/api/payments/stripe/webhook', app), {
+            method:'POST', headers:{ 'Stripe-Signature':'t=' + timestamp + ',v1=' + signature }, body
+        });
+        assert.equal(result.status, status, await result.text());
+    }
+    await deliver(event,'invalid-fixture-signature',400);
+    assert.equal((await call(target,{cookie:customer.cookie})).result.status,'awaiting_payment');
+    await deliver(event,secret,204);
+    await deliver(event,secret,204);
+    assert.equal((await call(target,{cookie:customer.cookie})).result.status,'paid');
+    const recorded = await call('/api/admin/orders/' + order + '/stripe',{cookie:staff.cookie});
+    assert.equal(recorded.result.events.length,1);
+}
+
 async function recoveryAccount(user) {
     await call('/api/auth/forgot', { method: 'POST', body: { email: user.email }, status: 202 });
     const message = sql("SELECT body FROM email_outbox WHERE recipient='" + user.email
@@ -271,6 +311,7 @@ async function main() {
     assert.equal(order.id, retry.id);
     const { result: existing } = await call('/api/orders/' + order.id, { cookie });
     assert.equal(existing.items[0].origin, 'studio_model');
+    await stripeWebhookSmoke(customer,stranger,staff,order.id);
     await call('/api/orders/' + order.id, { cookie: stranger.cookie, status: 404 });
     const { result: ledger } = await call('/api/studio', { cookie });
     assert.equal(ledger.free, 1);
