@@ -7,6 +7,7 @@ mod finish;
 pub use finish::worker;
 mod management;
 mod orders;
+mod previews;
 pub(crate) use orders::worker as commerce_worker;
 mod recovery;
 mod staff;
@@ -291,6 +292,7 @@ pub fn routes(db: PgPool) -> Router {
         .merge(cart::routes())
         .merge(checkout::routes())
         .merge(customize::routes())
+        .merge(previews::routes())
         .merge(orders::routes())
         .route("/api/admin/roles/{id}/edit", post(finish::edit_role))
         .route("/api/admin/roles/{id}/delete", post(finish::delete_role))

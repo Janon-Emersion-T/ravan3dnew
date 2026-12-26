@@ -112,6 +112,7 @@
                 try {
                     const result = await api(path + product.id, options(current.signal));
                     if (!result || current !== pending) return;
+                    document.dispatchEvent(new CustomEvent('catalog:customization-preview', { detail: result }));
                     const dimensions = result.dimensions_mm.join(' × ') + ' mm';
                     preview.textContent = dimensions + ' · about ' + result.estimated_weight_g + ' g and '
                         + result.estimated_print_minutes + ' print minutes each · '
@@ -131,7 +132,10 @@
                 field.input.disabled = !individual;
             }
         });
-        details.addEventListener('toggle', refresh);
+        details.addEventListener('toggle', () => {
+            if (!details.open) document.dispatchEvent(new CustomEvent('catalog:customization-reset'));
+            refresh();
+        });
         form.addEventListener('input', () => { key = crypto.randomUUID(); refresh(); });
         form.addEventListener('change', refresh);
         form.addEventListener('submit', async event => {

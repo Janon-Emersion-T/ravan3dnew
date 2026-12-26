@@ -4,7 +4,7 @@
 
 The Axum application serves static storefront and administrator pages and PostgreSQL-backed JSON APIs. It shares the existing verified customer sessions, staff permissions and audit log. Storefront quantities, prices, availability and quote estimates are calculated on the server. Currency values are integer CAD cents. The product dimensions and weights used here are millimetres and grams.
 
-`database::connect` applies the embedded SQLx migrations before serving requests. Migrations 0004–0007 add catalog variants, an authenticated cart, cash-on-collection orders and customization requests. Variant overrides are resolved with `catalog_resolved_variants`. A shared catalog offer view applies the live price, publication and variant activity rules.
+`database::connect` applies the embedded SQLx migrations before serving requests. Migrations 0004–0008 add catalog variants, an authenticated cart, cash-on-collection orders, customization requests and public GLB previews. Variant overrides are resolved with `catalog_resolved_variants`. A shared catalog offer view applies the live price, publication and variant activity rules.
 
 ## Shop and catalog
 
@@ -30,11 +30,17 @@ The estimate uses the ratio of requested bounding-box volume to baseline boundin
 
 A customer can submit the proposed specifications and see the request in the Shop. **Collection orders → Customization requests** shows the staff queue. An authorized reviewer can issue a CAD quote and a note, or decline with a reason. The request retains the submitted specification and estimate when product details or rules change. These quotations require staff coordination for payment and production.
 
+## Public 3D previews
+
+Edit a product in **Product Management** and upload a self-contained glTF 2.0 GLB under **Public model preview**. The limit is 12 MiB. Export an uncompressed preview with embedded resources. Staff choose a file intended for public distribution. The API serves the bytes only while the product is published in an active category.
+
+Customers can load the Three.js preview on a product page. The viewer starts on demand and scales the displayed model from base product dimensions when a variant or customization estimate is selected. The preview is for visual inspection. It does not store changes to the model or generate manufacturing files.
+
 ## Access control
 
 | Permission | Operations |
 | --- | --- |
-| `catalog.manage` | Change product data, variants and customization rules |
+| `catalog.manage` | Change product data, variants, public model previews and customization rules |
 | `commerce.configure` | Change the collection checkout policy |
 | `orders.manage` | View and process collection orders |
 | `payments.confirm`, with `orders.manage` | Confirm cash received |
