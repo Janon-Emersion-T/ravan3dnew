@@ -336,6 +336,44 @@ async fn remove(
     Ok(StatusCode::NO_CONTENT)
 }
 
+async fn remove_version(
+    State(db): State<PgPool>,
+    h: HeaderMap,
+    Path((project, id)): Path<(Uuid, Uuid)>,
+) -> Result<StatusCode> {
+    origin(&h)?;
+    let user = owner(&db, &h).await?;
+    let mut tx = db.begin().await?;
+    projects::lock(&mut tx, project, user).await?;
+    sqlx::query_scalar::<_, Uuid>(
+        "SELECT id FROM studio_versions WHERE project_id=$1 AND id=$2 FOR UPDATE",
+    )
+    .bind(project)
+    .bind(id)
+    .fetch_optional(&mut *tx)
+    .await?
+    .ok_or(MISSING)?;
+
+    let file: Uuid = sqlx::query_scalar(
+        "DELETE FROM studio_versions WHERE id=$1 AND id IN (SELECT id FROM studio_removable_versions)
+         RETURNING file_id",
+    )
+    .bind(id)
+    .fetch_optional(&mut *tx)
+    .await?
+    .ok_or(CHANGED)?;
+    sqlx::query(
+        "DELETE FROM studio_files WHERE project_id=$1 AND id=$2
+         AND NOT EXISTS(SELECT 1 FROM studio_versions WHERE file_id=$2)",
+    )
+    .bind(project)
+    .bind(file)
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
 async fn restore(
     State(db): State<PgPool>,
     h: HeaderMap,
@@ -438,15 +476,17 @@ pub(super) async fn cleanup(db: &PgPool) -> Result<()> {
     let ids: Vec<Uuid> = sqlx::query_scalar(
         "SELECT p.id FROM studio_projects p CROSS JOIN studio_settings s
          WHERE p.state='deleted' AND p.updated_at<now()-make_interval(days=>s.retention_days)
-         AND p.title<>'Deleted project'
+         AND p.purged_at IS NULL
          AND NOT EXISTS(SELECT 1 FROM studio_service_requests WHERE project_id=p.id)
+         AND NOT EXISTS(SELECT 1 FROM studio_versions v JOIN studio_digital_policies d ON d.version_id=v.id
+                        WHERE v.project_id=p.id)
          ORDER BY p.updated_at LIMIT 5 FOR UPDATE OF p SKIP LOCKED",
     )
     .fetch_all(&mut *tx)
     .await?;
     if !ids.is_empty() {
         for query in [
-            "UPDATE studio_projects SET active_version=NULL,specification='{}',summary='',catalog_snapshot=NULL,title='Deleted project' WHERE id=ANY($1)",
+            "UPDATE studio_projects SET active_version=NULL,specification='{}',summary='',catalog_snapshot=NULL,title='Deleted project',purged_at=now() WHERE id=ANY($1)",
             "DELETE FROM studio_reviews WHERE version_id IN (SELECT id FROM studio_versions WHERE project_id=ANY($1))",
             "DELETE FROM studio_versions WHERE project_id=ANY($1)",
             "DELETE FROM studio_files WHERE project_id=ANY($1)",
@@ -480,6 +520,10 @@ pub(super) fn routes() -> Router<PgPool> {
         .route(
             "/api/admin/studio/projects/{project}/files/{id}",
             get(staff_file),
+        )
+        .route(
+            "/api/studio/projects/{project}/versions/{id}",
+            axum::routing::delete(remove_version),
         )
         .route(
             "/api/studio/projects/{project}/versions/{id}/restore",

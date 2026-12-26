@@ -37,6 +37,7 @@ async fn response(Json(input): Json<Value>) -> Json<Value> {
 async fn create(State(f): State<Fixture>, Json(input): Json<Value>) -> (StatusCode, Json<Value>) {
     assert_eq!(input["model"], "v3.5-20261108");
     assert_eq!(input["texture"], false);
+    assert!(input["prompt"].as_str().unwrap().contains("Height: 24 mm"));
     f.called.fetch_add(1, Ordering::SeqCst);
     if f.unknown.load(Ordering::SeqCst) {
         return (StatusCode::BAD_GATEWAY, Json(json!({})));
@@ -168,6 +169,24 @@ async fn mocked_job_lifecycle_credit_budget_and_recovery(pool: PgPool) {
                     .unwrap();
             assert_eq!(state, "review");
             assert_eq!(credit, "spent");
+
+            for (customer, finance) in [(Some(user), false), (None, false), (None, true)] {
+                let detail = projects::detail(&pool, project, customer, finance)
+                    .await
+                    .unwrap();
+                let bytes = axum::body::to_bytes(detail.into_body(), 1024 * 1024)
+                    .await
+                    .unwrap();
+                let detail: Value = serde_json::from_slice(&bytes).unwrap();
+                let job = &detail["jobs"][0];
+                assert_eq!(detail["can_manage_usage"], finance);
+                assert_eq!(
+                    job["credit_state"].as_str(),
+                    customer.is_none().then_some("spent")
+                );
+                assert_eq!(job["estimated_micros"].as_i64(), finance.then_some(100));
+                assert_eq!(job["provider_cost"].as_str(), finance.then_some("0.30"));
+            }
             let counts: (i64, i64) = sqlx::query_as(
                 "SELECT (SELECT count(*) FROM studio_versions WHERE project_id=$1),
                     (SELECT count(*) FROM studio_credit_events WHERE job_id=$2)",
@@ -207,6 +226,29 @@ async fn mocked_job_lifecycle_credit_budget_and_recovery(pool: PgPool) {
                 StatusCode::TOO_MANY_REQUESTS
             );
             sqlx::query("UPDATE studio_providers SET daily_micros=10000 WHERE name='tripo'")
+                .execute(&pool)
+                .await
+                .unwrap();
+            let disabled = Uuid::new_v4();
+            enqueue(&pool, user, project, request(disabled, "A disabled tray"))
+                .await
+                .unwrap();
+            sqlx::query("UPDATE studio_providers SET text_enabled=false WHERE name='tripo'")
+                .execute(&pool)
+                .await
+                .unwrap();
+            process(&pool, &claim(&pool).await.unwrap().unwrap())
+                .await
+                .unwrap();
+            let (state, credit): (String, String) =
+                sqlx::query_as("SELECT status,credit_state FROM studio_jobs WHERE id=$1")
+                    .bind(disabled)
+                    .fetch_one(&pool)
+                    .await
+                    .unwrap();
+            assert_eq!((state.as_str(), credit.as_str()), ("failed", "released"));
+            assert_eq!(fixture.called.load(Ordering::SeqCst), 1);
+            sqlx::query("UPDATE studio_providers SET text_enabled=true WHERE name='tripo'")
                 .execute(&pool)
                 .await
                 .unwrap();
@@ -254,4 +296,29 @@ async fn mocked_job_lifecycle_credit_budget_and_recovery(pool: PgPool) {
         })
         .await;
     server.abort();
+}
+
+#[sqlx::test(migrations = "./migrations")]
+#[ignore = "requires isolated PostgreSQL"]
+async fn retention_uses_a_timestamp_instead_of_the_customer_title(pool: PgPool) {
+    let user = Uuid::new_v4();
+    let project = Uuid::new_v4();
+    sqlx::query("INSERT INTO users(id,email,password_hash,display_name) VALUES($1,'retention@example.test','unused','Fixture')")
+        .bind(user).execute(&pool).await.unwrap();
+    sqlx::query("INSERT INTO studio_projects(id,user_id,title,method,state,updated_at) VALUES($1,$2,'Deleted project','image','deleted',now()-interval '91 days')")
+        .bind(project).bind(user).execute(&pool).await.unwrap();
+    sqlx::query("INSERT INTO studio_files(id,project_id,kind,name,mime,contents) VALUES($1,$2,'reference','reference.png','image/png',$3)")
+        .bind(Uuid::new_v4()).bind(project).bind(vec![1_u8]).execute(&pool).await.unwrap();
+
+    files::cleanup(&pool).await.unwrap();
+    let (purged, files): (bool, i64) = sqlx::query_as(
+        "SELECT purged_at IS NOT NULL,(SELECT count(*) FROM studio_files WHERE project_id=$1)
+         FROM studio_projects WHERE id=$1",
+    )
+    .bind(project)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!((purged, files), (true, 0));
+    files::cleanup(&pool).await.unwrap();
 }

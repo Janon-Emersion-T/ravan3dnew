@@ -95,10 +95,11 @@ async fn new_project(
     let mut tx = db.begin().await?;
     cart::lock_account(&mut tx, user).await?;
     let allowed:bool=sqlx::query_scalar(
-        "SELECT enabled AND CASE $2 WHEN 'catalog' THEN catalog WHEN 'upload' THEN uploaded_models
-           WHEN 'professional' THEN professional ELSE true END
+        "SELECT studio_settings.enabled AND CASE $2 WHEN 'catalog' THEN catalog WHEN 'upload' THEN uploaded_models
+           WHEN 'professional' THEN professional WHEN 'text' THEN t.text_enabled
+           WHEN 'image' THEN t.image_enabled WHEN 'multiview' THEN t.multiview_enabled ELSE false END
          AND projects_limit>(SELECT count(*) FROM studio_projects WHERE user_id=$1 AND state<>'deleted')
-         FROM studio_settings",
+         FROM studio_settings JOIN studio_providers t ON t.name='tripo'",
     ).bind(user).bind(&input.method).fetch_one(&mut *tx).await?;
     if !allowed {
         return Err(UNAVAILABLE);
@@ -137,20 +138,36 @@ async fn new_project(
     Ok(private(json!({"id":id})))
 }
 
-pub(super) async fn detail(db: &PgPool, project: Uuid, customer: Option<Uuid>) -> Result<Response> {
+pub(super) async fn detail(
+    db: &PgPool,
+    project: Uuid,
+    customer: Option<Uuid>,
+    finance: bool,
+) -> Result<Response> {
     let row:Option<String>=sqlx::query_scalar(
         "SELECT jsonb_build_object(
             'id',p.id,'title',p.title,'method',p.method,'state',p.state,'revision',p.revision,
             'specification',p.specification,'catalog',p.catalog_snapshot,'catalog_product',p.catalog_product,
-            'active_version',p.active_version,
+            'active_version',p.active_version,'can_manage_usage',$2::uuid IS NULL AND $3,
             'messages',coalesce((SELECT jsonb_agg(m ORDER BY m.created_at,m.id) FROM (
                 SELECT id,role,body,created_at FROM studio_messages WHERE project_id=p.id ORDER BY created_at DESC,id DESC LIMIT 150) m),'[]'),
             'files',coalesce((SELECT jsonb_agg(f ORDER BY f.created_at) FROM (
                 SELECT id,name,kind,mime,created_at FROM studio_files WHERE project_id=p.id AND kind IN ('reference','uploaded')) f),'[]'),
-            'jobs',coalesce((SELECT jsonb_agg(j ORDER BY j.created_at DESC) FROM (
-                SELECT id,operation,status,progress,created_at FROM studio_jobs WHERE project_id=p.id ORDER BY created_at DESC LIMIT 30) j),'[]'),
+            'jobs',coalesce((SELECT jsonb_agg(
+                jsonb_build_object('id',j.id,'operation',j.operation,'status',j.status,'progress',j.progress,'created_at',j.created_at)
+                || CASE WHEN $2::uuid IS NULL THEN jsonb_build_object('credit_state',j.credit_state,
+                    'provider_task',j.provider_task,'polls',j.polls,'details',j.details,'updated_at',j.updated_at,
+                    'provider',j.provider,'model',j.model,'prompt',j.snapshot->>'prompt') ELSE '{}'::jsonb END
+                || CASE WHEN $2::uuid IS NULL AND $3 THEN jsonb_build_object('usage_status',j.usage_status,
+                    'estimated_micros',j.quote_micros,'accounted_micros',j.accounted_micros,
+                    'provider_cost',j.provider_cost,'provider_currency',j.provider_currency) ELSE '{}'::jsonb END
+                ORDER BY j.created_at DESC,j.id) FROM (
+                SELECT j.*,u.provider,u.model,u.status AS usage_status,u.quote_micros,u.accounted_micros,
+                       u.provider_cost,u.provider_currency FROM studio_jobs j JOIN studio_usage u ON u.id=j.usage_id
+                WHERE j.project_id=p.id ORDER BY j.created_at DESC,j.id LIMIT 30) j),'[]'),
             'versions',coalesce((SELECT jsonb_agg(v ORDER BY v.created_at DESC) FROM (
                 SELECT x.id,x.parent_id,x.file_id,x.snapshot,x.geometry,x.created_at,
+                       EXISTS(SELECT 1 FROM studio_removable_versions d WHERE d.id=x.id) AS can_delete,
                        (SELECT jsonb_build_object('decision',r.decision,'note',r.note) FROM studio_reviews r
                         WHERE r.version_id=x.id ORDER BY r.id DESC LIMIT 1) AS review,
                        (f.kind='uploaded' OR $2::uuid IS NULL OR EXISTS(
@@ -158,13 +175,16 @@ pub(super) async fn detail(db: &PgPool, project: Uuid, customer: Option<Uuid>) -
                              AND r.decision='approved')) AS can_preview
                 FROM studio_versions x JOIN studio_files f ON f.id=x.file_id WHERE x.project_id=p.id) v),'[]'),
             'requests',coalesce((SELECT jsonb_agg(r ORDER BY r.created_at DESC) FROM (
-                SELECT s.id,s.kind,s.state,s.version_id,s.created_at,(SELECT jsonb_build_object(
+                SELECT s.id,s.kind,s.state,s.version_id,s.created_at,
+                       CASE WHEN $2::uuid IS NULL THEN s.assigned_to END AS assigned_to,
+                       CASE WHEN $2::uuid IS NULL THEN s.private_note END AS private_note,
+                       (SELECT jsonb_build_object(
                     'id',q.id,'amount_cents',q.amount_cents,'note',q.note,'expires_at',q.expires_at,
                     'decision',(SELECT decision FROM studio_quote_decisions WHERE quote_id=q.id))
                     FROM studio_quotes q WHERE q.request_id=s.id ORDER BY q.created_at DESC LIMIT 1) quote
                 FROM studio_service_requests s WHERE s.project_id=p.id ORDER BY s.created_at DESC LIMIT 30) r),'[]')
            )::text FROM studio_projects p WHERE p.id=$1 AND ($2::uuid IS NULL OR p.user_id=$2) AND p.state<>'deleted'",
-    ).bind(project).bind(customer).fetch_optional(db).await?;
+    ).bind(project).bind(customer).bind(finance).fetch_optional(db).await?;
     Ok(private(parse(&row.ok_or(MISSING)?)?))
 }
 
@@ -173,7 +193,7 @@ async fn get_project(
     h: HeaderMap,
     Path(id): Path<Uuid>,
 ) -> Result<Response> {
-    detail(&db, id, Some(owner(&db, &h).await?)).await
+    detail(&db, id, Some(owner(&db, &h).await?), false).await
 }
 
 #[derive(Deserialize)]
@@ -218,13 +238,24 @@ async fn lifecycle(
         return Err(bad());
     }
     let mut tx = db.begin().await?;
+    // Check dependencies after taking the project lock so concurrent writes are visible.
+    sqlx::query_scalar::<_, Uuid>(
+        "SELECT id FROM studio_projects WHERE id=$1 AND user_id=$2 AND state<>'deleted' FOR UPDATE",
+    )
+    .bind(id)
+    .bind(user)
+    .fetch_optional(&mut *tx)
+    .await?
+    .ok_or(MISSING)?;
     let updated=sqlx::query(
         "UPDATE studio_projects p SET state=$3,revision=revision+1,updated_at=now()
          WHERE id=$1 AND user_id=$2 AND state<>'deleted'
            AND ($3<>'deleted' OR
                (NOT EXISTS(SELECT 1 FROM studio_service_requests WHERE project_id=p.id AND state NOT IN ('declined'))
                 AND NOT EXISTS(SELECT 1 FROM studio_jobs WHERE project_id=p.id AND status IN ('queued','submitting','submitted','generating','processing','reconcile'))
-                AND NOT EXISTS(SELECT 1 FROM studio_usage WHERE project_id=p.id AND status='reserved')))",
+                AND NOT EXISTS(SELECT 1 FROM studio_usage WHERE project_id=p.id AND status='reserved')
+                AND NOT EXISTS(SELECT 1 FROM studio_versions v JOIN studio_digital_policies d ON d.version_id=v.id
+                               WHERE v.project_id=p.id)))",
     ).bind(id).bind(user).bind(input.state).execute(&mut *tx).await?;
     if updated.rows_affected() != 1 {
         return Err(CHANGED);

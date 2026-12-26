@@ -81,6 +81,10 @@ async function openProject(item){
     actions.append(button('Use this customer in allowances',()=>copyCustomer(item)));
     area.replaceChildren(actions);
     if(project.catalog)area.append(link('Original Shop product','/shop/?product='+encodeURIComponent(project.catalog.slug)));
+    if(project.catalog?.has_preview&&project.catalog_product)area.append(button('Preview original Shop model',async()=>{
+        clearViewer();viewport=new AbortController();$('viewer').hidden=false;
+        await modelViewer($('viewer'),'/api/catalog/previews/'+project.catalog_product,$('viewer-tools'),viewport.signal);
+    }));
     const spec=node('dl');
     for(const [key,value] of Object.entries(project.specification))spec.append(node('dt',title(key)),node('dd',String(value)));
     if(spec.children.length)area.append(spec);
@@ -127,7 +131,7 @@ async function openProject(item){
         if(['requested','assigned','changes'].includes(req.state))block.append(quickForm([
             ['staff_id','text'],['note','textarea'],
         ],async body=>{await api(root+'/services/'+req.id+'/assign',{method:'POST',body});await refreshProject();},
-        'Assign designer and save internal note',{staff_id:item.request?.assigned_to,note:item.request?.private_note}));
+        'Assign designer and save internal note',{staff_id:req.assigned_to,note:req.private_note}));
         if(['requested','assigned','changes','quoted'].includes(req.state)){
             block.append(quickForm([['cents','number'],['note','textarea'],['days','number'],['version','text']],
                 async body=>{await api(root+'/services/'+req.id+'/quote',{method:'POST',body});await refreshProject();},
@@ -135,6 +139,21 @@ async function openProject(item){
         }
         area.append(block);
     }
+    for (const job of project.jobs) {
+        const history = node('article');
+        history.append(node('h3',methods[job.operation] ?? job.operation));
+        history.append(node('p',(jobStates[job.status] ?? job.status)+' · '+job.progress+'% · Credit '+job.credit_state));
+        history.append(node('p',job.provider+' '+job.model+(job.provider_task?' · Task '+job.provider_task:'')+' · '+job.polls+' status checks'));
+        if(job.prompt)history.append(node('p',job.prompt,'note'));
+        if(job.details)history.append(node('p',job.details));
+        if(job.estimated_micros!==undefined){
+            history.append(node('p',micros(job.estimated_micros)+' estimated · '+job.usage_status));
+            if(job.accounted_micros!==null)history.append(node('p',micros(job.accounted_micros)+' recorded for budget accounting'));
+            if(job.provider_cost!==null&&job.provider_currency)history.append(node('p',job.provider_currency+' '+job.provider_cost+' reported by provider'));
+        }
+        area.append(history);
+    }
+    if(!project.can_manage_usage)return;
     for (const job of project.jobs.filter(j => j.status === 'failed' && j.credit_state === 'spent')) {
         area.append(quickForm([['reason','textarea']],async body => {
             await api(root+'/jobs/'+job.id+'/restore-credit',{method:'POST',body});
@@ -146,7 +165,7 @@ async function openProject(item){
         block.append(node('h3','Reconcile generation '+job.id),quickForm([
             ['task','text'],['release','checkbox'],['reason','textarea'],
         ],async body=>{await api(root+'/jobs/'+job.id+'/reconcile',{method:'POST',body});await refreshProject();},
-        'Apply verified provider outcome'));
+        'Apply verified provider outcome',{task:job.provider_task}));
         area.append(block);
     }
 }

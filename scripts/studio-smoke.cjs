@@ -247,6 +247,13 @@ async function main() {
     });
     assert.notEqual(scaled.version, upload.version);
     await call(path + '/versions/' + upload.version + '/restore', { cookie, method: 'POST', status: 204 });
+    const { result: afterRestore } = await call(path, { cookie });
+    const unusedVersion = afterRestore.versions.find(version => version.id === scaled.version);
+    assert.equal(unusedVersion.can_delete, true);
+    await call(path + '/versions/' + scaled.version, { cookie: stranger.cookie, method: 'DELETE', status: 404 });
+    await call(path + '/versions/' + upload.version, { cookie, method: 'DELETE', status: 409 });
+    await call(path + '/versions/' + scaled.version, { cookie, method: 'DELETE', status: 204 });
+    assert.equal(sql("SELECT count(*) FROM studio_files WHERE id='" + unusedVersion.file_id + "'"), '0');
     const { result: request } = await call(path + '/services', { cookie, method: 'POST', body: { kind: 'manufacturing' } });
     const { result: quote } = await call('/api/admin/studio/services/' + request.id + '/quote', {
         cookie: admin, method: 'POST', body: { cents: 3200, note: 'Fixture quote for two units.', days: 10, version: upload.version },
@@ -274,6 +281,29 @@ async function main() {
     const { result: credited } = await call('/api/studio', { cookie });
     assert.equal(credited.free, 25);
     assert.equal(credited.granted, 2);
+    const product = randomUUID();
+    const category = randomUUID();
+    const sku = 'STUDIO-' + product;
+    const model = sql("SELECT encode(contents,'hex') FROM studio_files WHERE id='" + upload.id + "'");
+    sql("INSERT INTO catalog_categories(id,name) VALUES('" + category + "','Fixture " + category + "');"
+        + "INSERT INTO catalog_products(id,category_id,name,slug,description,sku,price_cents,stock,made_to_order,published,"
+        + "material,color,height_mm,width_mm,depth_mm,weight_g) VALUES('" + product + "','" + category
+        + "','Fixture phone stand','" + product + "','','" + sku + "',2300,0,true,true,'PLA','Blue',120,50,80,100);"
+        + "INSERT INTO catalog_customization_rules(product_id,enabled,base_print_minutes,studio_enabled,min_scale_percent,max_scale_percent,surcharge_cents,max_quantity) VALUES('"
+        + product + "',true,60,true,75,150,0,10);"
+        + "INSERT INTO catalog_preview_models(product_id,contents) VALUES('" + product + "',decode('" + model + "','hex'));");
+    const { result: advanced } = await call('/api/studio/projects', { cookie, method: 'POST', body: {
+        title: 'Advanced catalog modification', method: 'catalog', product
+    } });
+    const { result: source } = await call('/api/studio/projects/' + advanced.id, { cookie });
+    assert.equal(source.catalog_product, product);
+    assert.equal(source.catalog.has_preview, true);
+    assert.equal(source.specification.height_mm, 120);
+    await call('/api/catalog/previews/' + product);
+    await call('/api/studio/projects/' + advanced.id + '/services', { cookie, method: 'POST', body: { kind: 'professional' } });
+    assert.equal(sql("SELECT height_mm FROM catalog_products WHERE id='" + product + "'"), '120');
+    assert.equal((await call('/api/studio', { cookie })).result.free, 25);
+
     const { result: disposable } = await call('/api/studio/projects', { cookie, method: 'POST', body: { title: 'Disposable', method: 'text' } });
     await call('/api/studio/projects/' + disposable.id + '/state', { cookie, method: 'PATCH', status: 204, body: { state: 'deleted' } });
     await call('/api/studio/projects/' + disposable.id, { cookie, status: 404 });

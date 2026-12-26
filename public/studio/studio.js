@@ -200,7 +200,7 @@ function buildViews(project) {
     });
     $('views').replaceChildren(...elements);
     $('generation-guidance').textContent=operation==='text'
-        ? 'Tripo uses these instructions to create a new model.'
+        ? 'Tripo uses the saved specification and any added instructions to create a model.'
         : 'Tripo uses the selected images for geometry. Written instructions are retained for safety review and staff.';
 }
 function jobs(project){
@@ -219,6 +219,18 @@ function jobs(project){
     });
     $('jobs').replaceChildren(...(rows.length?rows:[node('p','No generations yet.')]));
 }
+async function preview(url, description){
+    clearViewer();
+    const controller=new AbortController();viewing=controller;
+    $('viewer').hidden=false;
+    $('model-status').textContent='Loading model…';
+    try{
+        await modelViewer($('viewer'),url,$('version-tools'),controller.signal);
+        if(viewing===controller)$('model-status').textContent=description;
+    }catch(error){
+        if(viewing===controller&&error.name!=='AbortError'){clearViewer();throw error;}
+    }
+}
 function versions(project){
     const rows=project.versions.map((version,i)=>{
         const entry=node('div',undefined,'record');
@@ -231,20 +243,17 @@ function versions(project){
         }
         if(version.review?.note) entry.append(node('p',version.review.note));
         if(version.can_preview) entry.append(button('Preview',async()=>{
-            clearViewer();
-            const controller=new AbortController();viewing=controller;
-            $('viewer').hidden=false;
-            $('model-status').textContent='Loading model…';
-            try{
-                await modelViewer($('viewer'),path(project.id,'/files/'+version.file_id),$('version-tools'),controller.signal);
-                $('model-status').textContent='Visual preview. Review the version status for manufacturing approval.';
-            }catch(error){
-                if(error.name!=='AbortError'){clearViewer();throw error;}
-            }
+            await preview(path(project.id,'/files/'+version.file_id),
+                'Visual preview. Review the version status for manufacturing approval.');
         }));
         if(!active&&project.state==='draft') entry.append(button('Restore specification and version',async()=>{
             await api(path(project.id,'/versions/'+version.id+'/restore'),{method:'POST'});
             editDirty=false;await refresh();
+        }));
+        if(version.can_delete&&project.state==='draft') entry.append(button('Delete version',async()=>{
+            if(!confirm('Permanently delete this model version?'))return;
+            await api(path(project.id,'/versions/'+version.id),{method:'DELETE'});
+            clearViewer();await refresh();
         }));
         if(i+1<project.versions.length) entry.append(button('Compare dimensions',()=>{
             const other=project.versions[i+1];
@@ -267,6 +276,10 @@ function versions(project){
         }));
         return entry;
     });
+    if(project.catalog?.has_preview&&project.catalog_product){
+        rows.unshift(button('Preview original Shop model',()=>preview('/api/catalog/previews/'+project.catalog_product,
+            'Original Shop model. Preview only.')));
+    }
     $('versions').replaceChildren(...(rows.length?rows:[node('p','No model versions yet.')]));
 }
 function services(project){
@@ -313,12 +326,13 @@ function render(fresh) {
     $('upload').hidden=project.state!=='draft';
     $('conversation').hidden=project.state!=='draft'||(!config.openai&&!project.requests.length);
     $('send').textContent=project.requests.length?'Send message to staff':'Send to design assistant';
-    $('generation').hidden=!config.tripo||!config.openai||project.state!=='draft'||!['text','image','multiview'].includes(project.method);
+    const generationMethods=['text','image','multiview'];
+    const options=generationMethods.filter(name=>config[name]);
+    $('generation').hidden=!config.tripo||!config.openai||project.state!=='draft'
+        ||!generationMethods.includes(project.method)||!options.length;
     if(fresh){
-        const options=['text','image','multiview'].filter(name=>config[name]);
         $('generation-method').replaceChildren(...options.map(name=>new Option(methods[name],name)));
         if(options.includes(project.method)) $('generation-method').value=project.method;
-        $('generate').elements.generation_prompt.value=project.specification.product_name??'';
     }
     projectActions(project);renderMessages(project);files(project,fresh);jobs(project);versions(project);services(project);
     if(fresh)buildViews(project);
@@ -404,7 +418,10 @@ async function init(){
     $('workspace').hidden=false;
     $('welcome').textContent=config.welcome;
     $('start-guidance').textContent=config.openai?'Start with a description or reference image.':'You can prepare a project and request human design assistance.';
-    const items=Object.entries(methods).filter(([key])=>key!=='catalog'||(config.catalog&&launch.has('product')));
+    const items=Object.entries(methods).filter(([key])=>{
+        if(key==='catalog')return config.catalog&&launch.has('product');
+        return Boolean(config[key==='upload'?'uploaded_models':key]);
+    });
     const options=items.filter(([key])=>!['upload','professional'].includes(key)||(key==='upload'?config.uploaded_models:config.professional));
     $('create').elements.method.replaceChildren(...options.map(([value,label])=>new Option(label,value)));
     $('new-project').hidden=!config.enabled;

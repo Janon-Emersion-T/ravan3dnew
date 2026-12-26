@@ -70,6 +70,57 @@ pub(super) fn validate(value: Value) -> Result<Value> {
     Ok(Value::Object(normalized))
 }
 
+pub(super) fn text_prompt(specification: &Value, instructions: &str) -> Result<String> {
+    if instructions.is_empty()
+        && [
+            "product_name",
+            "purpose",
+            "functional_requirements",
+            "instructions",
+        ]
+        .iter()
+        .all(|key| specification[key].is_null())
+    {
+        return Err(bad());
+    }
+
+    let mut prompt = instructions.to_owned();
+    for (key, label, unit) in [
+        ("product_name", "Product", ""),
+        ("purpose", "Intended use", ""),
+        ("width_mm", "Width", " mm"),
+        ("height_mm", "Height", " mm"),
+        ("depth_mm", "Depth", " mm"),
+        ("length_mm", "Length", " mm"),
+        ("diameter_mm", "Diameter", " mm"),
+        ("thickness_mm", "Thickness", " mm"),
+        ("functional_requirements", "Functional requirements", ""),
+        ("instructions", "Design requirements", ""),
+        ("material", "Material", ""),
+        ("primary_color", "Color", ""),
+        ("surface_finish", "Finish", ""),
+        ("personalized_text", "Personalized text", ""),
+    ] {
+        let value = &specification[key];
+        if value.is_null() {
+            continue;
+        }
+        if !prompt.is_empty() {
+            prompt.push('\n');
+        }
+        prompt.push_str(label);
+        prompt.push_str(": ");
+        if let Some(text) = value.as_str() {
+            prompt.push_str(text);
+        } else {
+            prompt.push_str(&value.to_string());
+        }
+        prompt.push_str(unit);
+    }
+    // The Tripo H-series endpoint accepts up to 1,024 characters.
+    Ok(prompt.chars().take(1_024).collect())
+}
+
 pub(super) fn schema() -> Value {
     let mut fields = BTreeMap::new();
     for name in TEXT {
@@ -85,6 +136,18 @@ pub(super) fn schema() -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn saved_design_prompt_preserves_dimensions_and_unicode() {
+        let s = json!({"product_name":"Phone stand","height_mm":150,"budget_cents":5000,
+            "functional_requirements":"é".repeat(1200)});
+        let prompt = text_prompt(&s, "Add a cable opening.").unwrap();
+        assert!(prompt.starts_with("Add a cable opening.\nProduct: Phone stand"));
+        assert!(prompt.contains("Height: 150 mm"));
+        assert!(!prompt.contains("5000"));
+        assert_eq!(prompt.chars().count(), 1024);
+        assert!(text_prompt(&json!({}), "").is_err());
+    }
+
     #[test]
     fn accepts_only_normalized_design_fields() {
         assert!(validate(json!({"height_mm":152,"material":" PLA "})).is_ok());

@@ -374,7 +374,12 @@ async fn queue(State(db): State<PgPool>, h: HeaderMap, Query(q): Query<Queue>) -
 }
 async fn project(State(db): State<PgPool>, h: HeaderMap, Path(id): Path<Uuid>) -> Result<Response> {
     staff::permission(&db, &h, "studio.review").await?;
-    projects::detail(&db, id, None).await
+    let finance = match staff::permission(&db, &h, "studio.finance").await {
+        Ok(_) => true,
+        Err(error) if error.0 == StatusCode::UNAUTHORIZED => false,
+        Err(error) => return Err(error),
+    };
+    projects::detail(&db, id, None, finance).await
 }
 
 #[derive(Deserialize)]
@@ -721,6 +726,14 @@ async fn digital(
     origin(&h)?;
     let actor = staff::permission(&db, &h, "studio.configure").await?;
     let mut tx = db.begin().await?;
+    sqlx::query_scalar::<_, Uuid>(
+        "SELECT p.id FROM studio_projects p JOIN studio_versions v ON v.project_id=p.id
+         WHERE v.id=$1 AND p.state<>'deleted' FOR UPDATE OF p",
+    )
+    .bind(version)
+    .fetch_optional(&mut *tx)
+    .await?
+    .ok_or(MISSING)?;
     let inserted=sqlx::query(
         "INSERT INTO studio_digital_policies(version_id,enabled,price_cents,license,max_downloads,entitlement_days)
          SELECT id,$2,$3,$4,$5,$6 FROM studio_versions WHERE id=$1

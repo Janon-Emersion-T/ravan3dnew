@@ -62,7 +62,7 @@ fn validate(input: &mut Generate) -> Result<()> {
         return Err(bad());
     }
     input.references.sort_by(|a, b| a.view.cmp(&b.view));
-    clean(&input.prompt, 900, input.operation != "text")?;
+    clean(&input.prompt, 900, true)?;
     Ok(())
 }
 
@@ -122,9 +122,14 @@ async fn enqueue(db: &PgPool, user: Uuid, project: Uuid, input: Generate) -> Res
         return Err(MISSING);
     }
     let spec = parse(&p.specification)?;
-    let prompt = input.prompt.trim().to_owned();
+    let instructions = input.prompt.trim();
+    let prompt = if input.operation == "text" {
+        spec::text_prompt(&spec, instructions)?
+    } else {
+        instructions.to_owned()
+    };
     let fingerprint = digest(&encode(
-        &json!({"specification":spec,"prompt":prompt,"references":input.references,"operation":input.operation}),
+        &json!({"specification":spec,"prompt":instructions,"references":input.references,"operation":input.operation}),
     )?);
     if !input.repeat {
         let duplicate: Option<Uuid> = sqlx::query_scalar(
@@ -220,12 +225,11 @@ struct Reserved {
     credential_version: i64,
     timeout_seconds: i32,
     retry_limit: i32,
-    enabled: bool,
 }
 
 async fn reserved(db: &PgPool, usage: Uuid) -> Result<Reserved> {
     sqlx::query_as(
-        "SELECT u.provider,u.model,u.credential_version,p.timeout_seconds,p.retry_limit,p.enabled FROM studio_usage u
+        "SELECT u.provider,u.model,u.credential_version,p.timeout_seconds,p.retry_limit FROM studio_usage u
          JOIN studio_providers p ON p.name=u.provider WHERE u.id=$1",
     ).bind(usage).fetch_optional(db).await?.ok_or(MISSING)
 }
@@ -326,14 +330,20 @@ async fn fail(
     Ok(())
 }
 
-async fn start(db: &PgPool, work: &Work, snapshot: &Snapshot, model: Reserved) -> Result<()> {
-    let safety = reserved(db, snapshot.safety_usage).await?;
-    let still_enabled:bool=sqlx::query_scalar(
-        "SELECT enabled AND EXISTS(SELECT 1 FROM users WHERE id=$1 AND status='active' AND email_verified_at IS NOT NULL)
+async fn submission_allowed(db: &PgPool, work: &Work) -> Result<bool> {
+    Ok(sqlx::query_scalar(
+        "SELECT s.enabled AND t.enabled AND o.enabled
+           AND CASE $2 WHEN 'text' THEN t.text_enabled WHEN 'image' THEN t.image_enabled
+                        WHEN 'multiview' THEN t.multiview_enabled ELSE false END
+           AND EXISTS(SELECT 1 FROM users WHERE id=$1 AND status='active' AND email_verified_at IS NOT NULL)
            AND NOT EXISTS(SELECT 1 FROM studio_customer_overrides WHERE user_id=$1 AND suspended)
-         FROM studio_settings",
-    ).bind(work.user_id).fetch_one(db).await?;
-    if !model.enabled || !safety.enabled || !still_enabled {
+         FROM studio_settings s JOIN studio_providers t ON t.name='tripo'
+                                JOIN studio_providers o ON o.name='openai'",
+    ).bind(work.user_id).bind(&work.operation).fetch_one(db).await?)
+}
+
+async fn start(db: &PgPool, work: &Work, snapshot: &Snapshot, model: Reserved) -> Result<()> {
+    if !submission_allowed(db, work).await? {
         return fail(
             db,
             work,
@@ -344,6 +354,7 @@ async fn start(db: &PgPool, work: &Work, snapshot: &Snapshot, model: Reserved) -
         )
         .await;
     }
+    let safety = reserved(db, snapshot.safety_usage).await?;
     let Ok(safety_key) = credentials::load(db, &safety.provider, safety.credential_version).await
     else {
         return fail(
@@ -468,6 +479,17 @@ async fn start(db: &PgPool, work: &Work, snapshot: &Snapshot, model: Reserved) -
         )
         .await;
     };
+    if !submission_allowed(db, work).await? {
+        return fail(
+            db,
+            work,
+            snapshot,
+            false,
+            "accounted",
+            "Generation was disabled before submission",
+        )
+        .await;
+    }
     match api.submit(endpoint, body).await {
         Ok(id) => {
             let mut tx = db.begin().await?;
