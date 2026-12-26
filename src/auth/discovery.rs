@@ -54,10 +54,15 @@ async fn browse(State(db): State<PgPool>, Query(input): Query<Browse>) -> Result
             SELECT p.id, p.slug, p.name, p.description, p.price_cents, p.sale_cents,
                    p.image_url, p.made_to_order, p.stock > 0 AS in_stock,
                    c.name AS category, coalesce(p.sale_cents, p.price_cents) AS actual_price,
-                   p.updated_at
+                   p.updated_at, EXISTS (SELECT 1 FROM catalog_resolved_variants v
+                       WHERE v.product_id = p.id AND v.active AND (v.stock > 0 OR v.made_to_order))
+                       AS variant_available
             FROM catalog_products p JOIN catalog_categories c ON c.id = p.category_id
             WHERE p.published AND c.active AND ($1::uuid IS NULL OR c.id = $1)
-              AND ($2 = '' OR strpos(lower(concat_ws(' ', p.name, p.description, p.sku, c.name)), lower($2)) > 0)
+              AND ($2 = '' OR strpos(lower(concat_ws(' ', p.name, p.description, p.sku, c.name)), lower($2)) > 0
+                  OR EXISTS (SELECT 1 FROM catalog_product_variants v
+                             WHERE v.product_id = p.id AND v.active
+                               AND strpos(lower(concat_ws(' ', v.name, v.sku)), lower($2)) > 0))
         ) item ORDER BY
             CASE WHEN $3 = 'price_low' THEN actual_price END ASC,
             CASE WHEN $3 = 'price_high' THEN actual_price END DESC,
@@ -100,7 +105,16 @@ async fn detail(State(db): State<PgPool>, Path(slug): Path<String>) -> Result<Js
             SELECT p.id, p.slug, p.name, p.description, p.sku, p.price_cents, p.sale_cents,
                    p.image_url, p.made_to_order, p.stock > 0 AS in_stock,
                    p.height_mm, p.width_mm, p.depth_mm, p.weight_g, p.material, p.color,
-                   c.name AS category
+                   c.name AS category, (
+                       SELECT coalesce(json_agg(item ORDER BY lower(item.name), item.id), '[]')
+                       FROM (
+                           SELECT v.id, v.name, v.sku, v.price_cents, v.sale_cents, v.image_url,
+                                  v.made_to_order, v.stock > 0 AS in_stock, v.material, v.color,
+                                  v.finish, v.strength, v.height_mm, v.width_mm, v.depth_mm, v.weight_g
+                           FROM catalog_resolved_variants v
+                           WHERE v.product_id = p.id AND v.active
+                       ) item
+                   ) AS variants
             FROM catalog_products p JOIN catalog_categories c ON c.id = p.category_id
             WHERE p.slug = $1 AND p.published AND c.active
         ) item",
@@ -166,6 +180,24 @@ mod tests {
             .unwrap();
         }
 
+        let product: Uuid =
+            sqlx::query_scalar("SELECT id FROM catalog_products WHERE slug = 'desk-stand-24'")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        sqlx::query(
+            "INSERT INTO catalog_product_variants
+                 (id, product_id, name, sku, active, stock, height_mm, price_cents)
+             VALUES ($1, $3, 'Tall', 'TALL-OPTION', true, 3, 180, NULL),
+                    ($2, $3, 'Hidden', 'SECRET-OPTION', false, 3, NULL, 3000)",
+        )
+        .bind(Uuid::new_v4())
+        .bind(Uuid::new_v4())
+        .bind(product)
+        .execute(&pool)
+        .await
+        .unwrap();
+
         let request = |page, q: &str, sort| Browse {
             q: q.to_owned(),
             category: Some(public_category),
@@ -203,6 +235,31 @@ mod tests {
             .unwrap();
         assert_eq!(visible["made_to_order"], true);
         assert_eq!(visible["weight_g"], 105);
+        let Json(matching) = browse(
+            State(pool.clone()),
+            Query(request(1, "TALL-OPTION", Sort::Name)),
+        )
+        .await
+        .unwrap();
+        assert_eq!(matching["items"].as_array().unwrap().len(), 1);
+        assert_eq!(matching["items"][0]["variant_available"], true);
+        let Json(hidden_match) = browse(
+            State(pool.clone()),
+            Query(request(1, "SECRET-OPTION", Sort::Name)),
+        )
+        .await
+        .unwrap();
+        assert_eq!(hidden_match["items"], json!([]));
+        let Json(with_variant) = detail(State(pool.clone()), Path("desk-stand-24".into()))
+            .await
+            .unwrap();
+        let variants = with_variant["variants"].as_array().unwrap();
+        assert_eq!(variants.len(), 1);
+        assert_eq!(variants[0]["height_mm"], 180);
+        assert_eq!(variants[0]["width_mm"], 55);
+        assert_eq!(variants[0]["sale_cents"], 1500);
+        assert_eq!(variants[0]["in_stock"], true);
+
         for hidden in ["desk-stand-25", "desk-stand-26", "missing"] {
             assert_eq!(
                 detail(State(pool.clone()), Path(hidden.into()))

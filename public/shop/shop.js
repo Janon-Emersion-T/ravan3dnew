@@ -27,7 +27,8 @@ function photo(product) {
 
 function availability(product) {
     if (product.made_to_order) return 'Made to order';
-    return product.in_stock ? 'In stock' : 'Out of stock';
+    if (product.in_stock) return 'In stock';
+    return product.variant_available ? 'Options available' : 'Out of stock';
 }
 
 function price(product) {
@@ -114,21 +115,45 @@ async function detail() {
         $('shop-title').textContent = product.name;
         document.title = product.name + ' | Ravan3D';
         const content = $('product-detail');
-        if (product.image_url) content.append(photo(product));
-        const facts = element('dl');
-        for (const [label, value] of [
-            ['SKU', product.sku],
-            ['Category', product.category],
-            ['Dimensions', [product.height_mm, product.width_mm, product.depth_mm].join(' × ') + ' mm (H × W × D)'],
-            ['Product weight', product.weight_g + ' g'],
-            ['Material', product.material],
-            ['Colour', product.color],
-        ]) {
-            facts.append(element('dt', label), element('dd', value));
-        }
+        const selection = element('div');
+        const offer = element('div');
         const description = element('p', product.description);
         description.className = 'product-description';
-        content.append(price(product), element('p', availability(product)), description, facts);
+
+        function showOffer(option) {
+            const facts = element('dl');
+            for (const [label, value] of [
+                ['SKU', option.sku],
+                ['Category', product.category],
+                ['Dimensions', [option.height_mm, option.width_mm, option.depth_mm].join(' × ') + ' mm (H × W × D)'],
+                ['Product weight', option.weight_g + ' g'],
+                ['Material', option.material],
+                ['Colour', option.color],
+                ['Finish', option.finish],
+                ['Strength', option.strength],
+            ]) {
+                if (value) facts.append(element('dt', label), element('dd', value));
+            }
+            offer.replaceChildren();
+            if (option.image_url) offer.append(photo(option));
+            offer.append(price(option), element('p', availability(option)), facts);
+        }
+
+        if (product.variants.length) {
+            const label = element('label', 'Product option');
+            const select = element('select');
+            select.add(new Option('Standard · ' + availability(product), ''));
+            for (const variant of product.variants) {
+                select.add(new Option(variant.name + ' · ' + availability(variant), variant.id));
+            }
+            select.addEventListener('change', () => {
+                showOffer(product.variants.find(variant => variant.id === select.value) ?? product);
+            });
+            label.append(select);
+            selection.append(label);
+        }
+        showOffer(product);
+        content.append(description, selection, offer);
         content.hidden = false;
         message.textContent = '';
     } catch (error) {

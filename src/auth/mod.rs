@@ -5,6 +5,7 @@ pub use finish::worker;
 mod management;
 mod recovery;
 mod staff;
+mod variants;
 use argon2::{
     Argon2, PasswordHasher, PasswordVerifier,
     password_hash::{PasswordHash, SaltString},
@@ -278,6 +279,7 @@ pub fn routes(db: PgPool) -> Router {
     Router::new()
         .merge(catalog::routes())
         .merge(discovery::routes())
+        .merge(variants::routes())
         .route("/api/admin/roles/{id}/edit", post(finish::edit_role))
         .route("/api/admin/roles/{id}/delete", post(finish::delete_role))
         .route(
