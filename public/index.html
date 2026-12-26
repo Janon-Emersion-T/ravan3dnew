@@ -1,17 +1,55 @@
 <!DOCTYPE html>
+
 <html lang="en">
+
 <head>
+
 <meta charset="UTF-8">
+
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
+
 <title>Ravan3D</title>
+
 <link rel="stylesheet" href="/css/style.css">
-<script src="/js/app.js" defer></script>
+
+
+
+<link rel="icon" href="/favicon.png">
+
+<link rel="stylesheet" href="/css/public-header.css">
+
+<script src="/js/public-header.js" defer></script>
+
+<link rel="stylesheet" href="/css/public-footer.css">
+
+<link rel="stylesheet" href="/css/home-studio.css">
 </head>
-<body>
-<main>
-<h1>Ravan3D</h1>
-<p>3D Printing and Custom Manufacturing</p>
-<p id="status">Connecting to Rust server...</p>
-</main>
+
+<body class="rv-public">
+
+<header class="rv-header" id="rv-header"><div class="rv-wrap rv-main">
+
+<a class="rv-brand" href="/" aria-label="Ravan3D home"><img src="/images/branding/logo.png" alt="Ravan3D"></a>
+
+<button id="rv-toggle" type="button" aria-expanded="false" aria-controls="rv-nav" aria-label="Toggle navigation"><svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M3 6h18M3 12h18M3 18h18"/></svg></button>
+
+<nav id="rv-nav" class="rv-nav" aria-label="Main navigation"><div class="rv-menu-links"><a href="/" aria-current="page">Home</a><a href="/shop/">Shop</a><span aria-disabled="true">Custom 3D Printing</span><span aria-disabled="true">Create &amp; Customize</span><span aria-disabled="true">About Us</span></div><div class="rv-actions"><a class="rv-account" id="rv-account" href="/login/">My Account</a><button class="rv-quote" type="button" disabled title="Quotation service coming soon">Get a Quote</button></div></nav>
+
+</div></header>
+
+<main id="rv-studio"><h1 class="rs-sr">Create your 3D design</h1><section class="rs-workspace" aria-label="Design studio"><aside class="rs-panel rs-source"><h2>Selected inspiration</h2><div class="rs-preview"><img id="rs-image" alt="Selected reference" hidden><span id="rs-empty">Choose an inspiration or upload your image</span></div><label class="rs-button rs-upload">Upload your image<input id="rs-upload" type="file" accept="image/png,image/jpeg,image/webp" hidden></label><label for="rs-remix">Remix</label><textarea id="rs-remix" rows="2" maxlength="1000" placeholder="Describe your changes"></textarea><button disabled title="AI generation not connected">Generate design</button></aside><section class="rs-view" aria-label="Model preview"><div class="rs-tabs"><button id="rs-3d" aria-pressed="true">3D</button><button id="rs-2d" aria-pressed="false">2D</button></div><button id="rs-full" aria-label="Fullscreen">⛶</button><canvas id="rs-canvas" aria-label="Interactive sample model"></canvas><img id="rs-flat" alt="2D reference" hidden><p id="rs-view-note">Interactive sample model · not a generated design</p><div class="rs-tools"><button id="rs-reset" aria-label="Reset view">↻</button><button id="rs-pan" aria-pressed="false" aria-label="Toggle pan">✥</button><button id="rs-plus" aria-label="Zoom in">＋</button><button id="rs-minus" aria-label="Zoom out">−</button></div></section><aside class="rs-panel rs-options"><h2>Customize</h2><label for="rs-size">Size</label><select id="rs-size"><option value="">Select size</option><option>Small</option><option>Medium</option><option>Large</option></select><label for="rs-material">Material</label><select id="rs-material"><option value="">Select material</option><option>PLA</option><option>PETG</option><option>Resin</option></select><label for="rs-color">Color</label><select id="rs-color"><option value="#e5a43c">Gold</option><option value="#38bdf8">Blue</option><option value="#e7e7e7">White</option><option value="#424b59">Charcoal</option></select><div class="rs-price"><strong>Price</strong><output>Not available</output></div><small>Sizes and materials are preview options. Live pricing is not connected.</small></aside></section><section class="rs-inspiration"><h2>Inspiration</h2><div id="rs-filters" class="rs-filters" aria-label="Filter inspiration"></div><div id="rs-gallery" class="rs-gallery"></div><p class="rs-note">Illustrative design concepts, not products available for purchase.</p></section></main>
+
+<footer id="rv-footer" class="rv-footer" aria-label="Website footer">
+<div class="rv-footer-grid">
+<section class="rv-footer-brand"><a href="/" aria-label="Ravan3D home"><img src="/images/branding/logo.png" alt="Ravan3D" width="190"></a><p>3D printing and custom manufacturing. Bringing your ideas to life, one layer at a time.</p><p class="rv-footer-market">Serving Canada &middot; CAD</p></section>
+<section><h2>Explore</h2><ul><li><a href="/">Home</a></li><li><a href="/shop/">Shop</a></li><li><span>About Us</span></li></ul></section>
+<section><h2>Our Services</h2><ul><li><span>Custom 3D Printing</span></li><li><span>Create &amp; Customize</span></li><li><span>Get a Quote</span></li></ul></section>
+<section><h2>Customer Account</h2><ul><li><a href="/login/">My Account</a></li><li><a href="/forgot-password/">Forgot Password</a></li><li><a href="/resend-verification/">Resend Verification</a></li></ul></section>
+</div><div class="rv-footer-bottom"><small>&copy; Ravan3D. All rights reserved.</small><small class="rv-footer-credit">Designed and developed by <a href="https://lkprofessionals.com/" target="_blank" rel="noopener noreferrer">LKProfessionals (Pvt) Ltd</a></small></div>
+<a class="rv-back-top" href="#rv-header" aria-label="Back to top" title="Back to top">&#8593;</a></footer>
+<script src="/js/home-studio.js" defer></script>
+<script src="/js/back-to-top.js" defer></script>
 </body>
+
 </html>
+

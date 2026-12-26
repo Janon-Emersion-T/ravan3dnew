@@ -1,0 +1,1 @@
+fetch('/api/admin/me',{cache:'no-store'}).then(async r=>{if(!r.ok){location.replace('/admin/login/');return;}const u=await r.json();document.querySelector('#profile').textContent=u.display_name+' — '+u.email;});document.querySelector('#logout').onclick=async()=>{if((await fetch('/api/auth/logout',{method:'POST'})).ok)location.replace('/admin/login/');};

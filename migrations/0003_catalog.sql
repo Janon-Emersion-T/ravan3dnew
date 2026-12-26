@@ -1,0 +1,5 @@
+INSERT INTO permissions(name) VALUES ('catalog.manage') ON CONFLICT DO NOTHING;
+INSERT INTO role_permissions SELECT r.id,p.id FROM roles r CROSS JOIN permissions p WHERE r.name='Super Admin' AND p.name='catalog.manage' ON CONFLICT DO NOTHING;
+CREATE TABLE catalog_categories(id uuid PRIMARY KEY,name text NOT NULL UNIQUE,active boolean NOT NULL DEFAULT true);
+CREATE TABLE catalog_products(id uuid PRIMARY KEY,category_id uuid NOT NULL REFERENCES catalog_categories(id),name text NOT NULL,slug text NOT NULL UNIQUE,description text NOT NULL,sku text NOT NULL UNIQUE,price_cents bigint NOT NULL CHECK(price_cents>=0),sale_cents bigint CHECK(sale_cents>=0 AND sale_cents<price_cents),stock integer NOT NULL CHECK(stock>=0),made_to_order boolean NOT NULL,published boolean NOT NULL DEFAULT false,material text NOT NULL,color text NOT NULL,height_mm integer NOT NULL CHECK(height_mm>0),width_mm integer NOT NULL CHECK(width_mm>0),depth_mm integer NOT NULL CHECK(depth_mm>0),weight_g integer NOT NULL CHECK(weight_g>0),image_url text NOT NULL DEFAULT '',updated_at timestamptz NOT NULL DEFAULT now());
+CREATE INDEX catalog_category_idx ON catalog_products(category_id);

@@ -1,0 +1,28 @@
+body.rv-catalog-admin{display:block;min-height:100vh}
+.rv-catalog-admin .catalog{width:100%;max-width:1400px;margin:0 auto;padding:clamp(16px,3vw,40px)}
+.rv-catalog-admin .catalog>a{display:inline-block;color:#7dd3fc;text-decoration:none;margin-bottom:18px}
+.rv-catalog-admin .catalog>a:hover{text-decoration:underline}
+.rv-catalog-admin .catalog h1{margin:0 0 16px}
+.rv-catalog-admin #controls>section{background:#1c293a;border:1px solid #344458;border-radius:12px;padding:clamp(16px,2vw,24px);margin-bottom:24px;min-width:0}
+.rv-catalog-admin #controls h2{margin:0 0 20px}
+.rv-catalog-admin .catalog form{grid-template-columns:repeat(auto-fit,minmax(min(100%,240px),1fr));align-items:end;gap:16px;margin:0 0 20px}
+.rv-catalog-admin .catalog label{min-width:0;color:#dbe5f2;font-weight:500}
+.rv-catalog-admin .catalog input:not([type=checkbox]),.rv-catalog-admin .catalog select,.rv-catalog-admin .catalog textarea{display:block;width:100%;max-width:none;margin:8px 0 0;min-height:42px;padding:10px 12px;background:#101827;color:#e8edf5;border:1px solid #52657c;border-radius:7px;font:inherit}
+.rv-catalog-admin .catalog label:has(textarea){grid-column:1/-1}
+.rv-catalog-admin .catalog textarea{min-height:120px;resize:vertical}
+.rv-catalog-admin .catalog label:has(input[type=checkbox]){display:flex;align-items:center;gap:10px;min-height:42px}
+.rv-catalog-admin .catalog input[type=checkbox]{display:inline-block;width:18px;height:18px;margin:0;accent-color:#38bdf8}
+.rv-catalog-admin .catalog .catalog-actions{grid-column:1/-1;display:flex;gap:10px;flex-wrap:wrap}
+.rv-catalog-admin .catalog button{margin:0;min-height:40px}
+.rv-catalog-admin .catalog button[type=reset]{background:#334155;color:#e8edf5}
+.rv-catalog-admin .catalog #categories,.rv-catalog-admin .catalog #products{margin:0;grid-template-columns:repeat(auto-fit,minmax(min(100%,280px),1fr))}
+.rv-catalog-admin .catalog article{margin:0;display:flex;align-items:center;justify-content:space-between;gap:12px;background:#101827;min-width:0}
+.rv-catalog-admin #message{color:#7dd3fc;overflow-wrap:anywhere}
+@media(max-width:600px){.rv-catalog-admin .catalog form{grid-template-columns:1fr}.rv-catalog-admin .catalog h1{font-size:25px}}
+/* catalog dashboard shell */
+body.rv-catalog-admin{display:grid;grid-template-columns:240px minmax(0,1fr);min-height:100vh}
+.rv-catalog-admin>.workspace{min-width:0;width:100%}
+.rv-catalog-admin>.workspace>.catalog{max-width:1400px;width:100%;padding:28px}
+.rv-catalog-admin>aside{min-width:0}
+.rv-catalog-admin .catalog form{grid-template-columns:repeat(auto-fit,minmax(min(100%,210px),1fr))}
+@media(max-width:720px){body.rv-catalog-admin{display:block}.rv-catalog-admin>.workspace>.catalog{padding:16px}.rv-catalog-admin .catalog form{grid-template-columns:1fr}}
