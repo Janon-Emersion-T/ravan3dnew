@@ -1,4 +1,5 @@
 mod catalog;
+mod discovery;
 mod finish;
 pub use finish::worker;
 mod management;
@@ -274,7 +275,9 @@ async fn logout(State(db): State<PgPool>, h: HeaderMap) -> Result<Response> {
         .into_response())
 }
 pub fn routes(db: PgPool) -> Router {
-    Router::new().merge(catalog::routes())
+    Router::new()
+        .merge(catalog::routes())
+        .merge(discovery::routes())
         .route("/api/admin/roles/{id}/edit", post(finish::edit_role))
         .route("/api/admin/roles/{id}/delete", post(finish::delete_role))
         .route(

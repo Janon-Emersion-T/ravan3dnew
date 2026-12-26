@@ -33,11 +33,35 @@
 
 <button id="rv-toggle" type="button" aria-expanded="false" aria-controls="rv-nav" aria-label="Toggle navigation"><svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M3 6h18M3 12h18M3 18h18"/></svg></button>
 
-<nav id="rv-nav" class="rv-nav" aria-label="Main navigation"><div class="rv-menu-links"><a href="/" aria-current="page">Home</a><a href="/shop/">Shop</a><span aria-disabled="true">Custom 3D Printing</span><span aria-disabled="true">Create &amp; Customize</span><span aria-disabled="true">About Us</span></div><div class="rv-actions"><a class="rv-account" id="rv-account" href="/login/">My Account</a><button class="rv-quote" type="button" disabled title="Quotation service coming soon">Get a Quote</button></div></nav>
+<nav id="rv-nav" class="rv-nav" aria-label="Main navigation"><div class="rv-menu-links"><a href="/">Home</a><a href="/shop/" aria-current="page">Shop</a><span aria-disabled="true">Custom 3D Printing</span><span aria-disabled="true">Create &amp; Customize</span><span aria-disabled="true">About Us</span></div><div class="rv-actions"><a class="rv-account" id="rv-account" href="/login/">My Account</a><button class="rv-quote" type="button" disabled title="Quotation service coming soon">Get a Quote</button></div></nav>
 
 </div></header>
 
-<main class="catalog"><h1>Shop 3D printed products</h1><label>Search <input id="search" type="search"></label> <label>Category <select id="filter"><option value="">All</option></select></label><p id="message" role="status"></p><div id="products" class="catalog-grid"></div></main><footer id="rv-footer" class="rv-footer" aria-label="Website footer">
+<main class="catalog">
+  <h1 id="shop-title">Shop 3D printed products</h1>
+  <a id="browse-shop" href="/shop/" hidden>Back to Shop</a>
+  <form id="shop-filters" hidden>
+    <label>Search <input id="search" name="q" type="search" maxlength="120"></label>
+    <label>Category <select id="filter" name="category"><option value="">All</option></select></label>
+    <label>Sort
+      <select id="sort" name="sort">
+        <option value="name">Name</option>
+        <option value="price_low">Price, low to high</option>
+        <option value="price_high">Price, high to low</option>
+        <option value="newest">Recently updated</option>
+      </select>
+    </label>
+    <button type="submit">Apply filters</button>
+  </form>
+  <p id="message" role="status"></p>
+  <div id="products" class="catalog-grid"></div>
+  <article id="product-detail" hidden></article>
+  <nav id="pagination" aria-label="Product pages" hidden>
+    <button id="previous-page" type="button">Previous</button>
+    <button id="next-page" type="button">Next</button>
+  </nav>
+</main>
+<footer id="rv-footer" class="rv-footer" aria-label="Website footer">
 <div class="rv-footer-grid">
 <section class="rv-footer-brand"><a href="/" aria-label="Ravan3D home"><img src="/images/branding/logo.png" alt="Ravan3D" width="190"></a><p>3D printing and custom manufacturing. Bringing your ideas to life, one layer at a time.</p><p class="rv-footer-market">Serving Canada &middot; CAD</p></section>
 <section><h2>Explore</h2><ul><li><a href="/">Home</a></li><li><a href="/shop/">Shop</a></li><li><span>About Us</span></li></ul></section>

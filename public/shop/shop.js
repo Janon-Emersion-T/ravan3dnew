@@ -1,1 +1,164 @@
-'use strict';const $=id=>document.getElementById(id);let products=[];const money=n=>new Intl.NumberFormat('en-CA',{style:'currency',currency:'CAD'}).format(n/100);function render(){const box=$('products'),q=$('search').value.toLowerCase(),c=$('filter').value;box.replaceChildren();for(const p of products.filter(p=>(!c||p.category===c)&&(p.name+' '+p.description).toLowerCase().includes(q))){const a=document.createElement('article');if(p.image_url){const im=document.createElement('img');im.src=p.image_url;im.alt=p.name;im.loading='lazy';a.append(im)}for(const [tag,t] of [['h2',p.name],['p',money(p.sale_cents??p.price_cents)],['p',p.made_to_order?'Made to order':p.stock>0?'In stock':'Out of stock'],['p',p.description],['p',`${p.material} · ${p.color} · ${p.height_mm} × ${p.width_mm} × ${p.depth_mm} mm · ${p.weight_g} g`]]){const e=document.createElement(tag);e.textContent=t;a.append(e)}box.append(a)}$('message').textContent=box.children.length?'':'No published products match.'}$('search').oninput=render;$('filter').onchange=render;fetch('/api/catalog/products',{cache:'no-store'}).then(r=>{if(!r.ok)throw Error('Catalog unavailable');return r.json()}).then(rows=>{products=rows;for(const c of new Set(rows.map(p=>p.category))){const o=document.createElement('option');o.value=c;o.textContent=c;$('filter').append(o)}render()}).catch(e=>$('message').textContent=e.message);
+'use strict';
+
+const $ = id => document.getElementById(id);
+const money = new Intl.NumberFormat('en-CA', { style: 'currency', currency: 'CAD' });
+const url = new URL(window.location.href);
+const slug = url.searchParams.get('product');
+const filters = $('shop-filters');
+const products = $('products');
+const message = $('message');
+let page = 1;
+let pending;
+let debounce;
+
+function element(tag, value) {
+    const node = document.createElement(tag);
+    if (value !== undefined) node.textContent = value;
+    return node;
+}
+
+function photo(product) {
+    const image = element('img');
+    image.src = product.image_url;
+    image.alt = product.name;
+    image.loading = 'lazy';
+    return image;
+}
+
+function availability(product) {
+    if (product.made_to_order) return 'Made to order';
+    return product.in_stock ? 'In stock' : 'Out of stock';
+}
+
+function price(product) {
+    const line = element('p', money.format((product.sale_cents ?? product.price_cents) / 100));
+    if (product.sale_cents !== null) {
+        line.prepend(element('s', money.format(product.price_cents / 100)), ' ');
+    }
+    return line;
+}
+
+function card(product) {
+    const article = element('article');
+    const heading = element('h2');
+    const link = element('a', product.name);
+    const target = new URL(window.location.href);
+    target.searchParams.set('product', product.slug);
+    link.href = target.href;
+    heading.append(link);
+    if (product.image_url) article.append(photo(product));
+    article.append(heading, price(product), element('p', availability(product)));
+    return article;
+}
+
+async function read(path, signal) {
+    const response = await fetch(path, { cache: 'no-store', signal });
+    if (response.status === 404) throw new Error('This product is unavailable.');
+    if (!response.ok) throw new Error('The Shop could not load. Please try again.');
+    return response.json();
+}
+
+async function browse() {
+    pending?.abort();
+    const controller = new AbortController();
+    pending = controller;
+    const parameters = new URLSearchParams(new FormData(filters));
+    if (!parameters.get('category')) parameters.delete('category');
+    parameters.set('page', page);
+    url.search = parameters;
+    history.replaceState(null, '', url);
+    message.textContent = 'Loading products…';
+    products.setAttribute('aria-busy', 'true');
+    $('previous-page').disabled = true;
+    $('next-page').disabled = true;
+    try {
+        const data = await read('/api/catalog/browse?' + parameters, controller.signal);
+        if (controller !== pending) return;
+        const selected = parameters.get('category');
+        $('filter').replaceChildren(new Option('All', ''));
+        for (const category of data.categories) {
+            $('filter').add(new Option(category.name, category.id));
+        }
+        $('filter').value = selected ?? '';
+        if ($('filter').value === '') $('filter').selectedIndex = 0;
+        products.replaceChildren(...data.items.map(card));
+        $('pagination').hidden = page === 1 && !data.has_more;
+        $('previous-page').disabled = page === 1;
+        $('next-page').disabled = !data.has_more;
+        message.textContent = data.items.length ? 'Page ' + data.page : 'No published products match.';
+    } catch (error) {
+        if (controller !== pending || error.name === 'AbortError') return;
+        products.replaceChildren();
+        $('previous-page').disabled = page === 1;
+        $('pagination').hidden = page === 1;
+        message.textContent = error.message;
+    } finally {
+        if (controller === pending) products.removeAttribute('aria-busy');
+    }
+}
+
+function editFilters(event) {
+    event?.preventDefault();
+    clearTimeout(debounce);
+    page = 1;
+    browse();
+}
+
+async function detail() {
+    url.searchParams.delete('product');
+    $('browse-shop').href = url.href;
+    $('browse-shop').hidden = false;
+    message.textContent = 'Loading product…';
+    try {
+        const product = await read('/api/catalog/products/' + encodeURIComponent(slug));
+        $('shop-title').textContent = product.name;
+        document.title = product.name + ' | Ravan3D';
+        const content = $('product-detail');
+        if (product.image_url) content.append(photo(product));
+        const facts = element('dl');
+        for (const [label, value] of [
+            ['SKU', product.sku],
+            ['Category', product.category],
+            ['Dimensions', [product.height_mm, product.width_mm, product.depth_mm].join(' × ') + ' mm (H × W × D)'],
+            ['Product weight', product.weight_g + ' g'],
+            ['Material', product.material],
+            ['Colour', product.color],
+        ]) {
+            facts.append(element('dt', label), element('dd', value));
+        }
+        const description = element('p', product.description);
+        description.className = 'product-description';
+        content.append(price(product), element('p', availability(product)), description, facts);
+        content.hidden = false;
+        message.textContent = '';
+    } catch (error) {
+        message.textContent = error.message;
+    }
+}
+
+if (slug) {
+    detail();
+} else {
+    $('search').value = url.searchParams.get('q') ?? '';
+    const sort = url.searchParams.get('sort');
+    if (Array.from($('sort').options).some(option => option.value === sort)) $('sort').value = sort;
+    const category = url.searchParams.get('category');
+    if (category && /^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i.test(category)) {
+        $('filter').add(new Option('Selected category', category, true, true));
+    }
+    const requestedPage = Number(url.searchParams.get('page'));
+    if (Number.isInteger(requestedPage) && requestedPage > 0 && requestedPage <= 10000) {
+        page = requestedPage;
+    }
+    filters.hidden = false;
+    filters.addEventListener('submit', editFilters);
+    filters.addEventListener('change', editFilters);
+    $('search').addEventListener('input', () => {
+        pending?.abort();
+        clearTimeout(debounce);
+        debounce = setTimeout(editFilters, 250);
+    });
+    $('previous-page').addEventListener('click', () => { page -= 1; browse(); });
+    $('next-page').addEventListener('click', () => { page += 1; browse(); });
+    browse();
+}
