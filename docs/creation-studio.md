@@ -48,6 +48,12 @@ Reference documentation
 
 ## Allowances and recovery
 
+Authorized staff can configure paid credit packages and billing tax rules in **AI Control Center → Generation credit sales**. The bank transfer instructions come from the shared delivery policy. Customers choose a package and Canadian billing address, review its price and tax, then place a Studio credit order. An approved tax rule is required for the selected province. There are no default service tax rates. Stripe uses the existing isolated sandbox configuration.
+
+Orders issue purchased credits only when staff confirm receipt of the bank transfer or the backend verifies Stripe payment. Retries use the existing payment identities and create one credit grant. A package can be public or restricted to one customer account, with its own price. The package can set a validity period starting when payment is confirmed. Manual generation uses the free allowance before these grants. Automatic generation still requires a free allowance.
+
+A full refund is available before any credit from the package is spent or reserved. A pending refund suspends the grant. A failed or cancelled Stripe refund releases the hold. Customers see refund status on the existing order. Operation-specific generation and regeneration charges remain open.
+
 The default is one lifetime free generation per eligible verified customer. Recurrence can be a calendar day, week, month or year in UTC. Policy changes apply to the applicable historical debit window. Individual overrides take precedence over the default allowance, bounded by provider and platform limits. Staff may grant additional credits with an expiry or leave the expiry blank. Reservations, spending and releases are auditable ledger events. Studio suspension does not change the customer's Shop account.
 
 OpenAI reservations and Tripo reservations are recorded before any live request. Estimates and reservations are distinct from provider-reported credits and foreign-currency charges. Accepted Tripo tasks with no verified billing detail retain their configured CAD estimate for accounting. The finance screen reports Studio collection revenue and recent provider usage. Contribution profit needs actual manufacturing expenses and cost attribution.

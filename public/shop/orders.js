@@ -211,6 +211,7 @@
                     ? 'Awaiting payment on collection' : order.status==='fulfilled'&&order.delivery_method==='shipping'
                         ? 'Delivered' : describe[order.status]),
                 element('p', 'Order ' + order.id),
+                ...(order.status==='awaiting_payment'&&order.payment_method==='bank_transfer'?[element('p','Pay by bank transfer')]:[]),
                 lines,
                 element('p', 'Subtotal ' + money(order.subtotal_cents)),
                 element('p', 'Tax ' + money(order.tax_cents)),

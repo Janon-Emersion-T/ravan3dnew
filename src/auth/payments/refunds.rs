@@ -94,6 +94,7 @@ pub(super) async fn prepare_refund(
         }
         "initiating"
     };
+    studio::credit_sales::hold_for_refund(&mut tx, order, input.amount_cents).await?;
     let record = sqlx::query_as(
         "INSERT INTO commerce_refunds(id,order_id,actor,amount_cents,reason,method,status)
         VALUES($1,$2,$3,$4,$5,$6,$7) RETURNING *",
@@ -177,6 +178,9 @@ pub(super) async fn apply_refund(
     }
     // Ignore responses from an earlier stage after a terminal response has been accounted for.
     if !matches!(record.status.as_str(), "succeeded" | "failed" | "canceled") {
+        if matches!(remote.status.as_str(), "failed" | "canceled") {
+            studio::credit_sales::release_refund_hold(&mut tx, order).await?;
+        }
         sqlx::query(
             "UPDATE commerce_refunds SET stripe_refund=$2,status=$3,updated_at=now() WHERE id=$1",
         )

@@ -5,6 +5,7 @@ use sqlx::{Postgres, Transaction};
 mod admin;
 mod cost;
 mod credentials;
+pub(super) mod credit_sales;
 mod estimate;
 mod files;
 mod geometry;
@@ -101,6 +102,7 @@ pub(super) fn routes(db: PgPool) -> Router<PgPool> {
     projects::routes()
         .merge(files::routes())
         .merge(talk::routes())
+        .merge(credit_sales::routes())
         .merge(jobs::routes())
         .merge(services::routes())
         .merge(admin::routes())

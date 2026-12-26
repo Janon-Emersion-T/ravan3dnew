@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Generation credits | Ravan3D</title>
+  <link rel="stylesheet" href="/auth/auth.css">
+  <script type="module" src="/studio/credits/credits.js"></script>
+</head>
+<body>
+<main>
+  <nav aria-label="Studio"><a href="/studio/">Creation Studio</a> <a href="/shop/?orders=1">Your orders</a></nav>
+  <h1>Generation credit packages</h1>
+  <p id="studio-status" role="status" tabindex="-1"></p>
+  <form id="credit-review" hidden>
+    <label>Credit package <select id="package" required></select></label>
+    <label>Canadian billing address <select id="billing" required></select></label>
+    <a href="/account/addresses/">Manage billing addresses</a>
+    <button>Review credit purchase</button>
+  </form>
+  <div id="payment-review"></div>
+</main>
+</body>
+</html>

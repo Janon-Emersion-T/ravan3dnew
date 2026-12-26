@@ -78,13 +78,15 @@ async function showOrder(id) {
         for (const item of order.items) {
             const spec = item.specification;
             const label = [spec.name, spec.variant_name, spec.sku].filter(Boolean).join(' · ');
-            const fulfillment = spec.made_to_order ? 'Make to order' : 'Reserved stock';
+            const fulfillment = item.origin==='studio_credits' ? spec.credits+' generation credits'
+                : spec.made_to_order ? 'Make to order' : 'Reserved stock';
             items.append(element('li', item.quantity + ' × ' + label + ' · ' + fulfillment));
         }
         detail.replaceChildren(
             element('h3', order.id),
             element('p', statuses[order.status] + ' · ' + money(order.total_cents)),
-            element('p', order.delivery_method==='shipping'?'Delivery '+money(order.shipping_cents):'Collection '+order.location),
+            element('p', order.delivery_method==='shipping'?'Delivery '+money(order.shipping_cents):
+                order.delivery_method==='studio_credits'?'Generation credit purchase':'Collection '+order.location),
             items,
         );
         const actions = order.status === 'awaiting_payment'
@@ -232,6 +234,7 @@ function showRefunds(order, detail) {
     const amountLabel = element('label', 'Refund amount in CAD');
     const amount = element('input');
     Object.assign(amount, {type:'number', required:true, min:'0.01', max:(remaining/100).toFixed(2), step:'0.01', value:(remaining/100).toFixed(2)});
+    if(order.delivery_method==='studio_credits')amount.readOnly=true;
     amountLabel.append(amount);
     const reasonLabel = element('label', 'Reason');
     const reason = element('input');

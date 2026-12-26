@@ -87,7 +87,7 @@ async function list() {
     $('project-pages').replaceChildren(...paging);
 }
 function updateCredits(){
-    $('credits').textContent=config.free+' free generations remaining · '+config.granted+' granted credits';
+    $('credits').textContent=config.free+' free generations remaining · '+config.granted+' additional credits';
 }
 async function refreshOptions(){
     config=await api(root);

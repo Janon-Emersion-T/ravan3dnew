@@ -137,9 +137,13 @@ pub(super) async fn allowance(tx: &mut Tx<'_>, user: Uuid) -> Result<(i64, i64)>
                       OR j.created_at>=date_trunc(nullif(s.recurrence,'once'),now(),'UTC')))),
                 coalesce((SELECT sum(greatest(g.amount-(SELECT count(*) FROM studio_jobs j
                     WHERE j.grant_id=g.id AND j.credit_state<>'released'),0))::bigint
-                    FROM studio_credit_grants g WHERE g.user_id=$1 AND (g.expires_at IS NULL OR g.expires_at>now())),0)
+                    FROM studio_credit_grants g WHERE g.user_id=$1 AND g.revoked_at IS NULL
+                    AND (g.expires_at IS NULL OR g.expires_at>now())),0)
          FROM studio_settings s LEFT JOIN studio_customer_overrides c ON c.user_id=$1",
-    ).bind(user).fetch_one(&mut **tx).await?)
+    )
+    .bind(user)
+    .fetch_one(&mut **tx)
+    .await?)
 }
 
 pub(super) async fn choose_credit(tx: &mut Tx<'_>, user: Uuid) -> Result<Option<Uuid>> {
@@ -154,7 +158,8 @@ pub(super) async fn choose_credit(tx: &mut Tx<'_>, user: Uuid) -> Result<Option<
         ));
     }
     let grant: Uuid = sqlx::query_scalar(
-        "SELECT g.id FROM studio_credit_grants g WHERE g.user_id=$1 AND (g.expires_at IS NULL OR g.expires_at>now())
+        "SELECT g.id FROM studio_credit_grants g WHERE g.user_id=$1 AND g.revoked_at IS NULL
+         AND (g.expires_at IS NULL OR g.expires_at>now())
          AND g.amount>(SELECT count(*) FROM studio_jobs j WHERE j.grant_id=g.id AND j.credit_state<>'released')
          ORDER BY g.expires_at NULLS LAST,g.created_at,g.id LIMIT 1",
     ).bind(user).fetch_one(&mut **tx).await?;

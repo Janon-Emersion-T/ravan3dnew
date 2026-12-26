@@ -51,7 +51,7 @@ pub(super) async fn order_detail(
             'tax_cents', o.tax_cents, 'total_cents', o.total_cents, 'location', o.location,
             'shipping_cents',o.shipping_cents,'delivery',o.delivery_snapshot,
             'shipment',(SELECT to_jsonb(s)-'order_id' FROM commerce_shipments s WHERE s.order_id=o.id),
-            'instructions', CASE WHEN o.payment_method='stripe' AND o.delivery_method='shipping' THEN '' ELSE o.instructions END, 'expires_at', o.expires_at, 'created_at', o.created_at,
+            'instructions', CASE WHEN o.payment_method='stripe' AND o.delivery_method<>'collection' THEN '' ELSE o.instructions END, 'expires_at', o.expires_at, 'created_at', o.created_at,
             'items', coalesce((
                 SELECT jsonb_agg(jsonb_build_object(
                     'product_id', l.product_id, 'variant_id', l.variant_id, 'origin', l.origin,
@@ -247,6 +247,9 @@ pub(super) async fn set_status(
 ) -> Result<()> {
     if matches!(status, "cancelled" | "expired") {
         restore(tx, id).await?;
+    }
+    if status == "paid" {
+        studio::credit_sales::account_paid_order(tx, id).await?;
     }
     sqlx::query("UPDATE commerce_orders SET status = $2, updated_at = now() WHERE id = $1")
         .bind(id)

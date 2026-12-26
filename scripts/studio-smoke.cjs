@@ -130,6 +130,9 @@ async function chromium(customer, staff, project) {
         await cdp('Page.navigate', { url: app.origin + '/account/addresses/' });
         await waitFor("document.getElementById('address-list')?.textContent.includes('Smoke address')");
         await waitFor("document.documentElement.scrollWidth <= 390");
+        await cdp('Page.navigate', { url: app.origin + '/studio/credits/' });
+        await waitFor("document.getElementById('package')?.textContent.includes('Five test generations')");
+        await waitFor("document.documentElement.scrollWidth <= 390");
         await setSession(staff);
         await cdp('Emulation.clearDeviceMetricsOverride');
         await cdp('Page.navigate', { url: app.origin + '/admin/studio/' });
@@ -225,6 +228,38 @@ async function canadianDelivery(customer,stranger,staff,product) {
     assert.equal(delivered.result.shipment.status,'delivered');
     assert.equal(delivered.result.delivery.shipping_address.line1,'1 Test Street');
     console.log('Canadian delivery smoke passed for tax, address privacy, bank transfer and shipment tracking.');
+}
+
+async function paidCredits(customer,stranger,staff){
+    const cookie=customer.cookie;
+    const admin=staff.cookie;
+    const id=randomUUID();
+    const packages='/api/admin/studio/credit-packages';
+    const data={id,name:'Five test generations',credits:5,price_cents:1000,expires_days:30,enabled:true,customer_id:customer.id};
+    await call(packages,{cookie,method:'POST',body:data,status:401});
+    await call(packages,{cookie:admin,method:'POST',body:data,status:204});
+    await call(packages+'/tax',{cookie:admin,method:'POST',body:{province:'ON',basis_points:1300},status:204});
+    const visible=await call('/api/studio/credit-packages',{cookie:stranger.cookie});
+    assert.ok(!visible.result.some(p=>p.id===id));
+    const prior=(await call('/api/studio',{cookie})).result.granted;
+    const billing=(await call('/api/account/addresses',{cookie})).result[0].id;
+    const choices={package:id,billing};
+    const quote='/api/studio/credit-packages/quote';
+    const params=new URLSearchParams(choices);
+    await call(quote+'?'+params,{cookie:stranger.cookie,status:404});
+    const reviewed=(await call(quote+'?'+params,{cookie})).result;
+    assert.equal(reviewed.quote.total_cents,1130);
+    const purchase={...choices,key:randomUUID(),quote_version:reviewed.quote_version};
+    const {result:{id:order}}=await call(quote,{cookie,method:'POST',body:purchase});
+    assert.equal((await call(quote,{cookie,method:'POST',body:purchase})).result.id,order);
+    assert.equal((await call('/api/studio',{cookie})).result.granted,prior);
+    const orderPath='/api/admin/orders/'+order;
+    for(let i=0;i<2;i++) await call(orderPath,{cookie:admin,method:'POST',body:'confirm_payment',status:204});
+    assert.equal((await call('/api/studio',{cookie})).result.granted,prior+5);
+    const refund={key:randomUUID(),amount_cents:1130,reason:'Isolated fixture credit refund',manual_returned:true};
+    for(let i=0;i<2;i++) await call(orderPath+'/refunds',{cookie:admin,method:'POST',body:refund,status:204});
+    assert.equal((await call('/api/studio',{cookie})).result.granted,prior);
+    console.log('Credit sale smoke passed for verified issuance, duplicate payment and refund revocation.');
 }
 
 async function recoveryAccount(user) {
@@ -409,6 +444,7 @@ async function main() {
     assert.equal(ordered.items[0].origin,'catalog_customized');
     assert.equal((await call('/api/studio',{cookie})).result.free,25);
     await canadianDelivery(customer,stranger,staff,product);
+    await paidCredits(customer,stranger,staff);
     const { result: disposable } = await call('/api/studio/projects', { cookie, method: 'POST', body: { title: 'Disposable', method: 'text' } });
     await call('/api/studio/projects/' + disposable.id + '/state', { cookie, method: 'PATCH', status: 204, body: { state: 'deleted' } });
     await call('/api/studio/projects/' + disposable.id, { cookie, status: 404 });

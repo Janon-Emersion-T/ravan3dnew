@@ -1,6 +1,6 @@
 # Collection payments and refunds
 
-Collection orders use the existing catalog cart, Studio quotation, stock reservation and fulfillment records. A customer can select Stripe from an unpaid eligible order. PostgreSQL stores a payable with the order owner, immutable checkout identity, CAD amount, tax snapshot and provider references. The cash confirmation and order cancellation handlers reject Stripe orders. The expiry worker releases stock after provider-confirmed Checkout expiry. Customer cancellation explicitly expires the provider session first.
+Collection orders use the existing catalog cart, Studio quotation, stock reservation and fulfillment records. Canadian shipping, approved catalog customization quotes and Studio credit packages also use these payment adapters and records. A customer can select Stripe from an unpaid eligible order. PostgreSQL stores a payable with the order owner, immutable checkout identity, CAD amount, tax snapshot and provider references. The cash confirmation and order cancellation handlers reject Stripe orders. The expiry worker releases stock after provider-confirmed Checkout expiry. Customer cancellation explicitly expires the provider session first.
 
 ## Activate on isolated test data
 
