@@ -29,12 +29,12 @@ fn validate_glb(bytes: &[u8]) -> Result<()> {
         return Err(invalid());
     }
     let word = |start| u32::from_le_bytes(bytes[start..start + 4].try_into().unwrap());
-    let end = word(12) as usize + 20;
+    let end = (word(12) as usize).checked_add(20).ok_or_else(invalid)?;
     if word(4) != 2
         || word(8) as usize != bytes.len()
         || word(16) != 0x4e4f534a
         || !(24..=bytes.len()).contains(&end)
-        || end % 4 != 0
+        || !end.is_multiple_of(4)
     {
         return Err(invalid());
     }
@@ -207,6 +207,9 @@ mod tests {
         assert!(validate_glb(&glb(external)).is_err());
         let mut truncated = glb(plain);
         truncated.pop();
+        let mut oversized_chunk = glb(plain);
+        oversized_chunk[12..16].copy_from_slice(&u32::MAX.to_le_bytes());
+        assert!(validate_glb(&oversized_chunk).is_err());
         assert!(validate_glb(&truncated).is_err());
     }
 }
