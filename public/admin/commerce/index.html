@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Collection orders | Ravan3D</title>
+  <link rel="icon" href="/favicon.png">
+  <link rel="stylesheet" href="/admin/dashboard.css">
+  <link rel="stylesheet" href="/shop/catalog.css">
+  <link rel="stylesheet" href="/admin/catalog/layout.css">
+  <script src="/auth/admin.js" defer></script>
+  <script src="/admin/commerce/commerce.js" defer></script>
+</head>
+<body class="rv-catalog-admin">
+  <aside><img src="/images/branding/logo.png" alt="Ravan3D">
+    <nav aria-label="Administration">
+      <a href="/admin/#dashboard">Dashboard</a>
+      <a href="/admin/catalog/">Product management</a>
+      <a href="/admin/commerce/" aria-current="page">Collection orders</a>
+    </nav>
+  </aside>
+  <div class="workspace">
+    <header><span id="profile">Checking session…</span><button id="logout">Sign out</button></header>
+    <main class="catalog">
+      <h1>Collection orders</h1>
+      <section>
+        <h2>Collection checkout</h2>
+        <p id="policy-status" role="status"></p>
+        <form id="policy" hidden>
+          <label><input name="enabled" type="checkbox"> Enable cash on collection</label>
+          <label>Collection location<input name="location" maxlength="500"></label>
+          <label>Customer instructions<textarea name="instructions" maxlength="3000"></textarea></label>
+          <label>Tax rate (%)<input name="tax_percent" type="number" min="0" max="30" step="0.01" required></label>
+          <label>Unpaid hold (hours)<input name="hold_hours" type="number" min="1" max="720" step="1" required></label>
+          <div class="catalog-actions"><button type="submit">Save collection policy</button></div>
+        </form>
+      </section>
+      <section>
+        <h2>Orders</h2>
+        <p id="orders-status" role="status"></p>
+        <div id="order-list"></div>
+        <article id="admin-order" hidden></article>
+      </section>
+    </main>
+  </div>
+</body>
+</html>

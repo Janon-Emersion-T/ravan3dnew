@@ -1,0 +1,291 @@
+use super::*;
+use axum::extract::{Path, Query};
+use serde_json::Value;
+use sqlx::{Postgres, Transaction};
+
+#[derive(Deserialize)]
+struct Paging {
+    page: Option<i64>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum Action {
+    ConfirmPayment,
+    Fulfill,
+    Cancel,
+}
+
+async fn summaries(db: &PgPool, owner: Option<Uuid>, page: i64) -> Result<Json<Value>> {
+    if !(1..=10_000).contains(&page) {
+        return Err(bad());
+    }
+    let raw: String = sqlx::query_scalar(
+        "SELECT coalesce(json_agg(summary ORDER BY created_at DESC, id), '[]')::text FROM (
+            SELECT id, status, currency, total_cents, created_at, expires_at
+            FROM commerce_orders WHERE ($1::uuid IS NULL OR user_id = $1)
+            ORDER BY created_at DESC, id LIMIT 26 OFFSET $2
+         ) summary",
+    )
+    .bind(owner)
+    .bind((page - 1) * 25)
+    .fetch_one(db)
+    .await?;
+    let mut rows: Vec<Value> = serde_json::from_str(&raw).map_err(|_| bad())?;
+    let has_more = rows.len() > 25 && page < 10_000;
+    rows.truncate(25);
+    Ok(Json(
+        json!({"items": rows, "page": page, "has_more": has_more}),
+    ))
+}
+
+pub(super) async fn order_detail(
+    db: &PgPool,
+    owner: Option<Uuid>,
+    id: Uuid,
+) -> Result<Json<Value>> {
+    let raw: Option<String> = sqlx::query_scalar(
+        "SELECT jsonb_build_object(
+            'id', o.id, 'status', o.status, 'currency', o.currency, 'payment_method', o.payment_method,
+            'delivery_method', o.delivery_method, 'subtotal_cents', o.subtotal_cents,
+            'tax_cents', o.tax_cents, 'total_cents', o.total_cents, 'location', o.location,
+            'instructions', o.instructions, 'expires_at', o.expires_at, 'created_at', o.created_at,
+            'items', coalesce((
+                SELECT jsonb_agg(jsonb_build_object(
+                    'product_id', l.product_id, 'variant_id', l.variant_id, 'origin', l.origin,
+                    'unit_cents', l.unit_cents, 'quantity', l.quantity, 'specification', l.specification
+                ) ORDER BY l.id)
+                FROM commerce_order_lines l WHERE l.order_id = o.id
+            ), '[]'::jsonb)
+         )::text FROM commerce_orders o WHERE o.id = $1 AND ($2::uuid IS NULL OR o.user_id = $2)",
+    )
+    .bind(id)
+    .bind(owner)
+    .fetch_optional(db)
+    .await?;
+    let raw = raw.ok_or(Error(StatusCode::NOT_FOUND, "Order unavailable"))?;
+    Ok(Json(serde_json::from_str(&raw).map_err(|_| bad())?))
+}
+
+async fn customer_list(
+    State(db): State<PgPool>,
+    h: HeaderMap,
+    Query(query): Query<Paging>,
+) -> Result<Response> {
+    let (user, _, _) = customer(&db, &h).await?;
+    Ok((
+        [("cache-control", "no-store")],
+        summaries(&db, Some(user), query.page.unwrap_or(1)).await?,
+    )
+        .into_response())
+}
+
+async fn customer_detail(
+    State(db): State<PgPool>,
+    h: HeaderMap,
+    Path(id): Path<Uuid>,
+) -> Result<Response> {
+    let (user, _, _) = customer(&db, &h).await?;
+    Ok((
+        [("cache-control", "no-store")],
+        order_detail(&db, Some(user), id).await?,
+    )
+        .into_response())
+}
+
+async fn staff_list(
+    State(db): State<PgPool>,
+    h: HeaderMap,
+    Query(query): Query<Paging>,
+) -> Result<Response> {
+    staff::permission(&db, &h, "orders.manage").await?;
+    Ok((
+        [("cache-control", "no-store")],
+        summaries(&db, None, query.page.unwrap_or(1)).await?,
+    )
+        .into_response())
+}
+
+async fn staff_detail(
+    State(db): State<PgPool>,
+    h: HeaderMap,
+    Path(id): Path<Uuid>,
+) -> Result<Response> {
+    staff::permission(&db, &h, "orders.manage").await?;
+    Ok((
+        [("cache-control", "no-store")],
+        order_detail(&db, None, id).await?,
+    )
+        .into_response())
+}
+
+async fn restore(tx: &mut Transaction<'_, Postgres>, order: Uuid) -> Result<()> {
+    // Match checkout's lock order before changing both inventories.
+    sqlx::query(
+        "SELECT p.id FROM catalog_products p
+         WHERE EXISTS (SELECT 1 FROM commerce_order_lines l
+                       WHERE l.product_id = p.id AND l.order_id = $1 AND l.stock_reserved)
+         ORDER BY p.id FOR UPDATE",
+    )
+    .bind(order)
+    .fetch_all(&mut **tx)
+    .await?;
+    sqlx::query(
+        "SELECT v.id FROM catalog_product_variants v
+         WHERE EXISTS (SELECT 1 FROM commerce_order_lines l
+                       WHERE l.variant_id = v.id AND l.order_id = $1 AND l.stock_reserved)
+         ORDER BY v.id FOR UPDATE",
+    )
+    .bind(order)
+    .fetch_all(&mut **tx)
+    .await?;
+    sqlx::query(
+        "UPDATE catalog_products p SET stock = p.stock + l.quantity
+         FROM commerce_order_lines l WHERE l.product_id = p.id AND l.variant_id IS NULL
+           AND l.order_id = $1 AND l.stock_reserved",
+    )
+    .bind(order)
+    .execute(&mut **tx)
+    .await?;
+    sqlx::query(
+        "UPDATE catalog_product_variants v SET stock = v.stock + l.quantity
+         FROM commerce_order_lines l WHERE l.variant_id = v.id AND l.order_id = $1 AND l.stock_reserved",
+    )
+    .bind(order)
+    .execute(&mut **tx)
+    .await?;
+    Ok(())
+}
+
+pub(super) async fn transition(
+    db: &PgPool,
+    id: Uuid,
+    action: Action,
+    actor: Uuid,
+    owner: Option<Uuid>,
+) -> Result<()> {
+    let mut tx = db.begin().await?;
+    let current: Option<(String, bool)> = sqlx::query_as(
+        "SELECT status, expires_at <= clock_timestamp() FROM commerce_orders
+         WHERE id = $1 AND ($2::uuid IS NULL OR user_id = $2) FOR UPDATE",
+    )
+    .bind(id)
+    .bind(owner)
+    .fetch_optional(&mut *tx)
+    .await?;
+    let (status, overdue) = current.ok_or(Error(StatusCode::NOT_FOUND, "Order unavailable"))?;
+    let next = match (action, status.as_str(), overdue) {
+        (Action::ConfirmPayment, "awaiting_payment", false) => "paid",
+        (Action::Fulfill, "paid", _) => "fulfilled",
+        (Action::Cancel, "awaiting_payment", _) => "cancelled",
+        (Action::ConfirmPayment, "paid" | "fulfilled", _)
+        | (Action::Fulfill, "fulfilled", _)
+        | (Action::Cancel, "cancelled" | "expired", _) => return Ok(()),
+        _ => {
+            return Err(Error(
+                StatusCode::CONFLICT,
+                "This order cannot use that action",
+            ));
+        }
+    };
+    set_status(&mut tx, id, next, Some(actor)).await?;
+    tx.commit().await?;
+    Ok(())
+}
+
+async fn set_status(
+    tx: &mut Transaction<'_, Postgres>,
+    id: Uuid,
+    status: &str,
+    actor: Option<Uuid>,
+) -> Result<()> {
+    if matches!(status, "cancelled" | "expired") {
+        restore(tx, id).await?;
+    }
+    sqlx::query("UPDATE commerce_orders SET status = $2, updated_at = now() WHERE id = $1")
+        .bind(id)
+        .bind(status)
+        .execute(&mut **tx)
+        .await?;
+    sqlx::query(
+        "INSERT INTO auth_audit_logs(user_id, event, details)
+         VALUES ($1, 'commerce.order.status',
+                 jsonb_build_object('order', $2::uuid, 'status', $3::text))",
+    )
+    .bind(actor)
+    .bind(id)
+    .bind(status)
+    .execute(&mut **tx)
+    .await?;
+    Ok(())
+}
+
+async fn cancel(
+    State(db): State<PgPool>,
+    h: HeaderMap,
+    Path(id): Path<Uuid>,
+) -> Result<StatusCode> {
+    origin(&h)?;
+    let (user, _, _) = customer(&db, &h).await?;
+    transition(&db, id, Action::Cancel, user, Some(user)).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn staff_transition(
+    State(db): State<PgPool>,
+    h: HeaderMap,
+    Path(id): Path<Uuid>,
+    Json(action): Json<Action>,
+) -> Result<StatusCode> {
+    origin(&h)?;
+    let actor = staff::permission(&db, &h, "orders.manage").await?;
+    if matches!(action, Action::ConfirmPayment) {
+        staff::permission(&db, &h, "payments.confirm").await?;
+    }
+    transition(&db, id, action, actor, None).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+pub(super) async fn expire_one(db: &PgPool) -> Result<bool> {
+    let mut tx = db.begin().await?;
+    let next: Option<Uuid> = sqlx::query_scalar(
+        "SELECT id FROM commerce_orders WHERE status = 'awaiting_payment' AND expires_at <= now()
+         ORDER BY expires_at, id LIMIT 1 FOR UPDATE SKIP LOCKED",
+    )
+    .fetch_optional(&mut *tx)
+    .await?;
+    let Some(id) = next else { return Ok(false) };
+    set_status(&mut tx, id, "expired", None).await?;
+    tx.commit().await?;
+    Ok(true)
+}
+
+pub(crate) async fn worker(db: PgPool) {
+    let mut timer = tokio::time::interval(std::time::Duration::from_secs(60));
+    timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    loop {
+        timer.tick().await;
+        for _ in 0..50 {
+            match expire_one(&db).await {
+                Ok(true) => {}
+                Ok(false) => break,
+                Err(error) => {
+                    eprintln!("Collection order expiration failed: {error:?}");
+                    break;
+                }
+            }
+        }
+    }
+}
+
+pub(super) fn routes() -> Router<PgPool> {
+    Router::new()
+        .route("/api/orders", get(customer_list))
+        .route("/api/orders/{id}", get(customer_detail))
+        .route("/api/orders/{id}/cancel", post(cancel))
+        .route("/api/admin/orders", get(staff_list))
+        .route(
+            "/api/admin/orders/{id}",
+            get(staff_detail).post(staff_transition),
+        )
+}

@@ -40,7 +40,7 @@
 <main class="catalog">
   <h1 id="shop-title">Shop 3D printed products</h1>
   <a id="browse-shop" href="/shop/" hidden>Back to Shop</a>
-  <a id="view-cart" href="/shop/?cart=1">View cart</a>
+  <a id="view-cart" href="/shop/?cart=1">View cart</a> <a href="/shop/?orders=1">Your orders</a>
   <form id="shop-filters" hidden>
     <label>Search <input id="search" name="q" type="search" maxlength="120"></label>
     <label>Category <select id="filter" name="category"><option value="">All</option></select></label>
@@ -60,7 +60,12 @@
   <section id="cart" aria-labelledby="shop-title" hidden>
     <div id="cart-lines" class="catalog-grid"></div>
     <p id="cart-subtotal"></p>
+    <section id="checkout" hidden>
+      <button type="button" id="review-checkout">Review collection checkout</button>
+      <div id="checkout-details" aria-live="polite"></div>
+    </section>
   </section>
+  <section id="orders" aria-labelledby="shop-title" hidden></section>
   <nav id="pagination" aria-label="Product pages" hidden>
     <button id="previous-page" type="button">Previous</button>
     <button id="next-page" type="button">Next</button>
@@ -75,6 +80,7 @@
 </div><div class="rv-footer-bottom"><small>&copy; Ravan3D. All rights reserved.</small><small class="rv-footer-credit">Designed and developed by <a href="https://lkprofessionals.com/" target="_blank" rel="noopener noreferrer">LKProfessionals (Pvt) Ltd</a></small></div>
 <a class="rv-back-top" href="#rv-header" aria-label="Back to top" title="Back to top">&#8593;</a></footer>
 <script src="/shop/shop.js" defer></script>
+<script src="/shop/orders.js" defer></script>
 <script src="/js/back-to-top.js" defer></script>
 </body>
 

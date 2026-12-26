@@ -225,6 +225,7 @@ async function showCart(status) {
             ? 'Subtotal for available items: ' + money.format(cart.subtotal_cents / 100)
             : '';
         message.textContent = cart.items.length ? (status ?? '') : 'Your cart is empty.';
+        document.dispatchEvent(new CustomEvent('cart:rendered', { detail: cart.items }));
     } catch (error) {
         message.textContent = error.message;
     }
@@ -291,6 +292,8 @@ async function detail() {
 
 if (url.searchParams.get('cart') === '1') {
     showCart();
+} else if (url.searchParams.has('order') || url.searchParams.has('orders')) {
+    // Orders are loaded by orders.js.
 } else if (slug) {
     detail();
 } else {

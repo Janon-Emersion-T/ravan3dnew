@@ -56,7 +56,7 @@ async fn read(State(db): State<PgPool>, h: HeaderMap) -> Result<Response> {
         .into_response())
 }
 
-async fn lock_account(tx: &mut Transaction<'_, Postgres>, user: Uuid) -> Result<()> {
+pub(super) async fn lock_account(tx: &mut Transaction<'_, Postgres>, user: Uuid) -> Result<()> {
     sqlx::query("SELECT id FROM users WHERE id = $1 FOR UPDATE")
         .bind(user)
         .fetch_one(&mut **tx)
