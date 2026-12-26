@@ -40,6 +40,7 @@
 <main class="catalog">
   <h1 id="shop-title">Shop 3D printed products</h1>
   <a id="browse-shop" href="/shop/" hidden>Back to Shop</a>
+  <a id="view-cart" href="/shop/?cart=1">View cart</a>
   <form id="shop-filters" hidden>
     <label>Search <input id="search" name="q" type="search" maxlength="120"></label>
     <label>Category <select id="filter" name="category"><option value="">All</option></select></label>
@@ -56,6 +57,10 @@
   <p id="message" role="status"></p>
   <div id="products" class="catalog-grid"></div>
   <article id="product-detail" hidden></article>
+  <section id="cart" aria-labelledby="shop-title" hidden>
+    <div id="cart-lines" class="catalog-grid"></div>
+    <p id="cart-subtotal"></p>
+  </section>
   <nav id="pagination" aria-label="Product pages" hidden>
     <button id="previous-page" type="button">Previous</button>
     <button id="next-page" type="button">Next</button>

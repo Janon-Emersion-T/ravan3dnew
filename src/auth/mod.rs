@@ -1,3 +1,4 @@
+mod cart;
 mod catalog;
 mod discovery;
 mod finish;
@@ -254,9 +255,12 @@ fn cookie(h: &HeaderMap) -> Result<String> {
         .map(str::to_owned)
         .ok_or_else(denied)
 }
+async fn customer(db: &PgPool, h: &HeaderMap) -> Result<(Uuid, String, String)> {
+    sqlx::query_as("SELECT u.id,u.email,u.display_name FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.token_hash=$1 AND s.revoked_at IS NULL AND s.expires_at>now() AND u.status='active' AND u.email_verified_at IS NOT NULL AND NOT EXISTS(SELECT 1 FROM user_roles ur JOIN roles r ON r.id=ur.role_id WHERE ur.user_id=u.id AND r.is_staff)").bind(digest(&cookie(h)?)).fetch_optional(db).await?.ok_or_else(denied)
+}
 async fn me(State(db): State<PgPool>, h: HeaderMap) -> Result<Json<serde_json::Value>> {
-    let u:(Uuid,String,String)=sqlx::query_as("SELECT u.id,u.email,u.display_name FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.token_hash=$1 AND s.revoked_at IS NULL AND s.expires_at>now() AND u.status='active' AND u.email_verified_at IS NOT NULL AND NOT EXISTS(SELECT 1 FROM user_roles ur JOIN roles r ON r.id=ur.role_id WHERE ur.user_id=u.id AND r.is_staff)").bind(digest(&cookie(&h)?)).fetch_optional(&db).await?.ok_or_else(denied)?;
-    Ok(Json(json!({"id":u.0,"email":u.1,"display_name":u.2})))
+    let (id, email, name) = customer(&db, &h).await?;
+    Ok(Json(json!({"id":id,"email":email,"display_name":name})))
 }
 async fn logout(State(db): State<PgPool>, h: HeaderMap) -> Result<Response> {
     origin(&h)?;
@@ -280,6 +284,7 @@ pub fn routes(db: PgPool) -> Router {
         .merge(catalog::routes())
         .merge(discovery::routes())
         .merge(variants::routes())
+        .merge(cart::routes())
         .route("/api/admin/roles/{id}/edit", post(finish::edit_role))
         .route("/api/admin/roles/{id}/delete", post(finish::delete_role))
         .route(

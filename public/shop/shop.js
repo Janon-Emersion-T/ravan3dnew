@@ -105,6 +105,131 @@ function editFilters(event) {
     browse();
 }
 
+async function cartRequest(path, item) {
+    const options = { cache: 'no-store' };
+    if (item) {
+        options.method = 'PUT';
+        options.headers = { 'Content-Type': 'application/json' };
+        options.body = JSON.stringify(item);
+    }
+    const response = await fetch('/api/cart' + path, options);
+    if (response.status === 401) {
+        const login = element('a', 'Sign in');
+        login.href = '/login/?next=' + encodeURIComponent(location.pathname + location.search);
+        message.replaceChildren(login, ' to use your cart.');
+        return null;
+    }
+    if (!response.ok) {
+        const error = await response.json().catch(() => ({}));
+        throw new Error(error.error ?? 'Your cart could not be updated.');
+    }
+    return response.status === 204 ? true : response.json();
+}
+
+function quantityInput(value) {
+    const input = element('input');
+    input.type = 'number';
+    input.min = '1';
+    input.max = '99';
+    input.step = '1';
+    input.required = true;
+    input.value = value;
+    return input;
+}
+
+function cartControls(product, variant) {
+    const form = element('form');
+    const quantity = quantityInput(1);
+    const label = element('label', 'Quantity');
+    label.append(quantity);
+    const submit = element('button', 'Set cart quantity');
+    submit.type = 'submit';
+    form.append(label, submit);
+    form.addEventListener('submit', async event => {
+        event.preventDefault();
+        submit.disabled = true;
+        try {
+            if (await cartRequest('/items/' + product.id, {
+                variant_id: variant?.id ?? null,
+                quantity: Number(quantity.value),
+            })) {
+                const link = element('a', 'View cart');
+                link.href = '/shop/?cart=1';
+                message.replaceChildren('Cart updated. ', link);
+            }
+        } catch (error) {
+            message.textContent = error.message;
+        } finally {
+            submit.disabled = false;
+        }
+    });
+    return form;
+}
+
+async function showCart(status) {
+    $('shop-title').textContent = 'Your cart';
+    document.title = 'Cart | Ravan3D';
+    $('browse-shop').hidden = false;
+    $('view-cart').hidden = true;
+    message.textContent = 'Loading your cart…';
+    const container = $('cart-lines');
+    try {
+        const cart = await cartRequest('');
+        if (!cart) return;
+        container.replaceChildren();
+        for (const item of cart.items) {
+            const row = element('article');
+            const heading = element('h2', item.name + (item.variant_name ? ' · ' + item.variant_name : ''));
+            if (item.slug) {
+                const link = element('a', heading.textContent);
+                link.href = '/shop/?product=' + encodeURIComponent(item.slug);
+                heading.replaceChildren(link);
+            }
+            const form = element('form');
+            const label = element('label', 'Quantity');
+            const quantity = quantityInput(item.quantity);
+            label.append(quantity);
+            const save = element('button', 'Update quantity');
+            save.type = 'submit';
+            const remove = element('button', 'Remove');
+            remove.type = 'button';
+            async function change(count) {
+                save.disabled = true;
+                remove.disabled = true;
+                try {
+                    if (await cartRequest('/items/' + item.product_id, {
+                        variant_id: item.variant_id,
+                        quantity: count,
+                    })) await showCart('Cart updated.');
+                } catch (error) {
+                    message.textContent = error.message;
+                } finally {
+                    save.disabled = false;
+                    remove.disabled = false;
+                }
+            }
+            form.addEventListener('submit', event => {
+                event.preventDefault();
+                change(Number(quantity.value));
+            });
+            remove.addEventListener('click', () => change(0));
+            form.append(label, save, remove);
+            const summary = item.available
+                ? money.format(item.unit_cents / 100) + ' each'
+                : 'This option or quantity is unavailable.';
+            row.append(heading, element('p', summary), form);
+            container.append(row);
+        }
+        $('cart').hidden = false;
+        $('cart-subtotal').textContent = cart.items.length
+            ? 'Subtotal for available items: ' + money.format(cart.subtotal_cents / 100)
+            : '';
+        message.textContent = cart.items.length ? (status ?? '') : 'Your cart is empty.';
+    } catch (error) {
+        message.textContent = error.message;
+    }
+}
+
 async function detail() {
     url.searchParams.delete('product');
     $('browse-shop').href = url.href;
@@ -137,6 +262,9 @@ async function detail() {
             offer.replaceChildren();
             if (option.image_url) offer.append(photo(option));
             offer.append(price(option), element('p', availability(option)), facts);
+            if (option.in_stock || option.made_to_order) {
+                offer.append(cartControls(product, option === product ? null : option));
+            }
         }
 
         if (product.variants.length) {
@@ -161,7 +289,9 @@ async function detail() {
     }
 }
 
-if (slug) {
+if (url.searchParams.get('cart') === '1') {
+    showCart();
+} else if (slug) {
     detail();
 } else {
     $('search').value = url.searchParams.get('q') ?? '';
