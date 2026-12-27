@@ -68,7 +68,7 @@ const mesh = Buffer.from([
 ].join('\n'));
 
 
-async function chromium(customer, staff, project, partner) {
+async function chromium(customer, staff, project, partner, manufacturingOrder) {
     const debug = new URL(process.env.STUDIO_SMOKE_BROWSER);
     assert.equal(debug.hostname, '127.0.0.1');
     const targets = await (await fetch(new URL('/json/list', debug))).json();
@@ -149,6 +149,8 @@ async function chromium(customer, staff, project, partner) {
         await waitFor("Array.from(document.getElementById('partner')?.options??[]).some(option=>option.value==="+JSON.stringify(partner)+")");
         await evaluate("(()=>{ const field=document.getElementById('partner'); field.value="+JSON.stringify(partner)+"; field.dispatchEvent(new Event('change')); })()");
         await waitFor("document.getElementById('offer')?.textContent.includes('FDM')");
+        await cdp('Page.navigate', { url: app.origin + '/admin/commerce/manufacturing/?order=' + manufacturingOrder });
+        await waitFor("document.getElementById('work')?.textContent.includes('Estimated partner charge')");
         await cdp('Page.navigate', { url: app.origin + '/admin/studio/' });
         await waitFor("Array.from(document.querySelectorAll('#queue button')).some(b => b.textContent === 'Desk tray smoke')");
         await evaluate("document.getElementById('configuration').open = true");
@@ -225,7 +227,49 @@ async function partnerSmoke(customer, staff) {
     assert.equal(detail.performance[0].note,'Fixture inspection observation');
     assert.equal((await call(root+'/'+other.id,{cookie:staff.cookie})).result.offers.length,0);
     console.log('Partner directory smoke passed for private configuration, locations, offers and scoped updates.');
-    return company.id;
+    return {partner:company.id,offer:offer.id};
+}
+
+async function manufacturingSmoke(customer,staff,product,offer_id){
+    const collection='/api/checkout/collection';
+    sql("UPDATE catalog_products SET made_to_order=true WHERE id='"+product+"'");
+    await call('/api/cart/items/'+product,{cookie:customer.cookie,method:'PUT',status:204,body:{quantity:2}});
+    const quote=(await call(collection,{cookie:customer.cookie})).result;
+    const order=(await call(collection,{cookie:customer.cookie,method:'POST',body:{key:randomUUID(),
+        offer_version:quote.offer_version,total_cents:quote.total_cents,revision:quote.revision}})).result.id;
+    const root='/api/admin/manufacturing';
+    const base=root+'/orders/'+order;
+    const read=async()=>(await call(base,{cookie:staff.cookie})).result;
+    const line=(await read()).items[0].id;
+    const route=base+'/lines/'+line;
+    const save=(body,status=200)=>call(route,{cookie:staff.cookie,method:'POST',body,status});
+    const manual={key:randomUUID(),offer_id,destination:'ravan',instruction:'Fixture manual order'};
+    await call(base,{cookie:customer.cookie,status:401});
+    await save(manual,409);
+    await call('/api/admin/orders/'+order,{cookie:staff.cookie,method:'POST',status:204,body:'confirm_payment'});
+    await save({...manual,destination:'direct'},409);
+    const headers={Cookie:staff.cookie,Origin:app.origin,'Content-Type':'application/json'};
+    const submit=body=>fetch(new URL(route,app),{method:'POST',headers,body:JSON.stringify(body)});
+    const parallel=await Promise.all([submit(manual),submit({...manual,key:randomUUID()})]);
+    assert.deepEqual(parallel.map(r=>r.status).sort(),[200,409]);
+    const issued=(await parallel.find(r=>r.ok).json()).id;
+    await save({...manual,key:issued});
+    const progress=(id,state,note='',status=204)=>call(root+'/assignments/'+id,{cookie:staff.cookie,method:'POST',status,body:{state,note}});
+    const initial=(await read()).items[0].assignments;
+    assert.equal(initial.length,1);
+    assert.equal(initial[0].events.length,1);
+    assert.equal(initial[0].cost.total_cents,3840);
+    const customerOrder=(await call('/api/orders/'+order,{cookie:customer.cookie})).result;
+    assert.equal(JSON.stringify(customerOrder).includes('Fixture manual order'),false);
+    await progress(issued,'printing','',409);
+    await progress(issued,'rejected','',409);
+    await progress(issued,'rejected','Partner declined this fixture');
+    const reassigned=(await save({...manual,key:randomUUID()})).result.id;
+    for(const state of ['accepted','printing','quality_check','ready','completed'])await progress(reassigned,state);
+    assert.equal((await read()).items[0].assignments[0].state,'completed');
+    await save({...manual,key:randomUUID()},409);
+    console.log('Manual manufacturing smoke passed for paid-order gating, authorization, assignment races, costing and reassignment.');
+    return order;
 }
 
 async function promotionSmoke(customer, stranger, staff, product) {
@@ -764,12 +808,13 @@ async function main() {
     await membershipSmoke(customer,stranger,staff,product);
     await subscriptionSmoke(stranger,staff);
     await promotionSmoke(customer,stranger,staff,product);
-    const partner=await partnerSmoke(customer,staff);
+    const {partner,offer}=await partnerSmoke(customer,staff);
+    const manufacturingOrder=await manufacturingSmoke(customer,staff,product,offer);
     const { result: disposable } = await call('/api/studio/projects', { cookie, method: 'POST', body: { title: 'Disposable', method: 'text' } });
     await call('/api/studio/projects/' + disposable.id + '/state', { cookie, method: 'PATCH', status: 204, body: { state: 'deleted' } });
     await call('/api/studio/projects/' + disposable.id, { cookie, status: 404 });
     await call('/api/studio/notifications', { cookie });
-    if (process.env.STUDIO_SMOKE_BROWSER) await chromium(customer, staff, created.id, partner);
+    if (process.env.STUDIO_SMOKE_BROWSER) await chromium(customer, staff, created.id, partner, manufacturingOrder);
     console.log('Studio HTTP smoke passed with local fixtures. Project ' + created.id);
 }
 main().catch(error => { console.error(error.message); process.exitCode = 1; });

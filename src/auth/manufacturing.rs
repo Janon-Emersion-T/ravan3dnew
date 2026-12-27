@@ -2,6 +2,8 @@ use super::*;
 use axum::extract::Path;
 use serde::Serialize;
 
+mod manual;
+
 const MANAGE: &str = "manufacturing.partners.manage";
 
 fn note_text(input: &str, max: usize, empty: bool) -> Result<String> {
@@ -281,4 +283,5 @@ pub(super) fn routes() -> Router<PgPool> {
             "/api/admin/manufacturing/partners/{partner}/performance",
             post(note),
         )
+        .merge(manual::routes())
 }

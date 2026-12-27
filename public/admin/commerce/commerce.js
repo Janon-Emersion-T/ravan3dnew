@@ -82,8 +82,11 @@ async function showOrder(id) {
                 : spec.made_to_order ? 'Make to order' : 'Reserved stock';
             items.append(element('li', item.quantity + ' × ' + label + ' · ' + fulfillment));
         }
+        const manufacturing=element('a','Manufacturing assignments');
+        manufacturing.href='/admin/commerce/manufacturing/?order='+encodeURIComponent(order.id);
         detail.replaceChildren(
             element('h3', order.id),
+            ...(order.status==='paid'?[manufacturing]:[]),
             element('p', statuses[order.status] + ' · ' + money(order.total_cents)),
             element('p', order.delivery_method==='shipping'?'Delivery '+money(order.shipping_cents):
                 order.delivery_method==='studio_credits'?'Generation credit purchase':
