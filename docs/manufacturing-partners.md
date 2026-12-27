@@ -21,7 +21,7 @@ Under Printing partners, staff with `manufacturing.portal.manage` grant portal a
 
 Staff can choose the portal channel when assigning a paid order line. The partner signs in at `/manufacturing/partner/` to accept or reject its own assignment. Staff may explicitly share a reviewed Studio GLB, when available. The download opens after partner acceptance and closes if the job is cancelled, the order is fully refunded, or the file loses approval. Retail prices, customer projects and unrelated partner records stay outside the portal.
 
-External provider integrations require a documented provider contract.
+External provider integrations require a documented provider contract. [Manufacturing adapter contract](manufacturing-adapters.md)
 
 ## Partner quotations
 
@@ -84,3 +84,8 @@ The new obligation records the replacement capability's estimated costs. The cus
 ## Manufacturing model formats
 
 Shared quotation and assignment models remain available as private GLBs. A shared, approved version dimensioned in millimetres can also be exported as binary STL when it passes closed-edge and solid-volume checks. The STL preserves the coordinates stored on that version. Customer and partner pricing are unaffected, and the same invitation, assignment and review checks apply to both formats.
+
+
+## Assignment messages
+
+Open Messages on an assignment to communicate with its printing partner. Staff access requires `manufacturing.messages.manage`. Portal users see conversations for assignments issued to their own partner. The unread count is saved per account and clears through the newest loaded message when that account opens the thread. Use Load earlier messages to view previous replies.

@@ -70,6 +70,8 @@ async fn assignments(State(db): State<PgPool>, h: HeaderMap) -> Result<Response>
     let raw:String=sqlx::query_scalar("SELECT coalesce(jsonb_agg(a ORDER BY issued_at DESC),'[]')::text FROM (
         SELECT a.id,a.state,a.destination,a.instruction,a.issued_at,r.quantity,
          a.estimated_completion,a.progress_revision AS revision,manufacturing_available_stages(a.state,true) AS next,
+         (SELECT count(*) FROM manufacturing_assignment_messages m WHERE m.assignment_id=a.id AND m.side='staff'
+            AND m.sequence>coalesce((SELECT through FROM manufacturing_message_reads rr WHERE rr.assignment_id=a.id AND rr.user_id=$2),0)) AS unread_messages,
          (SELECT partner_progress FROM manufacturing_workflow) AND a.state IN
             ('accepted','preparation','printing','post_processing','quality_check','rework','packaging') AS can_update_estimate,
          a.cost_snapshot->>'technology' AS technology,a.cost_snapshot->>'material' AS material,
@@ -81,7 +83,7 @@ async fn assignments(State(db): State<PgPool>, h: HeaderMap) -> Result<Response>
         JOIN commerce_order_lines line ON line.id=r.order_line_id
         LEFT JOIN studio_versions v ON v.id=line.studio_version_id
         WHERE f.partner_id=$1 AND a.channel='portal'
-        ORDER BY a.issued_at DESC LIMIT 100) a").bind(partner).fetch_one(&mut *tx).await?;
+        ORDER BY a.issued_at DESC LIMIT 100) a").bind(partner).bind(user).fetch_one(&mut *tx).await?;
     tx.commit().await?;
     Ok(delivery::private(delivery::decode(&raw)?))
 }

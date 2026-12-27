@@ -70,12 +70,15 @@ async fn lines(
     h: HeaderMap,
     Path(order): Path<Uuid>,
 ) -> Result<Response> {
-    staff::permission(&db, &h, ASSIGN).await?;
+    let actor = staff::permission(&db, &h, ASSIGN).await?;
     let data:String=sqlx::query_scalar("SELECT jsonb_build_object('status',o.status,
         'items',(SELECT coalesce(jsonb_agg(jsonb_build_object('id',l.id,'quantity',coalesce((l.specification->>'manufacturing_quantity')::integer,l.quantity),
          'name',coalesce(l.specification->>'name',l.origin),'assignments',
             (SELECT coalesce(jsonb_agg(jsonb_build_object('id',a.id,'state',a.state,'channel',a.channel,'cost',a.cost_snapshot,
                 'destination',a.destination,'replaces_assignment_id',a.replaces_assignment_id,
+                'unread_messages',(SELECT count(*) FROM manufacturing_assignment_messages m WHERE m.assignment_id=a.id
+                    AND m.side='partner' AND m.sequence>coalesce((SELECT through FROM manufacturing_message_reads rr
+                    WHERE rr.assignment_id=a.id AND rr.user_id=$2),0)),
                 'reassignment_reason',a.reassignment_reason,'estimated_completion',a.estimated_completion,'revision',a.progress_revision,
                 'next',CASE WHEN a.state='ready' AND EXISTS(SELECT 1 FROM manufacturing_shipments s WHERE s.assignment_id=a.id)
                     THEN ARRAY[]::text[] ELSE manufacturing_available_stages(a.state,false) END,'events',
@@ -85,7 +88,7 @@ async fn lines(
              FROM manufacturing_requests r JOIN manufacturing_assignments a ON a.request_id=r.id WHERE r.order_line_id=l.id))
          ORDER BY l.id),'[]') FROM commerce_order_lines l WHERE l.order_id=o.id
          AND (l.origin IN ('catalog_customized','studio_model') OR (l.origin IN ('catalog_product','catalog_variant') AND l.specification->>'made_to_order'='true')))
-        )::text FROM commerce_orders o WHERE o.id=$1").bind(order).fetch_optional(&db).await?.ok_or(MISSING)?;
+        )::text FROM commerce_orders o WHERE o.id=$1").bind(order).bind(actor).fetch_optional(&db).await?.ok_or(MISSING)?;
     Ok(delivery::private(delivery::decode(&data)?))
 }
 

@@ -171,6 +171,8 @@ async function chromium(customer, staff, project, partner, manufacturingOrder, o
             await waitFor("document.querySelector('#assignments details[open]')?.textContent.includes('Scoped quality finding')");
             await evaluate("Array.from(document.querySelectorAll('#assignments summary')).find(item=>item.textContent==='Partner invoices').click()");
             await waitFor("Array.from(document.querySelectorAll('#assignments details[open]')).some(panel=>panel.textContent.includes('Fixture invoice'))");
+            await evaluate("Array.from(document.querySelectorAll('#assignments summary')).find(item=>item.textContent.startsWith('Messages')).click()");
+            await waitFor("Array.from(document.querySelectorAll('#assignments details[open]')).some(panel=>panel.textContent.includes('The fixture schedule is confirmed.'))");
             await waitFor("document.documentElement.scrollWidth<=390");
         }
         console.log('Studio browser smoke passed for desktop preview, mobile layout and the administrator console.');
@@ -526,6 +528,31 @@ async function portalSmoke(customer,operator,staff,partner,other,order,project,f
     assert.equal((await call('/api/manufacturing/partner/finance',{cookie:outsider.cookie})).result.payments_cents,0);
     assert.equal(JSON.stringify((await call('/api/orders/'+order,{cookie:customer.cookie})).result).includes(invoice.reference),false);
     console.log('Partner finance smoke passed for invoice isolation, disputes, concurrent settlements, credits and balances.');
+    const partnerThread=portal+'/'+issued+'/messages';
+    const staffThread=admin+'/assignments/'+issued+'/messages';
+    const message=(path,account,body,status=204)=>call(path,{cookie:account.cookie,method:'POST',status,body});
+    const schedule={id:randomUUID(),body:'Please confirm the fixture schedule.'};
+    await call(partnerThread,{cookie:outsider.cookie,status:404});
+    await message(partnerThread,outsider,schedule,404);
+    await message(staffThread,operator,schedule,401);
+    await message(staffThread,staff,schedule);
+    await message(staffThread,staff,schedule);
+    await message(staffThread,staff,{...schedule,body:'A different message'},409);
+    assert.equal((await call(portal,{cookie:operator.cookie})).result.find(row=>row.id===issued).unread_messages,1);
+    const thread=(await call(partnerThread,{cookie:operator.cookie})).result;
+    assert.deepEqual(thread.map(row=>[row.side,row.body]),[['staff',schedule.body]]);
+    assert.deepEqual((await call(partnerThread+'?before='+thread[0].sequence,{cookie:operator.cookie})).result,[]);
+    await message(partnerThread+'/read',outsider,{through:thread[0].sequence},404);
+    await message(partnerThread+'/read',operator,{through:thread[0].sequence});
+    assert.equal((await call(portal,{cookie:operator.cookie})).result.find(row=>row.id===issued).unread_messages,0);
+    await message(partnerThread,operator,{id:randomUUID(),body:'The fixture schedule is confirmed.'});
+    assert.equal((await call(route,{cookie:staff.cookie})).result.items[0].assignments.find(row=>row.id===issued).unread_messages,1);
+    const staffView=(await call(staffThread,{cookie:staff.cookie})).result;
+    assert.deepEqual(staffView.map(row=>row.side),['staff','partner']);
+    await message(staffThread+'/read',staff,{through:staffView[1].sequence});
+    assert.equal((await call(route,{cookie:staff.cookie})).result.items[0].assignments.find(row=>row.id===issued).unread_messages,0);
+    assert.equal(JSON.stringify((await call('/api/orders/'+order,{cookie:customer.cookie})).result).includes(schedule.body),false);
+    console.log('Partner message smoke passed for scoped threads, idempotent sends and persistent unread counters.');
     console.log('Partner portal smoke passed for scoped files, private inspection photos, quality-controlled rework and customer tracking.');
     return {operator, outsider, issued};
 }

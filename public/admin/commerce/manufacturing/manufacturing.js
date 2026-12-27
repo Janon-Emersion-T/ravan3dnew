@@ -3,6 +3,7 @@ import { localDateInput, stages as labels } from '/manufacturing/stages.js';
 import { inspections } from '/manufacturing/inspections.js';
 import { shipments } from '/manufacturing/shipments.js';
 import { invoiceLedger } from '/manufacturing/finance.js';
+import { assignmentMessages } from '/manufacturing/messages.js';
 
 const endpoint='/api/admin/manufacturing';
 const query=new URLSearchParams(location.search);
@@ -57,6 +58,7 @@ function assignmentDetail(row){
     }
     section.append(history,inspections(endpoint+'/assignments/'+row.id+'/inspections',row));
     section.append(invoiceLedger(endpoint+'/assignments/'+row.id+'/invoices',true));
+    section.append(assignmentMessages(endpoint+'/assignments/'+row.id+'/messages',row.unread_messages));
     if(row.destination!=='collection')section.append(shipments(endpoint+'/assignments/'+row.id+'/shipments',true,load));
     if(!row.next.length)return section;
     const form=node('form');

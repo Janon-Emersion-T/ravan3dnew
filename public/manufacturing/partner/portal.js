@@ -3,6 +3,7 @@ import { localDateInput, stages } from '/manufacturing/stages.js';
 import { inspections } from '/manufacturing/inspections.js';
 import { shipments } from '/manufacturing/shipments.js';
 import { financeHistory, invoiceLedger } from '/manufacturing/finance.js';
+import { assignmentMessages } from '/manufacturing/messages.js';
 
 const root='/api/manufacturing/partner/assignments';
 const destinations={ravan:'Deliver to Ravan3D',direct:'Direct delivery',collection:'Collection'};
@@ -29,6 +30,7 @@ function card(assignment){
     }
     if(assignment.state!=='issued')section.append(inspections(root+'/'+assignment.id+'/inspections',assignment));
     section.append(invoiceLedger(root+'/'+assignment.id+'/invoices',false));
+    section.append(assignmentMessages(root+'/'+assignment.id+'/messages',assignment.unread_messages));
     if(assignment.state!=='issued'&&assignment.destination!=='collection')section.append(shipments(root+'/'+assignment.id+'/shipments',false,load));
     if(assignment.state==='issued'){
         const form=node('form');
