@@ -1,4 +1,4 @@
-import { $, api, button, formAction, jobStates, activeJobs, input, link, methods, modelViewer, money, node, show } from './ui.js';
+import { $, api, button, formAction, geometryDetails, jobStates, activeJobs, input, link, methods, modelViewer, money, node, show } from './ui.js';
 
 const root = '/api/studio';
 const path = (id,sub='') => root + '/projects/' + id + sub;
@@ -240,10 +240,7 @@ function versions(project){
         const active=version.id===project.active_version;
         const date=new Date(version.created_at).toLocaleString();
         entry.append(node('p',(active?'Current · ':'')+date+(version.review?' · '+version.review.decision:'')));
-        if(version.geometry){
-            const geo=version.geometry;
-            entry.append(node('p',geo.triangles+' triangles · '+geo.dimensions.map(n=>Number(n.toFixed(2))).join(' × ')+' '+geo.coordinate_units));
-        }
+        if(version.geometry)entry.append(...geometryDetails(version.geometry));
         if(version.digital)entry.append(link('Review digital license · '+money(version.digital.price_cents),
             '/studio/digital/?version='+encodeURIComponent(version.id)));
         if(version.review?.note) entry.append(node('p',version.review.note));

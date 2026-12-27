@@ -13,11 +13,11 @@ This matrix tracks the numbered consolidated brief. A partially delivered sectio
 | 1. PROJECT INFORMATION | Implemented and verified | Repository, branch, and baseline verified in Git. |
 | 2. MANDATORY MACRO-PHASE EXECUTION | Incomplete | Verification and delivery performed for the implemented work. The full execution scope remains open. |
 | 3. EXISTING IMPLEMENTATION TO PRESERVE | Implemented and verified | Commerce and Studio regression suites passed against disposable PostgreSQL. |
-| 4. Complete all creation methods | Incomplete | Text, image and multi-image adapters, GLB/OBJ/STL intake, scaling, catalog references and human design intake exist. Advanced uploaded-model processing remains open. |
+| 4. Complete all creation methods | Incomplete | Text, image and multi-image adapters, GLB/glTF/OBJ/STL intake, scaling, catalog references and human design intake exist. Advanced uploaded-model processing remains open. |
 | 5. Automatic and hybrid generation | Incomplete | Migration 0015, Studio conversation and generation handlers, project opt-in and the AI Control Center. Automatic eligibility and duplicate requests tested. Image-based jobs still require confirmation. |
 | 6. Complete OpenAI design intelligence | Incomplete | OpenAI Responses, summaries and strict validated specifications exist. Readiness implemented. Configurable language, required questions, templates and per-project token controls remain open. |
 | 7. Complete Tripo processing capabilities | Incomplete | Text, single-image and multiview mock contracts are covered. Tripo retopology, texturing, conversion and other advanced processing remain open. |
-| 8. Expanded model format support | Incomplete | Private GLB, binary STL and triangular OBJ intake exist. Expanded formats and conversion remain open. |
+| 8. Expanded model format support | Incomplete | Private GLB, self-contained glTF, binary and ASCII STL, and triangular OBJ intake normalize to private GLB. 3MF and other manufacturing exports remain open. |
 | 9. Deterministic model customization | Incomplete | Reviewed deterministic dimensional scaling exists. Printable text, logo and arbitrary geometry changes remain open. |
 | 10. Model version management | Incomplete | Model list, restore, dimension comparison and eligible deletion exist. Branching and richer comparisons remain open. |
 | 11. Generation allowance system | Incomplete | Free allowances and grants are reserved transactionally. Additional expiration and policy rules remain open. |
@@ -49,7 +49,7 @@ This matrix tracks the numbered consolidated brief. A partially delivered sectio
 | 37. Color management | Incomplete | Catalog and Studio store color values. Managed swatches, premiums and material compatibility remain open. |
 | 38. Internal printer management | Intentionally excluded by business owner | Internal printer scheduling, maintenance and manufacturing resource management are outside scope. Retain print envelope and time-estimation inputs for model validation and partner matching. |
 | 39. Manufacturing capabilities | Incomplete | Material-based manufacturing estimates exist. Configurable manufacturing capabilities remain open. |
-| 40. Geometry analysis | Incomplete | Bounded mesh analysis and volume, bounds and closure metrics exist for supported geometry. Expanded diagnostics remain open. |
+| 40. Geometry analysis | Incomplete | Bounded mesh analysis reports volume, bounds, surface area, boundary and non-manifold edges, inconsistent winding and degenerate triangles. Self-intersection checks and slicer validation remain open. |
 | 41. Slicer integration | Incomplete | Slicer adapters, profiles, job execution and validated results remain open. |
 | 42. Manufacturing estimation engine | Incomplete | Catalog and Studio estimators exist. One shared manufacturing estimator and slicing results remain open. |
 | 43. Target weight handling | Incomplete | Customer target weight and estimated geometry-derived weight exist. Approved and actual weight records remain open. |

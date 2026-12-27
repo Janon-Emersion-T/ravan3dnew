@@ -2,6 +2,8 @@ use super::*;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
+pub(super) mod gltf_import;
+
 type Point = [f64; 3];
 type Matrix = [[f64; 4]; 4];
 pub(super) type Triangles = Vec<[Point; 3]>;
@@ -18,6 +20,14 @@ const IDENTITY: Matrix = [
 ];
 
 #[derive(Clone, Deserialize, Serialize)]
+pub(super) struct MeshIntegrity {
+    boundary_edges: usize,
+    non_manifold_edges: usize,
+    inconsistent_edges: usize,
+    degenerate_triangles: usize,
+}
+
+#[derive(Clone, Deserialize, Serialize)]
 pub(super) struct Geometry {
     pub dimensions: Point,
     pub surface_area: f64,
@@ -25,6 +35,8 @@ pub(super) struct Geometry {
     pub triangles: usize,
     pub closed_edges: bool,
     pub coordinate_units: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    integrity: Option<MeshIntegrity>,
 }
 
 fn multiply(a: Matrix, b: Matrix) -> Matrix {
@@ -141,13 +153,82 @@ fn glb(bytes: &[u8]) -> Result<Triangles> {
     Ok(result)
 }
 
-fn stl(bytes: &[u8]) -> Result<Triangles> {
-    if bytes.len() < 84 {
+fn ascii_point(tokens: &mut std::str::SplitAsciiWhitespace<'_>) -> Result<Point> {
+    let mut point = [0.; 3];
+    for value in &mut point {
+        *value = tokens
+            .next()
+            .and_then(|n| n.parse::<f64>().ok())
+            .filter(|n| n.is_finite())
+            .ok_or(INVALID)?;
+    }
+    if tokens.next().is_some() {
         return Err(INVALID);
     }
-    let count = u32::from_le_bytes(bytes[80..84].try_into().unwrap()) as usize;
-    if count == 0 || count > MAX_TRIANGLES || bytes.len() != 84 + 50 * count {
-        return Err(INVALID);
+    Ok(point)
+}
+
+fn ascii_stl(bytes: &[u8]) -> Result<Triangles> {
+    let document = std::str::from_utf8(bytes).map_err(|_| INVALID)?;
+    let mut lines = document
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty());
+    let mut triangles = Vec::new();
+    while let Some(header) = lines.next() {
+        if header.len() > 2048 || header.split_ascii_whitespace().next() != Some("solid") {
+            return Err(INVALID);
+        }
+        loop {
+            let line = lines.next().ok_or(INVALID)?;
+            if line.len() > 2048 {
+                return Err(INVALID);
+            }
+            let mut parts = line.split_ascii_whitespace();
+            match parts.next() {
+                Some("endsolid") => break,
+                Some("facet") if parts.next() == Some("normal") => {
+                    ascii_point(&mut parts)?;
+                }
+                _ => return Err(INVALID),
+            }
+            let mut outer = lines.next().ok_or(INVALID)?.split_ascii_whitespace();
+            if outer.next() != Some("outer")
+                || outer.next() != Some("loop")
+                || outer.next().is_some()
+                || triangles.len() == MAX_TRIANGLES
+            {
+                return Err(INVALID);
+            }
+            let mut triangle = [[0.; 3]; 3];
+            for point in &mut triangle {
+                let line = lines
+                    .next()
+                    .filter(|line| line.len() <= 2048)
+                    .ok_or(INVALID)?;
+                let mut vertex = line.split_ascii_whitespace();
+                if vertex.next() != Some("vertex") {
+                    return Err(INVALID);
+                }
+                *point = ascii_point(&mut vertex)?;
+            }
+            if lines.next() != Some("endloop") || lines.next() != Some("endfacet") {
+                return Err(INVALID);
+            }
+            triangles.push(triangle);
+        }
+    }
+    Ok(triangles)
+}
+
+fn stl(bytes: &[u8]) -> Result<Triangles> {
+    let binary_count = bytes
+        .get(80..84)
+        .map(|count| u32::from_le_bytes(count.try_into().unwrap()) as usize);
+    if !binary_count
+        .is_some_and(|count| (1..=MAX_TRIANGLES).contains(&count) && bytes.len() == 84 + 50 * count)
+    {
+        return ascii_stl(bytes);
     }
     Ok(bytes[84..]
         .as_chunks::<50>()
@@ -257,7 +338,7 @@ pub(super) fn analyse(triangles: &Triangles, units: &str) -> Result<Geometry> {
     let mut volume = 0.;
     let mut edges = HashMap::<([i64; 3], [i64; 3]), (u32, i32)>::new();
     let origin = triangles.first().ok_or(INVALID)?[0];
-    let mut good = true;
+    let mut degenerate_triangles = 0;
     for [a, b, c] in triangles.iter().copied() {
         for p in [a, b, c] {
             for i in 0..3 {
@@ -268,7 +349,7 @@ pub(super) fn analyse(triangles: &Triangles, units: &str) -> Result<Geometry> {
         let normal = cross(delta(b, a), delta(c, a));
         let surface = dot(normal, normal).sqrt() * 0.5;
         area += surface;
-        good &= surface > 0.;
+        degenerate_triangles += usize::from(surface <= 0.);
         volume += dot(delta(a, origin), cross(delta(b, origin), delta(c, origin))) / 6.;
         let [a, b, c] = [a, b, c].map(|p| p.map(|x| (x * 1_000_000.).round() as i64));
         for (u, v) in [(a, b), (b, c), (c, a)] {
@@ -281,10 +362,24 @@ pub(super) fn analyse(triangles: &Triangles, units: &str) -> Result<Geometry> {
     if !area.is_finite() || area <= 0. {
         return Err(INVALID);
     }
-    let closed = good
-        && edges
-            .values()
-            .all(|&(count, winding)| count == 2 && winding == 0);
+    let mut integrity = MeshIntegrity {
+        boundary_edges: 0,
+        non_manifold_edges: 0,
+        inconsistent_edges: 0,
+        degenerate_triangles,
+    };
+    for &(count, winding) in edges.values() {
+        match count {
+            1 => integrity.boundary_edges += 1,
+            2 if winding != 0 => integrity.inconsistent_edges += 1,
+            3.. => integrity.non_manifold_edges += 1,
+            _ => {}
+        }
+    }
+    let closed = integrity.boundary_edges == 0
+        && integrity.non_manifold_edges == 0
+        && integrity.inconsistent_edges == 0
+        && integrity.degenerate_triangles == 0;
     Ok(Geometry {
         dimensions: delta(max, min),
         surface_area: area,
@@ -292,6 +387,7 @@ pub(super) fn analyse(triangles: &Triangles, units: &str) -> Result<Geometry> {
         triangles: triangles.len(),
         closed_edges: closed,
         coordinate_units: units.into(),
+        integrity: Some(integrity),
     })
 }
 
@@ -316,12 +412,20 @@ pub(super) fn encode_glb(triangles: &Triangles) -> Result<Vec<u8>> {
             binary.extend_from_slice(&n.to_le_bytes());
         }
     }
-    let mut body=serde_json::to_vec(&json!({
+    let document = json!({
         "asset":{"version":"2.0"},"scene":0,"scenes":[{"nodes":[0]}],"nodes":[{"mesh":0}],
         "meshes":[{"primitives":[{"attributes":{"POSITION":0}}]}],"buffers":[{"byteLength":binary.len()}],
         "bufferViews":[{"buffer":0,"byteLength":binary.len(),"target":34962}],
         "accessors":[{"bufferView":0,"componentType":5126,"type":"VEC3","count":geometry.triangles*3,"min":min,"max":max}]
-    })).map_err(|_|INVALID)?;
+    });
+    pack_glb(&document, binary)
+}
+
+fn pack_glb(document: &Value, mut binary: Vec<u8>) -> Result<Vec<u8>> {
+    let mut body = serde_json::to_vec(document).map_err(|_| INVALID)?;
+    while !binary.len().is_multiple_of(4) {
+        binary.push(0);
+    }
     while !body.len().is_multiple_of(4) {
         body.push(b' ');
     }
@@ -356,6 +460,31 @@ mod tests {
         assert!((g.solid_volume.unwrap() - 1. / 6.).abs() < 1e-9);
         let roundtrip = read("model/gltf-binary", &encode_glb(&mesh).unwrap()).unwrap();
         assert_eq!(roundtrip, mesh);
-        assert!(!analyse(&vec![[a, b, c]], "mm").unwrap().closed_edges);
+        let open = analyse(&vec![[a, b, c]], "mm").unwrap();
+        assert!(!open.closed_edges);
+        assert_eq!(open.integrity.unwrap().boundary_edges, 3);
+    }
+
+    #[test]
+    fn reads_ascii_stl_and_rejects_wrong_facet_shapes() {
+        let mesh = "solid fixture\n facet normal 0 0 1\n outer loop\n vertex 0 0 0\n vertex 1 0 0\n vertex 0 1 0\n endloop\n endfacet\nendsolid fixture";
+        let triangles = read("model/stl", mesh.as_bytes()).unwrap();
+        assert_eq!(triangles, vec![[[0., 0., 0.], [1., 0., 0.], [0., 1., 0.]]]);
+        assert_eq!(analyse(&triangles, "mm").unwrap().surface_area, 0.5);
+        assert!(
+            read(
+                "model/stl",
+                mesh.replace("endloop", "vertex 0 0 1\n endloop").as_bytes()
+            )
+            .is_err()
+        );
+        assert!(
+            read(
+                "model/stl",
+                mesh.replace("vertex 1 0 0", "vertex NaN 0 0").as_bytes()
+            )
+            .is_err()
+        );
+        assert!(read("model/stl", mesh.replace("endsolid fixture", "").as_bytes()).is_err());
     }
 }

@@ -19,6 +19,26 @@ export function node(tag, text, cls) {
     if (cls) item.className = cls;
     return item;
 }
+export function geometryDetails(geometry) {
+    const units=geometry.coordinate_units;
+    const precision=value=>value.toLocaleString(undefined,{maximumSignificantDigits:5});
+    const dimensions=geometry.dimensions.map(precision).join(' ? ');
+    const metrics=[geometry.triangles.toLocaleString()+' triangles',dimensions+' '+units];
+    if(geometry.surface_area>0)metrics.push('Area '+precision(geometry.surface_area)+' '+units+'?');
+    if(geometry.solid_volume>0)metrics.push('Estimated volume '+precision(geometry.solid_volume)+' '+units+'?');
+    const rows=[node('p',metrics.join(' ? '))];
+    const checks=geometry.integrity;
+    if(checks){
+        const issues=[];
+        if(checks.boundary_edges)issues.push(checks.boundary_edges+' boundary edges');
+        if(checks.non_manifold_edges)issues.push(checks.non_manifold_edges+' non-manifold edges');
+        if(checks.inconsistent_edges)issues.push(checks.inconsistent_edges+' edges with inconsistent winding');
+        if(checks.degenerate_triangles)issues.push(checks.degenerate_triangles+' degenerate triangles');
+        rows.push(node('p',issues.length?issues.join(' ? '):'Edge and degeneracy checks passed'));
+    }
+    return rows;
+}
+
 export function button(label, action) {
     const item = node('button', label);
     item.type = 'button';

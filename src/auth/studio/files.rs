@@ -30,7 +30,7 @@ pub(super) async fn reference(db: &PgPool, project: Uuid, id: Uuid) -> Result<pr
     })
 }
 
-fn image_check(bytes: &[u8], mime: &str) -> Result<()> {
+pub(super) fn image_check(bytes: &[u8], mime: &str) -> Result<()> {
     if bytes.len() > MAX_IMAGE {
         return Err(INVALID);
     }
@@ -68,6 +68,7 @@ fn file_type(name: &str) -> Result<&'static str> {
         Some("png") => Ok("image/png"),
         Some("jpg" | "jpeg") => Ok("image/jpeg"),
         Some("glb") => Ok("model/gltf-binary"),
+        Some("gltf") => Ok("model/gltf+json"),
         Some("stl") => Ok("model/stl"),
         Some("obj") => Ok("model/obj"),
         _ => Err(INVALID),
@@ -191,9 +192,15 @@ async fn upload_with(
                 image_check(&stored, mime)?;
                 return Ok((stored, None));
             }
-            let triangles = geometry::read(mime, &stored)?;
+            let geometry_mime = if mime == "model/gltf+json" {
+                stored = geometry::gltf_import::pack(&stored)?;
+                "model/gltf-binary"
+            } else {
+                mime
+            };
+            let triangles = geometry::read(geometry_mime, &stored)?;
             let output = geometry::analyse(&triangles, "model units")?;
-            if mime != "model/gltf-binary" {
+            if geometry_mime != "model/gltf-binary" {
                 stored = geometry::encode_glb(&triangles)?;
             }
             Ok((stored, Some(output)))

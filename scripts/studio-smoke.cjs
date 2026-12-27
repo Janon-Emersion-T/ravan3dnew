@@ -556,6 +556,39 @@ async function quotedReassignmentSmoke(customer,staff,previous,order,otherPartne
     console.log('Quoted reassignment smoke passed for scoped files, current capabilities, concurrency and frozen retail prices.');
 }
 
+async function additionalModelFormats(customer){
+    const cookie=customer.cookie;
+    const project=(await call('/api/studio/projects',{cookie,method:'POST',body:{title:'Fixture model formats',method:'upload'}})).result.id;
+    const route='/api/studio/projects/'+project;
+    const upload=(name,bytes,status=200)=>call(route+'/files',{cookie,method:'PUT',file:{name,bytes},status});
+    const buffer=Buffer.alloc(36);
+    [0,0,0,1,0,0,0,1,0].forEach((value,index)=>buffer.writeFloatLE(value,index*4));
+    const gltf={
+        asset:{version:'2.0'},scene:0,scenes:[{nodes:[0]}],nodes:[{mesh:0}],
+        meshes:[{primitives:[{attributes:{POSITION:0}}]}],
+        buffers:[{byteLength:36,uri:'data:application/octet-stream;base64,'+buffer.toString('base64')}],
+        bufferViews:[{buffer:0,byteLength:36}],
+        accessors:[{bufferView:0,componentType:5126,count:3,type:'VEC3',min:[0,0,0],max:[1,1,0]}],
+    };
+    const imported=(await upload('fixture.gltf',Buffer.from(JSON.stringify(gltf)))).result;
+    assert.ok((await call(route+'/files/'+imported.id,{cookie})).result.startsWith('glTF'));
+    gltf.buffers[0].uri='https://example.test/external.bin';
+    await upload('external.gltf',Buffer.from(JSON.stringify(gltf)),422);
+    const ascii=Buffer.from(['solid fixture','facet normal 0 0 1','outer loop','vertex 0 0 0',
+        'vertex 1 0 0','vertex 0 1 0','endloop','endfacet','endsolid fixture'].join('\n'));
+    const stl=(await upload('fixture.stl',ascii)).result;
+    assert.ok((await call(route+'/files/'+stl.id,{cookie})).result.startsWith('glTF'));
+    const model=(await call(route,{cookie})).result;
+    for(const version of [imported.version,stl.version]){
+        const geometry=model.versions.find(row=>row.id===version).geometry;
+        assert.deepEqual(geometry.dimensions,[1,1,0]);
+        assert.equal(geometry.integrity.boundary_edges,3);
+        assert.equal(geometry.surface_area,0.5);
+    }
+    await call(route+'/state',{cookie,method:'PATCH',status:204,body:{state:'deleted'}});
+    console.log('Model format smoke passed for embedded glTF, ASCII STL and mesh diagnostics.');
+}
+
 async function manufacturingSmoke(customer,staff,product,offer_id){
     const collection='/api/checkout/collection';
     sql("UPDATE catalog_products SET made_to_order=true WHERE id='"+product+"'");
@@ -1215,6 +1248,7 @@ async function main() {
     const portalRun=process.env.RAVAN_STRIPE_WEBHOOK_SECRET
         ? await portalSmoke(customer,stranger,staff,partner,otherPartner,order.id,created.id,upload.id,offer)
         : null;
+    await additionalModelFormats(customer);
     const { result: disposable } = await call('/api/studio/projects', { cookie, method: 'POST', body: { title: 'Disposable', method: 'text' } });
     await call('/api/studio/projects/' + disposable.id + '/state', { cookie, method: 'PATCH', status: 204, body: { state: 'deleted' } });
     await call('/api/studio/projects/' + disposable.id, { cookie, status: 404 });

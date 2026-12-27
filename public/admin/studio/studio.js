@@ -1,4 +1,4 @@
-import { $, api, button, formAction, input, jobStates, link, methods, modelViewer, money, node, show } from '/studio/ui.js';
+import { $, api, button, formAction, geometryDetails, input, jobStates, link, methods, modelViewer, money, node, show } from '/studio/ui.js';
 
 const root='/api/admin/studio';
 const title = name => name.replaceAll('_',' ').replace(/^./,c=>c.toUpperCase());
@@ -97,7 +97,7 @@ async function openProject(item){
         await api(root+'/projects/'+id+'/message',{method:'POST',body:data});await refreshProject();
     },'Send customer message'));
     const upload=node('form');
-    const [label,file]=input('Design revision GLB, STL or OBJ','file',{accept:'.glb,.stl,.obj',required:true});
+    const [label,file]=input('Design revision GLB, glTF, STL or OBJ','file',{accept:'.glb,.gltf,.stl,.obj',required:true});
     const submit=node('button','Upload revision');submit.type='submit';
     upload.append(label,submit);area.append(upload);
     formAction(upload,async()=>{
@@ -106,7 +106,7 @@ async function openProject(item){
     for(const version of project.versions){
         const card=node('article');
         card.append(node('h3','Model '+version.id),node('p',version.review?.decision??'Awaiting review'));
-        if(version.geometry)card.append(node('p',version.geometry.triangles+' triangles · '+version.geometry.dimensions.map(n=>Number(n.toFixed(2))).join(' × ')+' '+version.geometry.coordinate_units));
+        if(version.geometry)card.append(...geometryDetails(version.geometry));
         card.append(button('View private model',async()=>{
             clearViewer();viewport=new AbortController();$('viewer').hidden=false;
             await modelViewer($('viewer'),root+'/projects/'+id+'/files/'+version.file_id,$('viewer-tools'),viewport.signal);
