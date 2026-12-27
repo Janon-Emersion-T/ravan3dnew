@@ -16,6 +16,7 @@ struct Policy {
     post_processing: bool,
     packaging: bool,
     partner_progress: bool,
+    require_inspection: bool,
 }
 
 #[derive(Deserialize)]
@@ -30,6 +31,7 @@ pub(super) struct Progress {
 struct Assignment {
     state: String,
     progress_revision: i64,
+    inspection_cycle: i64,
     estimated_completion: Option<DateTime<Utc>>,
 }
 
@@ -61,7 +63,7 @@ pub(super) async fn record(
     .fetch_one(&mut **tx)
     .await?;
     let assignment: Assignment = sqlx::query_as(
-        "SELECT state,progress_revision,estimated_completion FROM manufacturing_assignments WHERE id=$1 FOR UPDATE",
+        "SELECT state,progress_revision,estimated_completion,inspection_cycle FROM manufacturing_assignments WHERE id=$1 FOR UPDATE",
     )
     .bind(id)
     .fetch_one(&mut **tx)
@@ -115,9 +117,36 @@ pub(super) async fn record(
     {
         return Err(CONFLICT);
     }
+    if policy.require_inspection
+        && assignment.state == "quality_check"
+        && input.state != assignment.state
+        && input.state != "cancelled"
+    {
+        let decision: Option<String> = sqlx::query_scalar(
+            "SELECT decision FROM manufacturing_inspections WHERE assignment_id=$1
+             AND inspection_cycle=$2 AND source='staff' ORDER BY created_at DESC,id DESC LIMIT 1",
+        )
+        .bind(id)
+        .bind(assignment.inspection_cycle)
+        .fetch_optional(&mut **tx)
+        .await?;
+        let approved = match input.state.as_str() {
+            "packaging" | "ready" => decision.as_deref() == Some("pass"),
+            "rework" => decision.as_deref() == Some("rework"),
+            _ => false,
+        };
+        if !approved {
+            return Err(Error(
+                StatusCode::CONFLICT,
+                "Record the matching staff inspection result before advancing",
+            ));
+        }
+    }
     sqlx::query(
         "UPDATE manufacturing_assignments SET state=$2,estimated_completion=$3,
-            progress_revision=progress_revision+1,updated_at=now() WHERE id=$1",
+            progress_revision=progress_revision+1,
+            inspection_cycle=inspection_cycle+CASE WHEN state<>$2 AND $2='quality_check' THEN 1 ELSE 0 END,
+            updated_at=now() WHERE id=$1",
     )
     .bind(id)
     .bind(&input.state)
@@ -163,13 +192,14 @@ async fn save_policy(
     let mut tx = db.begin().await?;
     let updated = sqlx::query(
         "UPDATE manufacturing_workflow SET revision=revision+1,preparation=$2,post_processing=$3,
-            packaging=$4,partner_progress=$5 WHERE revision=$1",
+            packaging=$4,partner_progress=$5,require_inspection=$6 WHERE revision=$1",
     )
     .bind(input.revision)
     .bind(input.preparation)
     .bind(input.post_processing)
     .bind(input.packaging)
     .bind(input.partner_progress)
+    .bind(input.require_inspection)
     .execute(&mut *tx)
     .await?;
     if updated.rows_affected() != 1 {

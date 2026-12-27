@@ -5,6 +5,7 @@ use serde::Serialize;
 mod manual;
 mod portal;
 pub(super) mod pricing;
+mod quality;
 mod quotes;
 mod workflow;
 
@@ -292,4 +293,5 @@ pub(super) fn routes() -> Router<PgPool> {
         .merge(quotes::routes())
         .merge(pricing::routes())
         .merge(workflow::routes())
+        .merge(quality::routes())
 }

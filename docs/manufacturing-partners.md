@@ -47,3 +47,12 @@ Staff still approve a quotation before issuing manufacturing work. In hybrid and
 Staff with `manufacturing.workflow.manage` can configure preparation, post-processing and packaging as required stages on the Manufacturing assignments page. The initial settings preserve the existing production path through printing and quality inspection. Changes apply to the next transition. An assignment already in an optional stage can still leave that stage after the setting is disabled.
 
 When partner progress is enabled, portal users can update schedules and advance their own accepted work through enabled stages. Ravan3D staff retain the quality decision, can request rework with a reason, and record completion. Staff see the assignment timeline and notes. Customers see the current stage and estimated completion date on their order. The estimate is a production forecast. Shipment dates and tracking use the separate delivery workflow.
+
+
+## Quality inspections
+
+Open Quality inspections on an assignment in the quality inspection stage. The partner can submit findings and an optional measured weight. Staff with `manufacturing.quality.inspect` can enter the Ravan3D decision for that inspection cycle.
+
+Upload evidence to your inspection record before the assignment leaves quality inspection. Each inspection accepts four JPEG or PNG photographs, with a maximum of sixteen per assignment. Files are limited to 2 MB and 2560 pixels per side. The system stores a decoded JPEG without source metadata. Staff and the assigned partner can download the evidence through scoped attachment links.
+
+Enable **Require a staff inspection result** in Production workflow settings to require a staff pass before packaging or readiness, or a staff rework finding before returning work. The setting is off initially. Each return to quality inspection starts a fresh cycle. The assigned partner's finding informs the staff decision.

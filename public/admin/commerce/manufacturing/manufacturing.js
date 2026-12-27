@@ -1,5 +1,6 @@
 import { $, api, formAction, input, money, node, show } from '/studio/ui.js';
 import { localDateInput, stages as labels } from '/manufacturing/stages.js';
+import { inspections } from '/manufacturing/inspections.js';
 
 const endpoint='/api/admin/manufacturing';
 const query=new URLSearchParams(location.search);
@@ -42,7 +43,7 @@ function assignmentDetail(row){
     for(const event of row.events){
         history.append(node('li',labels[event.state]+(event.note?' · '+event.note:'')));
     }
-    section.append(history);
+    section.append(history,inspections(endpoint+'/assignments/'+row.id+'/inspections',row));
     if(!row.next.length)return section;
     const form=node('form');
     const [stage,select]=input('Manufacturing status','select',{name:'state'});
@@ -100,6 +101,7 @@ async function loadWorkflow(){
         ['Require post-processing before inspection','post_processing'],
         ['Require packaging after inspection','packaging'],
         ['Allow partners to report progress','partner_progress'],
+        ['Require a staff inspection result','require_inspection'],
     ];
     for(const [label,key] of options){
         const [wrapper,control]=input(label,'checkbox',{name:key,checked:policy[key]});

@@ -162,6 +162,8 @@ async function chromium(customer, staff, project, partner, manufacturingOrder, o
             await cdp('Emulation.setDeviceMetricsOverride',{width:390,height:844,deviceScaleFactor:1,mobile:true});
             await cdp('Page.navigate',{url:app.origin+'/manufacturing/partner/'});
             await waitFor("Array.from(document.querySelectorAll('#assignments button')).some(button=>button.textContent==='Download approved GLB')");
+            await evaluate("Array.from(document.querySelectorAll('#assignments summary')).find(item=>item.textContent==='Quality inspections').click()");
+            await waitFor("document.querySelector('#assignments details[open]')?.textContent.includes('Scoped quality finding')");
             await waitFor("document.documentElement.scrollWidth<=390");
         }
         console.log('Studio browser smoke passed for desktop preview, mobile layout and the administrator console.');
@@ -404,7 +406,7 @@ async function portalSmoke(customer,operator,staff,partner,other,order,project,f
     await provision(partner,operator,true);
     const workflow=admin+'/workflow';
     const original=(await call(workflow,{cookie:staff.cookie})).result;
-    const configured={...original,preparation:true,post_processing:true,packaging:true,partner_progress:true};
+    const configured={...original,preparation:true,post_processing:true,packaging:true,partner_progress:true,require_inspection:true};
     await call(workflow,{cookie:operator.cookie,status:401});
     await call(workflow,{cookie:staff.cookie,method:'POST',body:configured,status:204});
     try {
@@ -428,6 +430,33 @@ async function portalSmoke(customer,operator,staff,partner,other,order,project,f
             cookie:staff.cookie,method:'POST',status,body:{state,note},
         });
         await staffProgress('rework','',409);
+        await staffProgress('rework','Rework requires a staff report',409);
+        const inspections=portal+'/'+issued+'/inspections';
+        const report={id:randomUUID(),decision:'rework',notes:'Scoped quality finding',weight_g:18};
+        const record=(path,who,body,status=204)=>call(path,{cookie:who.cookie,method:'POST',status,body});
+        await record(inspections,outsider,report,404);
+        await record(inspections,operator,report);
+        await record(inspections,operator,report);
+        await record(inspections,operator,{...report,weight_g:17},409);
+        await staffProgress('rework','Partner report is advisory',409);
+        const photo=inspections+'/'+report.id+'/photos/'+randomUUID();
+        const picture=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC','base64');
+        const upload=(who,bytes,status)=>call(photo,{cookie:who.cookie,method:'PUT',status,file:{bytes,name:'fixture.png'}});
+        await upload(outsider,picture,404);
+        await upload(operator,Buffer.from('not a photograph'),422);
+        await upload(operator,picture,204);
+        await upload(operator,picture,204);
+        await call(photo,{cookie:outsider.cookie,status:404});
+        const photograph=await call(photo,{cookie:operator.cookie});
+        assert.equal(photograph.headers.get('content-type'),'image/jpeg');
+        assert.equal(photograph.headers.get('cache-control'),'private, no-store');
+        const staffInspection=admin+'/assignments/'+issued+'/inspections';
+        const reports=(await call(staffInspection,{cookie:staff.cookie})).result;
+        assert.equal(reports[0].weight_g,18);
+        assert.equal(reports[0].photos.length,1);
+        const review={id:randomUUID(),decision:'rework',notes:'Staff confirmed the defect',weight_g:18};
+        await record(staffInspection,staff,review);
+        await staffProgress('packaging','Unresolved quality failure',409);
         await staffProgress('rework','Surface review requested a reprint');
         await advance(operator,'printing',(await current()).revision,estimate);
         const tracked=(await call('/api/orders/'+order,{cookie:customer.cookie})).result.manufacturing;
@@ -440,7 +469,7 @@ async function portalSmoke(customer,operator,staff,partner,other,order,project,f
         const {revision}=(await call(workflow,{cookie:staff.cookie})).result;
         await call(workflow,{cookie:staff.cookie,method:'POST',body:{...original,revision},status:204});
     }
-    console.log('Partner portal smoke passed for scoped files, configurable progress, rework, revision guards and customer tracking.');
+    console.log('Partner portal smoke passed for scoped files, private inspection photos, quality-controlled rework and customer tracking.');
     return operator;
 }
 
