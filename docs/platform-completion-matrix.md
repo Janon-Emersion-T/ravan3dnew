@@ -42,7 +42,7 @@ This matrix tracks the numbered consolidated brief. A partially delivered sectio
 | 30. Digital entitlements | Incomplete | Owner-scoped entitlements use paid activation, immutable license terms, expiration, atomic download limits and refund suspension. Broader digital distribution remains open. |
 | 31. Dynamic membership tiers | Incomplete | Staff can configure tier priority, catalog discounts and monthly Studio credit grants. A paid Stripe test subscription can activate the same catalog discount and credit benefits. Plan switches remain open. |
 | 32. Membership assignment | Incomplete | Manual overrides and lifetime paid CAD spending qualification pass local tests. An active paid subscription takes precedence over spending qualification. Manual assignment retains priority. |
-| 33. Stripe subscriptions | Incomplete | Configured monthly CAD test plans use hosted Checkout, signed paid-invoice activation and renewal, and period-end cancellation or resumption. Plan changes, proration, staff reconciliation and external sandbox checkout remain open. |
+| 33. Stripe subscriptions | Incomplete | Configured monthly CAD test plans use hosted Checkout, signed paid-invoice activation and renewal, and period-end cancellation or resumption. Staff can recover Checkout state and the latest paid invoice through Stripe lookups. Plan changes, proration and external sandbox checkout remain open. |
 | 34. Promotion management | Incomplete | Promotion administration remains open. |
 | 35. Promotion validation | Incomplete | Promotion validation and transactional redemption remain open. |
 | 36. Materials | Incomplete | Studio estimate material density, price and related settings exist. Broader material and supplier configuration remains open. |
@@ -101,7 +101,7 @@ This matrix tracks the numbered consolidated brief. A partially delivered sectio
 | 89. AI and credit tests | Incomplete | Mocked model and generation lifecycle, budget, idempotency and automatic free allowance eligibility exercised. |
 | 90. Payment tests | Incomplete | Stripe Checkout mock, signature validation, cash transition guard, expiry, duplicate delivery and refund cap exercised. Signed subscription activation, renewal and cancellation pass local fixtures. External Stripe, plan changes and disputes remain open. |
 | 91. Shipping and tax tests | Incomplete | Local PostgreSQL and HTTP fixtures cover packaging, destination tax, address ownership, stock, dispatch and delivery. External carrier and Stripe Tax verification remains open. |
-| 92. Membership and promotion tests | Incomplete | Authenticated fixtures verify spending qualification, manual overrides, discounted checkout and a single monthly grant across concurrent Studio requests. Signed local fixtures verify paid invoice activation, concurrent replay, renewal, out-of-order status and cancellation. Promotion and external subscription sandbox tests remain open. |
+| 92. Membership and promotion tests | Incomplete | Authenticated fixtures verify spending qualification, manual overrides, discounted checkout and a single monthly grant across concurrent Studio requests. Signed local fixtures verify paid invoice activation, concurrent replay, renewal, out-of-order status and cancellation. A loopback Stripe API verifies staff recovery, repeat reconciliation and rejection of a Checkout Session from another enrollment. Promotion and external subscription sandbox tests remain open. |
 | 93. Manufacturing tests | Incomplete | Existing geometry, weight and estimate tests exercised. Slicer and production tests remain open. |
 | 94. Inventory tests | Incomplete | Finished-stock reservation and release tested. Raw inventory tests remain open. |
 | 95. Pricing and financial tests | Incomplete | Collection pricing and refund cap tested. Financial reporting and tax adjustment tests remain open. |
@@ -116,7 +116,7 @@ This matrix tracks the numbered consolidated brief. A partially delivered sectio
 
 ## Resume order
 
-- Implement Stripe subscription tier changes and proration with an accepted price preview, the paid-invoice state transition and administrative reconciliation of unresolved Checkout and billing events.
+- Implement Stripe subscription tier changes and proration with an accepted price preview, an invoice-driven switch to the new tier and full billing-event history for staff.
 - Continue with promotion redemption and manufacturing configuration. Complete public digital product listings and add pricing for additional Tripo operations as their processing workflow is implemented.
 - Verify the Stripe Tax journal and reversals against a configured external sandbox. External sandbox verification is independent of remaining application work.
 

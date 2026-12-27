@@ -60,4 +60,11 @@ formAction(assignment,async()=>{
     }});
     show('Membership assignment saved.');
 });
+formAction($('reconcile'),async form=>{
+    const customer=form.elements.user_id.value.trim();
+    await api(root+'/subscriptions/'+encodeURIComponent(customer)+'/reconcile',{
+        method:'POST',body:{checkout_session:form.elements.checkout_session.value.trim()||null},
+    });
+    show('Subscription reconciled against Stripe.');
+});
 load().catch(error=>show(error.message,true));

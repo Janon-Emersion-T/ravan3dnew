@@ -17,6 +17,11 @@ struct Enrollment {
 }
 
 #[derive(Deserialize)]
+struct Reconciliation {
+    checkout_session: Option<String>,
+}
+
+#[derive(Deserialize)]
 struct Cancellation {
     cancel_at_period_end: bool,
 }
@@ -215,6 +220,7 @@ async fn record_checkout(db: &PgPool, id: Uuid, session: &Value) -> Result<()> {
         || session["mode"] != "subscription"
         || session["livemode"] != false
         || session["client_reference_id"] != id.to_string()
+        || membership_id(session, "/metadata/ravan_membership")? != Some(id)
         || !matches!(
             session["status"].as_str(),
             Some("open" | "complete" | "expired")
@@ -447,6 +453,117 @@ async fn cancel(
     Ok(StatusCode::NO_CONTENT)
 }
 
+async fn reconcile_subscription(
+    db: &PgPool,
+    stripe: &stripe::Stripe,
+    record: &Enrollment,
+    supplied_session: Option<&str>,
+) -> Result<()> {
+    if supplied_session.is_some_and(|id| {
+        !stripe::session_id(id)
+            || record
+                .checkout_session
+                .as_deref()
+                .is_some_and(|known| known != id)
+    }) {
+        return Err(bad());
+    }
+    let session_id = supplied_session.or(record.checkout_session.as_deref());
+    let checkout_subscription = if let Some(session_id) = session_id {
+        if !stripe::session_id(session_id) {
+            return Err(GATEWAY);
+        }
+        let session: Value = stripe::decode(
+            stripe.request(Method::GET, &format!("/checkout/sessions/{session_id}"))?,
+        )
+        .await?;
+        if session["id"] != session_id {
+            return Err(GATEWAY);
+        }
+        record_checkout(db, record.id, &session).await?;
+        if session["status"] != "complete" {
+            return Ok(());
+        }
+        Some(string(&session, "/subscription")?.to_owned())
+    } else {
+        None
+    };
+
+    let subscription = checkout_subscription
+        .as_deref()
+        .or(record.stripe_subscription.as_deref())
+        .ok_or(Error(
+            StatusCode::CONFLICT,
+            "Provide the test Checkout Session ID for this attempt",
+        ))?;
+    if !provider_id(subscription, "sub_") {
+        return Err(GATEWAY);
+    }
+    let state: Value =
+        stripe::decode(stripe.request(Method::GET, &format!("/subscriptions/{subscription}"))?)
+            .await?;
+    if state["id"] != subscription
+        || membership_id(&state, "/metadata/ravan_membership")? != Some(record.id)
+    {
+        return Err(GATEWAY);
+    }
+    update_status(db, record.id, &state, Utc::now().timestamp()).await?;
+    if matches!(
+        state["status"].as_str(),
+        Some("canceled" | "incomplete_expired")
+    ) {
+        return Ok(());
+    }
+    let Some(invoice_id) = state["latest_invoice"].as_str() else {
+        return Ok(());
+    };
+    if !provider_id(invoice_id, "in_") {
+        return Err(GATEWAY);
+    }
+    let invoice: Value =
+        stripe::decode(stripe.request(Method::GET, &format!("/invoices/{invoice_id}"))?).await?;
+    if invoice["id"] != invoice_id
+        || membership_id(
+            &invoice,
+            "/parent/subscription_details/metadata/ravan_membership",
+        )? != Some(record.id)
+        || invoice
+            .pointer("/parent/subscription_details/subscription")
+            .and_then(Value::as_str)
+            != Some(subscription)
+    {
+        return Err(GATEWAY);
+    }
+    if invoice["status"] == "paid" {
+        invoice_paid(db, record.id, &invoice).await?;
+    }
+    Ok(())
+}
+
+async fn reconcile(
+    State(db): State<PgPool>,
+    h: HeaderMap,
+    Path(user): Path<Uuid>,
+    Json(input): Json<Reconciliation>,
+) -> Result<StatusCode> {
+    origin(&h)?;
+    let actor = staff::permission(&db, &h, "payments.reconcile").await?;
+    let stripe = stripe::Stripe::configured().ok_or(OFFLINE)?;
+    let record: Enrollment = sqlx::query_as(
+        "SELECT * FROM membership_subscriptions
+        WHERE user_id=$1 AND ended_at IS NULL",
+    )
+    .bind(user)
+    .fetch_optional(&db)
+    .await?
+    .ok_or(MISSING)?;
+    reconcile_subscription(&db, &stripe, &record, input.checkout_session.as_deref()).await?;
+    sqlx::query("INSERT INTO auth_audit_logs(user_id,event,details) VALUES($1,'membership.subscription.reconcile',
+        jsonb_build_object('customer',$2::uuid,'enrollment',$3::uuid))")
+        .bind(actor).bind(user).bind(record.id).execute(&db).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
 pub(super) fn routes() -> Router<PgPool> {
     Router::new()
         .route(
@@ -454,4 +571,95 @@ pub(super) fn routes() -> Router<PgPool> {
             get(account).post(cancel),
         )
         .route("/api/account/membership/subscription/{tier}", post(start))
+        .route(
+            "/api/admin/membership/subscriptions/{user}/reconcile",
+            post(reconcile),
+        )
+}
+
+#[cfg(test)]
+#[sqlx::test(migrations = "./migrations")]
+#[ignore = "requires disposable PostgreSQL"]
+async fn reconcile_imports_only_the_enrollment_bound_to_stripe(pool: PgPool) {
+    let account = Uuid::new_v4();
+    let tier = Uuid::new_v4();
+    let attempt = Uuid::new_v4();
+    let expires = Utc::now().timestamp() + 3600;
+    sqlx::query(
+        "INSERT INTO users(id,email,password_hash,display_name)
+        VALUES($1,'subscription-reconcile@example.test','unused','Fixture')",
+    )
+    .bind(account)
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query("INSERT INTO membership_tiers(id,name,enabled,priority,discount_basis_points,monthly_credits,configured_by)
+        VALUES($1,'Fixture subscription',true,0,1000,5,$2)")
+        .bind(tier).bind(account).execute(&pool).await.unwrap();
+    sqlx::query("INSERT INTO membership_subscriptions(id,user_id,tier_id,price_id,unit_cents,return_url,checkout_expires_at)
+        VALUES($1,$2,$3,'price_Fixture',1000,'http://localhost',to_timestamp($4))")
+        .bind(attempt).bind(account).bind(tier).bind(expires).execute(&pool).await.unwrap();
+    let make_checkout = move |session, owner: Uuid| {
+        json!({"id":session,"status":"complete","mode":"subscription",
+        "livemode":false,"expires_at":expires,"client_reference_id":owner,
+        "metadata":{"ravan_membership":owner},"subscription":"sub_Fixture"})
+    };
+    let remote = Router::new()
+        .route("/v1/checkout/sessions/cs_test_Wrong",get(move || async move {
+            Json(make_checkout("cs_test_Wrong",Uuid::nil()))
+        }))
+        .route("/v1/checkout/sessions/cs_test_Fixture",get(move || async move {
+            Json(make_checkout("cs_test_Fixture",attempt))
+        }))
+        .route("/v1/subscriptions/sub_Fixture",get(move || async move {
+            Json(json!({"id":"sub_Fixture","customer":"cus_Fixture","status":"active","cancel_at_period_end":false,
+                "livemode":false,"metadata":{"ravan_membership":attempt},"latest_invoice":"in_Fixture"}))
+        }))
+        .route("/v1/invoices/in_Fixture",get(move || async move {
+            Json(json!({"id":"in_Fixture","customer":"cus_Fixture","status":"paid","amount_paid":1050,"livemode":false,
+                "currency":"cad","parent":{"subscription_details":{"subscription":"sub_Fixture",
+                "metadata":{"ravan_membership":attempt}}},
+                "lines":{"has_more":false,"data":[{"quantity":1,"amount":1000,"currency":"cad",
+                    "period":{"start":expires-7200,"end":expires+86400*27},
+                    "pricing":{"price_details":{"price":"price_Fixture"}},
+                    "parent":{"subscription_item_details":{"subscription":"sub_Fixture","proration":false}}}]}}))
+        }));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}/v1", listener.local_addr().unwrap()).leak();
+    let handler = tokio::spawn(async move { axum::serve(listener, remote).await.unwrap() });
+    let stripe = stripe::Stripe::fixture(base);
+    let load = || async {
+        sqlx::query_as::<_, Enrollment>("SELECT * FROM membership_subscriptions WHERE id=$1")
+            .bind(attempt)
+            .fetch_one(&pool)
+            .await
+            .unwrap()
+    };
+    assert!(
+        reconcile_subscription(&pool, &stripe, &load().await, Some("cs_test_Wrong"))
+            .await
+            .is_err()
+    );
+    assert!(load().await.checkout_session.is_none());
+    reconcile_subscription(&pool, &stripe, &load().await, Some("cs_test_Fixture"))
+        .await
+        .unwrap();
+    reconcile_subscription(&pool, &stripe, &load().await, None)
+        .await
+        .unwrap();
+    let source: String = sqlx::query_scalar("SELECT source FROM effective_membership($1)")
+        .bind(account)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(source, "subscription");
+    let invoices: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM membership_subscription_invoices WHERE subscription_id=$1",
+    )
+    .bind(attempt)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(invoices, 1);
+    handler.abort();
 }

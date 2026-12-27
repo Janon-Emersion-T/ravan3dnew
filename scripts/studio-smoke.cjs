@@ -198,6 +198,9 @@ async function subscriptionSmoke(customer, staff) {
         stripe_price_id:price,subscription_cents:1000,
     }});
     await call(account+'/'+tier,{cookie:customer.cookie,method:'POST',status:503});
+    const reconcile='/api/admin/membership/subscriptions/'+customer.id+'/reconcile';
+    await call(reconcile,{cookie:customer.cookie,method:'POST',body:{},status:401});
+    await call(reconcile,{cookie:staff.cookie,method:'POST',body:{},status:503});
     sql("INSERT INTO membership_subscriptions(id,user_id,tier_id,price_id,unit_cents,return_url,checkout_expires_at) VALUES('"
         +id+"','"+customer.id+"','"+tier+"','"+price+"',1000,'http://127.0.0.1',now()+interval '1 hour')");
     const deliver=async (type,object,status=204,created=now)=>{
