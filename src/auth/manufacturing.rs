@@ -4,6 +4,7 @@ use serde::Serialize;
 
 mod manual;
 mod portal;
+mod quotes;
 
 const MANAGE: &str = "manufacturing.partners.manage";
 
@@ -286,4 +287,5 @@ pub(super) fn routes() -> Router<PgPool> {
         )
         .merge(manual::routes())
         .merge(portal::routes())
+        .merge(quotes::routes())
 }

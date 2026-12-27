@@ -157,6 +157,10 @@ async function openProject(item){
             },'Issue professional design quote',{days:14,hours:0,revisions:0,deposit_cents:0}));
         }
         if(['requested','assigned','changes','quoted'].includes(req.state)&&req.kind!=='professional'){
+            const partnerQuote=link('Partner quotations','/admin/commerce/partner-quotes/?'+new URLSearchParams({
+                service:req.id,version:req.version_id??project.active_version??'',
+            }));
+            block.append(partnerQuote);
             block.append(quickForm([['cents','number'],['note','textarea'],['days','number'],['version','text']],
                 async body=>{await api(root+'/services/'+req.id+'/quote',{method:'POST',body});await refreshProject();},
                 'Issue quotation',{days:14,version:req.version_id??project.active_version}));

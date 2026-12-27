@@ -21,4 +21,10 @@ Under Printing partners, staff with `manufacturing.portal.manage` grant portal a
 
 Staff can choose the portal channel when assigning a paid order line. The partner signs in at `/manufacturing/partner/` to accept or reject its own assignment. Staff may explicitly share a reviewed Studio GLB, when available. The download opens after partner acceptance and closes if the job is cancelled, the order is fully refunded, or the file loses approval. Retail prices, customer projects and unrelated partner records stay outside the portal.
 
-Partner quotations, shipment tracking and invoices remain open. External provider integrations require a documented provider contract.
+Shipment tracking and partner invoices remain open. External provider integrations require a documented provider contract.
+
+## Partner quotations
+
+Open Partner quotations from the Studio manufacturing request. Specify dimensions, material, colors, finish, quantity and destination. The candidate search checks active capabilities, service regions, quantity minimums and portal availability. Choose one capability per vendor. Sharing the reviewed GLB is optional and only invited partners may access it while the request stays open.
+
+Partners can ask private questions, decline, or submit and revise CAD quotations with unit, setup and shipping charges, weight, duration, completion date, expiration and restrictions. Staff see all responses, may reject a revision and can approve one current, unexpired response. Approval freezes the selected terms and closes the request to further revisions. Retail price calculation and automatic selection are tracked separately.

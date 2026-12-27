@@ -68,7 +68,7 @@ const mesh = Buffer.from([
 ].join('\n'));
 
 
-async function chromium(customer, staff, project, partner, manufacturingOrder, operator) {
+async function chromium(customer, staff, project, partner, manufacturingOrder, operator, service) {
     const debug = new URL(process.env.STUDIO_SMOKE_BROWSER);
     assert.equal(debug.hostname, '127.0.0.1');
     const targets = await (await fetch(new URL('/json/list', debug))).json();
@@ -155,6 +155,8 @@ async function chromium(customer, staff, project, partner, manufacturingOrder, o
         await waitFor("Array.from(document.querySelectorAll('#queue button')).some(b => b.textContent === 'Desk tray smoke')");
         await evaluate("document.getElementById('configuration').open = true");
         await waitFor("document.getElementById('provider-forms')?.textContent.includes('OpenAI')");
+        await cdp('Page.navigate',{url:app.origin+'/admin/commerce/partner-quotes/?service='+service});
+        await waitFor("document.getElementById('requests')?.textContent.includes('Approved partner cost')");
         if(operator){
             await setSession(operator);
             await cdp('Emulation.setDeviceMetricsOverride',{width:390,height:844,deviceScaleFactor:1,mobile:true});
@@ -235,6 +237,77 @@ async function partnerSmoke(customer, staff) {
     assert.equal((await call(root+'/'+other.id,{cookie:staff.cookie})).result.offers.length,0);
     console.log('Partner directory smoke passed for private configuration, locations, offers and scoped updates.');
     return {partner:company.id,offer:offer.id,otherPartner:other.id};
+}
+
+async function partnerQuoteSmoke(customer,staff,partner,other,offer,service,version){
+    const admin='/api/admin/manufacturing';
+    const partnerRoot='/api/manufacturing/partner/quotes';
+    const servicePath=admin+'/services/'+service+'/quotes';
+    const send=(path,body,status=204)=>call(path,{cookie:staff.cookie,method:'POST',body,status});
+    const alpha=await account(), beta=await account();
+    const alphaDirectory=(await call(admin+'/partners/'+partner,{cookie:staff.cookie})).result;
+    const betaDirectory=(await call(admin+'/partners/'+other,{cookie:staff.cookie})).result;
+    const betaLocation=randomUUID(), betaOffer=randomUUID();
+    await send(admin+'/partners',{...betaDirectory.partner,enabled:true});
+    await send(admin+'/partners/'+other+'/locations',{...alphaDirectory.locations[0],id:betaLocation});
+    await send(admin+'/partners/'+other+'/offers',{...alphaDirectory.offers[0],id:betaOffer,location_id:betaLocation});
+    await send(admin+'/partners/'+partner+'/accounts',{email:alpha.email,enabled:true});
+    await send(admin+'/partners/'+other+'/accounts',{email:beta.email,enabled:true});
+    const spec={technology:'FDM',material:'PLA',color:'Blue',finish:'Matte',width_mm:100,depth_mm:80,height_mm:100,
+        quantity:2,province:'ON',destination:'ravan',instructions:'Quote fixture model'};
+    await call(partnerRoot,{cookie:customer.cookie,status:403});
+    await call(servicePath,{cookie:alpha.cookie,status:401});
+    const match=await send(admin+'/quote-candidates',spec,200);
+    assert.ok(match.result.some(candidate=>candidate.id===offer));
+    assert.ok(match.result.some(candidate=>candidate.id===betaOffer));
+    const setup={version,specification:spec,offers:[offer,betaOffer],share_model:true,validity_days:10};
+    await send(servicePath,{...setup,specification:{...spec,height_mm:2000}},409);
+    const created=(await send(servicePath,setup,200)).result.id;
+    await send(servicePath,setup,409);
+    async function own(account){
+        const invitations=(await call(partnerRoot,{cookie:account.cookie})).result;
+        assert.equal(invitations.length,1);
+        return invitations[0];
+    }
+    const a=(await own(alpha)).id, b=(await own(beta)).id;
+    const path=id=>partnerRoot+'/'+id;
+    await call(path(a)+'/file',{cookie:beta.cookie,method:'POST',status:404});
+    const file=await call(path(a)+'/file',{cookie:alpha.cookie,method:'POST'});
+    assert.ok(file.result.startsWith('glTF'));
+    await call(path(a)+'/messages',{cookie:alpha.cookie,method:'POST',status:204,body:{body:'Alpha-only clarification'}});
+    await send(admin+'/invitations/'+a+'/messages',{body:'Alpha-only answer'});
+    assert.deepEqual((await own(beta)).messages,[]);
+    const terms={unit_cents:650,setup_cents:321,shipping_cents:240,weight_g:52,print_minutes:77,
+        completes_at:new Date(Date.now()+86400000*10).toISOString(),
+        expires_at:new Date(Date.now()+86400000*5).toISOString(),restrictions:'Fixture restrictions'};
+    const first=randomUUID(), second=randomUUID(), third=randomUUID(), competing=randomUUID();
+    const respond=(account,id,key,data,status=204)=>call(path(id)+'/respond',{
+        cookie:account.cookie,method:'POST',status,body:{key,terms:data},
+    });
+    await respond(beta,a,first,terms,404);
+    await respond(alpha,a,first,terms);
+    await respond(alpha,a,first,terms);
+    await respond(alpha,a,first,{...terms,setup_cents:500},409);
+    await respond(alpha,a,second,{...terms,unit_cents:700});
+    await send(admin+'/invitations/'+a+'/quotes/'+second+'/reject');
+    await send(admin+'/invitations/'+a+'/approve',{response:second},409);
+    await respond(alpha,a,third,{...terms,unit_cents:640});
+    await respond(beta,b,competing,{...terms,setup_cents:0});
+    await send(admin+'/invitations/'+a+'/approve',{response:first},409);
+    assert.equal((await own(beta)).quotes.length,1);
+    await Promise.all([send(admin+'/invitations/'+a+'/approve',{response:third}),
+        send(admin+'/invitations/'+a+'/approve',{response:third})]);
+    await send(admin+'/invitations/'+b+'/approve',{response:competing},409);
+    assert.equal((await own(beta)).state,'closed');
+    assert.equal((await own(alpha)).state,'approved');
+    await call(path(a)+'/file',{cookie:alpha.cookie,method:'POST',status:404});
+    const result=(await call(servicePath,{cookie:staff.cookie})).result[0];
+    assert.equal(result.id,created);
+    assert.equal(result.approval.snapshot.terms.unit_cents,640);
+    assert.equal(result.approval.total_cents,1841);
+    assert.equal(result.invitations.find(invitation=>invitation.id===a).quotes.length,3);
+    console.log('Partner quotation smoke passed for matching, private clarification, GLB isolation, revisions and atomic approval.');
+    return created;
 }
 
 async function portalSmoke(customer,operator,staff,partner,other,order,project,file){
@@ -794,6 +867,8 @@ async function main() {
     await call(path + '/versions/' + scaled.version, { cookie, method: 'DELETE', status: 204 });
     assert.equal(sql("SELECT count(*) FROM studio_files WHERE id='" + unusedVersion.file_id + "'"), '0');
     const { result: request } = await call(path + '/services', { cookie, method: 'POST', body: { kind: 'manufacturing' } });
+    const {partner,offer,otherPartner}=await partnerSmoke(customer,staff);
+    await partnerQuoteSmoke(customer,staff,partner,otherPartner,offer,request.id,upload.version);
     const { result: quote } = await call('/api/admin/studio/services/' + request.id + '/quote', {
         cookie: admin, method: 'POST', body: { cents: 3200, note: 'Fixture quote for two units.', days: 10, version: upload.version },
     });
@@ -866,7 +941,6 @@ async function main() {
     await membershipSmoke(customer,stranger,staff,product);
     await subscriptionSmoke(stranger,staff);
     await promotionSmoke(customer,stranger,staff,product);
-    const {partner,offer,otherPartner}=await partnerSmoke(customer,staff);
     const manufacturingOrder=await manufacturingSmoke(customer,staff,product,offer);
     const operator=process.env.RAVAN_STRIPE_WEBHOOK_SECRET
         ? await portalSmoke(customer,stranger,staff,partner,otherPartner,order.id,created.id,upload.id)
@@ -875,7 +949,7 @@ async function main() {
     await call('/api/studio/projects/' + disposable.id + '/state', { cookie, method: 'PATCH', status: 204, body: { state: 'deleted' } });
     await call('/api/studio/projects/' + disposable.id, { cookie, status: 404 });
     await call('/api/studio/notifications', { cookie });
-    if (process.env.STUDIO_SMOKE_BROWSER) await chromium(customer, staff, created.id, partner, manufacturingOrder, operator);
+    if (process.env.STUDIO_SMOKE_BROWSER) await chromium(customer, staff, created.id, partner, manufacturingOrder, operator, request.id);
     console.log('Studio HTTP smoke passed with local fixtures. Project ' + created.id);
 }
 main().catch(error => { console.error(error.message); process.exitCode = 1; });

@@ -57,7 +57,7 @@ async fn save_account(
     Ok(StatusCode::NO_CONTENT)
 }
 
-async fn scope(tx: &mut Tx<'_>, user: Uuid) -> Result<Uuid> {
+pub(super) async fn scope(tx: &mut Tx<'_>, user: Uuid) -> Result<Uuid> {
     sqlx::query_scalar("SELECT partner_id FROM manufacturing_partner_accounts WHERE user_id=$1 AND enabled FOR SHARE")
         .bind(user).fetch_optional(&mut **tx).await?.ok_or(NO_PORTAL)
 }
@@ -148,7 +148,11 @@ async fn file(
         jsonb_build_object('assignment',$2::uuid,'partner',$3::uuid))")
         .bind(user).bind(assignment).bind(partner).execute(&mut *tx).await?;
     tx.commit().await?;
-    Ok((
+    Ok(glb_attachment(contents))
+}
+
+pub(super) fn glb_attachment(contents: Vec<u8>) -> Response {
+    (
         [
             ("content-type", "model/gltf-binary"),
             ("cache-control", "private, no-store"),
@@ -160,7 +164,7 @@ async fn file(
         ],
         contents,
     )
-        .into_response())
+        .into_response()
 }
 
 pub(super) fn routes() -> Router<PgPool> {
