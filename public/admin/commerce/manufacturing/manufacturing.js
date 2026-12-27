@@ -1,4 +1,5 @@
 import { $, api, formAction, input, money, node, show } from '/studio/ui.js';
+import { localDateInput, stages as labels } from '/manufacturing/stages.js';
 
 const endpoint='/api/admin/manufacturing';
 const query=new URLSearchParams(location.search);
@@ -6,10 +7,6 @@ const search=$('search');
 const work=$('work');
 let order=query.get('order')??'';
 search.elements.order.value=order;
-const allowed={issued:['accepted','rejected','cancelled'],accepted:['printing','cancelled'],
-    printing:['quality_check','cancelled'],quality_check:['ready','printing','cancelled'],ready:['completed','cancelled']};
-const labels={issued:'Issued',accepted:'Accepted',printing:'Printing',quality_check:'Quality check',
-    ready:'Ready',completed:'Completed',cancelled:'Cancelled',rejected:'Rejected'};
 const terminalFailure=new Set(['cancelled','rejected']);
 
 function assignmentForm(line,offers){
@@ -40,19 +37,29 @@ function assignmentForm(line,offers){
 function assignmentDetail(row){
     const section=node('section');
     section.append(node('h3',row.cost.partner+' · '+labels[row.state]),node('p','Estimated partner charge '+money(row.cost.total_cents)));
+    if(row.estimated_completion)section.append(node('p','Estimated completion '+new Date(row.estimated_completion).toLocaleString()));
     const history=node('ul');
     for(const event of row.events){
         history.append(node('li',labels[event.state]+(event.note?' · '+event.note:'')));
     }
     section.append(history);
-    if(!allowed[row.state])return section;
+    if(!row.next.length)return section;
     const form=node('form');
     const [stage,select]=input('Manufacturing status','select',{name:'state'});
-    select.replaceChildren(...allowed[row.state].map(state=>new Option(labels[state],state)));
-    const [comment,note]=input('Notes (required for rejection or cancellation)','textarea',{name:'note',maxLength:1000});
-    form.append(stage,comment,node('button','Update status'));
+    const estimateAllowed=['accepted','preparation','printing','post_processing','quality_check','rework','packaging'].includes(row.state);
+    select.replaceChildren(...(estimateAllowed?[new Option('Keep current stage',row.state)]:[]),
+        ...row.next.map(state=>new Option(labels[state],state)));
+    const [dateField,estimate]=input('Estimated completion (local time)','datetime-local',{
+        value:row.estimated_completion?localDateInput(row.estimated_completion):'',
+    });
+    estimate.defaultValue=estimate.value;
+    const [comment,note]=input('Notes (required for rework, rejection or cancellation)','textarea',{name:'note',maxLength:1000});
+    form.append(stage,dateField,comment,node('button','Update status'));
     formAction(form,async()=>{
-        await api(endpoint+'/assignments/'+row.id,{method:'POST',body:{state:select.value,note:note.value}});
+        await api(endpoint+'/assignments/'+row.id,{method:'POST',body:{
+            state:select.value,note:note.value,revision:row.revision,
+            estimated_completion:estimate.value&&estimate.value!==estimate.defaultValue?new Date(estimate.value).toISOString():null,
+        }});
         await load();
         show('Manufacturing status recorded.');
     });
@@ -82,4 +89,32 @@ formAction(search,async()=>{
     history.replaceState(null,'','?order='+encodeURIComponent(order));
     await load();
 });
+async function loadWorkflow(){
+    const panel=$('workflow');
+    const form=$('workflow-form');
+    let policy;
+    try{policy=await api(endpoint+'/workflow');}
+    catch(error){if(error.status===401||error.status===403)return;throw error;}
+    const options=[
+        ['Require preparation before printing','preparation'],
+        ['Require post-processing before inspection','post_processing'],
+        ['Require packaging after inspection','packaging'],
+        ['Allow partners to report progress','partner_progress'],
+    ];
+    for(const [label,key] of options){
+        const [wrapper,control]=input(label,'checkbox',{name:key,checked:policy[key]});
+        form.append(wrapper);
+    }
+    form.append(node('button','Save workflow'));
+    formAction(form,async()=>{
+        const payload={revision:policy.revision};
+        for(const [,key] of options)payload[key]=form.elements[key].checked;
+        await api(endpoint+'/workflow',{method:'POST',body:payload});
+        policy=await api(endpoint+'/workflow');
+        await load();
+        show('Manufacturing workflow saved.');
+    });
+    panel.hidden=false;
+}
+loadWorkflow().catch(error=>show(error.message,true));
 load().catch(error=>show(error.message,true));

@@ -402,7 +402,45 @@ async function portalSmoke(customer,operator,staff,partner,other,order,project,f
     await provision(partner,operator,false);
     await download(operator,403);
     await provision(partner,operator,true);
-    console.log('Partner portal smoke passed for partner isolation, acceptance, approved-file access and revocation.');
+    const workflow=admin+'/workflow';
+    const original=(await call(workflow,{cookie:staff.cookie})).result;
+    const configured={...original,preparation:true,post_processing:true,packaging:true,partner_progress:true};
+    await call(workflow,{cookie:operator.cookie,status:401});
+    await call(workflow,{cookie:staff.cookie,method:'POST',body:configured,status:204});
+    try {
+        await call(workflow,{cookie:staff.cookie,method:'POST',body:configured,status:409});
+        const current=async()=>(await call(portal,{cookie:operator.cookie})).result.find(job=>job.id===issued);
+        const advance=(who,state,revision,estimated_completion,status=204)=>call(portal+'/'+issued+'/progress',{
+            cookie:who.cookie,method:'POST',status,body:{state,revision,estimated_completion,note:'Private production fixture'},
+        });
+        const accepted=await current();
+        assert.deepEqual(accepted.next,['preparation']);
+        const estimate=new Date(Date.now()+86400*1000).toISOString();
+        await advance(outsider,'preparation',accepted.revision,estimate,404);
+        await advance(operator,'printing',accepted.revision,estimate,409);
+        await advance(operator,'preparation',accepted.revision,estimate);
+        await advance(operator,'printing',accepted.revision,estimate,409);
+        await advance(operator,'printing',(await current()).revision,estimate);
+        await advance(operator,'post_processing',(await current()).revision,estimate);
+        await advance(operator,'quality_check',(await current()).revision,estimate);
+        await advance(operator,'packaging',(await current()).revision,estimate,409);
+        const staffProgress=(state,note,status=204)=>call(admin+'/assignments/'+issued,{
+            cookie:staff.cookie,method:'POST',status,body:{state,note},
+        });
+        await staffProgress('rework','',409);
+        await staffProgress('rework','Surface review requested a reprint');
+        await advance(operator,'printing',(await current()).revision,estimate);
+        const tracked=(await call('/api/orders/'+order,{cookie:customer.cookie})).result.manufacturing;
+        assert.deepEqual(tracked.map(job=>job.state),['printing']);
+        assert.equal(Date.parse(tracked[0].estimated_completion),Date.parse(estimate));
+        assert.deepEqual(Object.keys(tracked[0]).sort(),['estimated_completion','item','state']);
+        assert.equal((await call(route,{cookie:staff.cookie})).result.items[0].assignments[0].events.at(-1).note,
+            'Private production fixture');
+    } finally {
+        const {revision}=(await call(workflow,{cookie:staff.cookie})).result;
+        await call(workflow,{cookie:staff.cookie,method:'POST',body:{...original,revision},status:204});
+    }
+    console.log('Partner portal smoke passed for scoped files, configurable progress, rework, revision guards and customer tracking.');
     return operator;
 }
 

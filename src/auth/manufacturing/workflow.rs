@@ -1,0 +1,197 @@
+use super::*;
+use chrono::{DateTime, Utc};
+use sqlx::{FromRow, Postgres, Transaction};
+
+const MANAGE_WORKFLOW: &str = "manufacturing.workflow.manage";
+const CONFLICT: Error = Error(
+    StatusCode::CONFLICT,
+    "Reload the assignment before changing its progress",
+);
+type Tx<'a> = Transaction<'a, Postgres>;
+
+#[derive(Deserialize, Serialize, FromRow)]
+struct Policy {
+    revision: i64,
+    preparation: bool,
+    post_processing: bool,
+    packaging: bool,
+    partner_progress: bool,
+}
+
+#[derive(Deserialize)]
+pub(super) struct Progress {
+    state: String,
+    note: String,
+    revision: Option<i64>,
+    estimated_completion: Option<DateTime<Utc>>,
+}
+
+#[derive(FromRow)]
+struct Assignment {
+    state: String,
+    progress_revision: i64,
+    estimated_completion: Option<DateTime<Utc>>,
+}
+
+pub(super) async fn record(
+    tx: &mut Tx<'_>,
+    id: Uuid,
+    actor: Uuid,
+    partner: Option<Uuid>,
+    input: Progress,
+) -> Result<()> {
+    let portal = partner.is_some();
+    let note = note_text(&input.note, 1000, true)?;
+    let order: Uuid = sqlx::query_scalar(
+        "SELECT r.order_id FROM manufacturing_assignments a JOIN manufacturing_requests r ON r.id=a.request_id
+        JOIN manufacturing_partner_offers f ON f.id=a.offer_id
+        WHERE a.id=$1 AND ($2::uuid IS NULL OR (f.partner_id=$2 AND a.channel='portal'))",
+    )
+    .bind(id)
+    .bind(partner)
+    .fetch_optional(&mut **tx)
+    .await?
+    .ok_or(MISSING)?;
+    let paid: bool = sqlx::query_scalar(
+        "SELECT status IN ('paid','fulfilled') AND (total_cents=0 OR total_cents>(SELECT coalesce(sum(amount_cents),0)
+            FROM commerce_refunds WHERE order_id=$1 AND status='succeeded'))
+        FROM commerce_orders WHERE id=$1 FOR UPDATE",
+    )
+    .bind(order)
+    .fetch_one(&mut **tx)
+    .await?;
+    let assignment: Assignment = sqlx::query_as(
+        "SELECT state,progress_revision,estimated_completion FROM manufacturing_assignments WHERE id=$1 FOR UPDATE",
+    )
+    .bind(id)
+    .fetch_one(&mut **tx)
+    .await?;
+    let policy: Policy = sqlx::query_as("SELECT * FROM manufacturing_workflow FOR SHARE")
+        .fetch_one(&mut **tx)
+        .await?;
+    if (!paid && input.state != "cancelled") || (portal && !policy.partner_progress) {
+        return Err(CONFLICT);
+    }
+    let estimate = input
+        .estimated_completion
+        .or(assignment.estimated_completion);
+    if assignment.state == input.state && estimate == assignment.estimated_completion {
+        return Ok(());
+    }
+    if (portal && input.revision.is_none())
+        || input
+            .revision
+            .is_some_and(|revision| revision != assignment.progress_revision)
+    {
+        return Err(CONFLICT);
+    }
+    match input.estimated_completion {
+        Some(date)
+            if Some(date) != assignment.estimated_completion
+                && (date <= Utc::now() || date > Utc::now() + chrono::Duration::days(365)) =>
+        {
+            return Err(bad());
+        }
+        _ => {}
+    }
+    let allowed: Vec<String> = sqlx::query_scalar("SELECT manufacturing_available_stages($1,$2)")
+        .bind(&assignment.state)
+        .bind(portal)
+        .fetch_one(&mut **tx)
+        .await?;
+    let estimates_allowed = matches!(
+        assignment.state.as_str(),
+        "accepted"
+            | "preparation"
+            | "printing"
+            | "post_processing"
+            | "quality_check"
+            | "rework"
+            | "packaging"
+    );
+    let updates_estimate = assignment.state == input.state && estimates_allowed;
+    if !(allowed.contains(&input.state) || updates_estimate)
+        || (matches!(input.state.as_str(), "rejected" | "cancelled" | "rework") && note.is_empty())
+    {
+        return Err(CONFLICT);
+    }
+    sqlx::query(
+        "UPDATE manufacturing_assignments SET state=$2,estimated_completion=$3,
+            progress_revision=progress_revision+1,updated_at=now() WHERE id=$1",
+    )
+    .bind(id)
+    .bind(&input.state)
+    .bind(estimate)
+    .execute(&mut **tx)
+    .await?;
+    sqlx::query("INSERT INTO manufacturing_assignment_events(assignment_id,state,note,actor,estimated_completion)
+        VALUES($1,$2,$3,$4,$5)")
+        .bind(id).bind(input.state).bind(note).bind(actor).bind(estimate).execute(&mut **tx).await?;
+    Ok(())
+}
+
+async fn portal_progress(
+    State(db): State<PgPool>,
+    h: HeaderMap,
+    Path(assignment): Path<Uuid>,
+    Json(input): Json<Progress>,
+) -> Result<StatusCode> {
+    origin(&h)?;
+    let user = customer(&db, &h).await?.0;
+    let mut tx = db.begin().await?;
+    let partner = portal::scope(&mut tx, user).await?;
+    record(&mut tx, assignment, user, Some(partner), input).await?;
+    tx.commit().await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn policy(State(db): State<PgPool>, h: HeaderMap) -> Result<Response> {
+    staff::permission(&db, &h, MANAGE_WORKFLOW).await?;
+    let policy: Policy = sqlx::query_as("SELECT * FROM manufacturing_workflow")
+        .fetch_one(&db)
+        .await?;
+    Ok(delivery::private(json!(policy)))
+}
+
+async fn save_policy(
+    State(db): State<PgPool>,
+    h: HeaderMap,
+    Json(input): Json<Policy>,
+) -> Result<StatusCode> {
+    origin(&h)?;
+    let actor = staff::permission(&db, &h, MANAGE_WORKFLOW).await?;
+    let mut tx = db.begin().await?;
+    let updated = sqlx::query(
+        "UPDATE manufacturing_workflow SET revision=revision+1,preparation=$2,post_processing=$3,
+            packaging=$4,partner_progress=$5 WHERE revision=$1",
+    )
+    .bind(input.revision)
+    .bind(input.preparation)
+    .bind(input.post_processing)
+    .bind(input.packaging)
+    .bind(input.partner_progress)
+    .execute(&mut *tx)
+    .await?;
+    if updated.rows_affected() != 1 {
+        return Err(Error(
+            StatusCode::CONFLICT,
+            "Reload the updated manufacturing workflow",
+        ));
+    }
+    sqlx::query("INSERT INTO auth_audit_logs(user_id,event,details) VALUES($1,'manufacturing.workflow.update',$2::jsonb)")
+        .bind(actor).bind(json!(input).to_string()).execute(&mut *tx).await?;
+    tx.commit().await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+pub(super) fn routes() -> Router<PgPool> {
+    Router::new()
+        .route(
+            "/api/admin/manufacturing/workflow",
+            get(policy).post(save_policy),
+        )
+        .route(
+            "/api/manufacturing/partner/assignments/{assignment}/progress",
+            post(portal_progress),
+        )
+}

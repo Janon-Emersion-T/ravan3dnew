@@ -1,7 +1,7 @@
 import { $, api, button, formAction, input, node, show } from '/studio/ui.js';
+import { localDateInput, stages } from '/manufacturing/stages.js';
 
 const root='/api/manufacturing/partner/assignments';
-const statuses={issued:'Needs response',accepted:'Accepted',printing:'Printing',quality_check:'Quality check',ready:'Ready',completed:'Completed'};
 const destinations={ravan:'Deliver to Ravan3D',direct:'Direct delivery',collection:'Collection'};
 async function download(id){
     const response=await fetch(root+'/'+id+'/file',{method:'POST',cache:'no-store'});
@@ -16,8 +16,9 @@ async function download(id){
 function card(assignment){
     const section=node('section');
     const label=[assignment.technology,assignment.material,assignment.color,assignment.finish].filter(Boolean).join(' · ');
-    section.append(node('h2',assignment.quantity+' × '+label),node('p',statuses[assignment.state]),node('p',destinations[assignment.destination]));
+    section.append(node('h2',assignment.quantity+' × '+label),node('p',stages[assignment.state]),node('p',destinations[assignment.destination]));
     section.append(node('p','Assignment '+assignment.id));
+    if(assignment.estimated_completion)section.append(node('p','Estimated completion '+new Date(assignment.estimated_completion).toLocaleString()));
     if(assignment.instruction)section.append(node('p',assignment.instruction));
     if(assignment.download)section.append(button('Download approved GLB',()=>download(assignment.id)));
     if(assignment.state==='issued'){
@@ -30,6 +31,27 @@ function card(assignment){
             await api(root+'/'+assignment.id,{method:'POST',body:{state:state.value,note:note.value}});
             await load();
             show('Response recorded.');
+        });
+        section.append(form);
+    }
+    if(assignment.can_update_estimate){
+        const form=node('form');
+        const [step,state]=input('Manufacturing stage','select',{name:'state'});
+        state.replaceChildren(new Option('Keep current stage',assignment.state),
+            ...assignment.next.map(value=>new Option(stages[value],value)));
+        const [dateField,estimate]=input('Estimated completion (local time)','datetime-local',{
+            value:assignment.estimated_completion?localDateInput(assignment.estimated_completion):'',
+        });
+        const [notes,note]=input('Progress notes','textarea',{maxLength:1000});
+        const previous=estimate.value;
+        form.append(step,dateField,notes,node('button','Update progress'));
+        formAction(form,async()=>{
+            await api(root+'/'+assignment.id+'/progress',{method:'POST',body:{
+                state:state.value,note:note.value,revision:assignment.revision,
+                estimated_completion:estimate.value&&estimate.value!==previous?new Date(estimate.value).toISOString():null,
+            }});
+            await load();
+            show('Progress recorded.');
         });
         section.append(form);
     }

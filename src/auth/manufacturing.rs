@@ -6,6 +6,7 @@ mod manual;
 mod portal;
 pub(super) mod pricing;
 mod quotes;
+mod workflow;
 
 const MANAGE: &str = "manufacturing.partners.manage";
 
@@ -290,4 +291,5 @@ pub(super) fn routes() -> Router<PgPool> {
         .merge(portal::routes())
         .merge(quotes::routes())
         .merge(pricing::routes())
+        .merge(workflow::routes())
 }

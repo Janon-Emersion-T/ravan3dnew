@@ -52,6 +52,11 @@ pub(super) async fn order_detail(
             'shipping_cents',o.shipping_cents,'delivery',o.delivery_snapshot,'design_stage',o.design_stage,
             'shipment',(SELECT to_jsonb(s)-'order_id' FROM commerce_shipments s WHERE s.order_id=o.id),
             'instructions', CASE WHEN o.payment_method='stripe' AND o.delivery_method<>'collection' THEN '' ELSE o.instructions END, 'expires_at', o.expires_at, 'created_at', o.created_at,
+            'manufacturing', (SELECT coalesce(jsonb_agg(jsonb_build_object('state',a.state,
+                'estimated_completion',a.estimated_completion,'item',coalesce(l.specification->>'name',l.origin))
+                ORDER BY l.id),'[]') FROM manufacturing_requests r
+                JOIN commerce_order_lines l ON l.id=r.order_line_id JOIN manufacturing_assignments a ON a.request_id=r.id
+                WHERE r.order_id=o.id AND a.state NOT IN ('rejected','cancelled')),
             'items', coalesce((
                 SELECT jsonb_agg(jsonb_build_object(
                     'product_id', l.product_id, 'variant_id', l.variant_id, 'origin', l.origin,

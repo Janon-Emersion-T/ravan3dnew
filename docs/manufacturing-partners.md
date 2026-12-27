@@ -40,3 +40,10 @@ Revising the policy after a preview requires staff to review a changed total. Is
 Manual mode lets staff choose an eligible current quote. Hybrid mode lets staff request a ranked comparison. Automatic mode records a new recommendation whenever a partner answers, revises or declines, or staff reject a quote. Staff with selection configuration access can set weights for manufacturing and setup cost, shipping, turnaround, quality, reliability and configured partner priority. Quotes that no longer match the request or have expired are excluded. Quality and reliability use observations from the last 180 days and start with a neutral score for new partners.
 
 Staff still approve a quotation before issuing manufacturing work. In hybrid and automatic modes, anyone selecting a lower-ranked quote must hold override permission and enter a reason. The approval snapshot records the selected rank, recommended quote, policy revision and override reason. Automatic ranking does not issue a binding manufacturing order.
+
+
+## Production progress
+
+Staff with `manufacturing.workflow.manage` can configure preparation, post-processing and packaging as required stages on the Manufacturing assignments page. The initial settings preserve the existing production path through printing and quality inspection. Changes apply to the next transition. An assignment already in an optional stage can still leave that stage after the setting is disabled.
+
+When partner progress is enabled, portal users can update schedules and advance their own accepted work through enabled stages. Ravan3D staff retain the quality decision, can request rework with a reason, and record completion. Staff see the assignment timeline and notes. Customers see the current stage and estimated completion date on their order. The estimate is a production forecast. Shipment dates and tracking use the separate delivery workflow.

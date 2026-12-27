@@ -68,9 +68,12 @@ async fn assignments(State(db): State<PgPool>, h: HeaderMap) -> Result<Response>
     let partner = scope(&mut tx, user).await?;
     let raw:String=sqlx::query_scalar("SELECT coalesce(jsonb_agg(a ORDER BY issued_at DESC),'[]')::text FROM (
         SELECT a.id,a.state,a.destination,a.instruction,a.issued_at,r.quantity,
+         a.estimated_completion,a.progress_revision AS revision,manufacturing_available_stages(a.state,true) AS next,
+         (SELECT partner_progress FROM manufacturing_workflow) AND a.state IN
+            ('accepted','preparation','printing','post_processing','quality_check','rework','packaging') AS can_update_estimate,
          a.cost_snapshot->>'technology' AS technology,a.cost_snapshot->>'material' AS material,
          a.cost_snapshot->>'color' AS color,a.cost_snapshot->>'finish' AS finish,
-         a.share_approved_file AND a.state IN ('accepted','printing','quality_check','ready') AS download
+         a.share_approved_file AND a.state IN ('accepted','preparation','printing','post_processing','quality_check','rework','packaging','ready') AS download
         FROM manufacturing_assignments a JOIN manufacturing_partner_offers f ON f.id=a.offer_id
         JOIN manufacturing_requests r ON r.id=a.request_id
         WHERE f.partner_id=$1 AND a.channel='portal' AND a.state NOT IN ('cancelled','rejected')
@@ -112,7 +115,7 @@ async fn respond(
             "This assignment no longer accepts a response",
         ));
     }
-    sqlx::query("UPDATE manufacturing_assignments SET state=$2,updated_at=now() WHERE id=$1")
+    sqlx::query("UPDATE manufacturing_assignments SET state=$2,updated_at=now(),progress_revision=progress_revision+1 WHERE id=$1")
         .bind(assignment)
         .bind(&input.state)
         .execute(&mut *tx)
@@ -138,7 +141,7 @@ async fn file(
         JOIN studio_versions v ON v.id=l.studio_version_id JOIN studio_projects p ON p.id=v.project_id
         JOIN studio_files f ON f.id=v.file_id AND f.project_id=v.project_id
         WHERE a.id=$1 AND o.partner_id=$2 AND a.channel='portal' AND a.share_approved_file
-         AND a.state IN ('accepted','printing','quality_check','ready') AND l.origin='studio_model'
+         AND a.state IN ('accepted','preparation','printing','post_processing','quality_check','rework','packaging','ready') AND l.origin='studio_model'
          AND sale.status='paid' AND (sale.total_cents=0 OR sale.total_cents>(SELECT coalesce(sum(amount_cents),0)
              FROM commerce_refunds WHERE order_id=sale.id AND status='succeeded'))
          AND p.state<>'deleted' AND f.kind IN ('uploaded','generated','design') AND f.mime='model/gltf-binary'

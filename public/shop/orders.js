@@ -1,3 +1,5 @@
+import { stages as manufacturingStages } from '/manufacturing/stages.js';
+
 'use strict';
 
 (() => {
@@ -231,6 +233,17 @@
                 const downloads=element('a','Open licensed downloads');
                 downloads.href='/studio/digital/';
                 orderPane.append(downloads);
+            }
+            if(order.manufacturing?.length){
+                const progress=element('ul');
+                for(const item of order.manufacturing){
+                    const estimate=item.estimated_completion
+                        ?' ? Estimated completion '+new Date(item.estimated_completion).toLocaleDateString():'';
+                    const label=['studio_model','catalog_customized','catalog_variant','catalog_product'].includes(item.item)
+                        ?'Made-to-order item':item.item;
+                    progress.append(element('li',label+' ? '+manufacturingStages[item.state]+estimate));
+                }
+                orderPane.append(element('h3','Manufacturing progress'),progress);
             }
             if(order.shipment){
                 orderPane.append(element('p',order.shipment.carrier+' · '+order.shipment.tracking_number));

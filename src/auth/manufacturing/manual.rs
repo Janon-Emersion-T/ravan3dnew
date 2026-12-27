@@ -20,12 +20,6 @@ struct Issue {
     share_approved_file: bool,
 }
 
-#[derive(Deserialize)]
-struct Transition {
-    state: String,
-    note: String,
-}
-
 #[derive(FromRow)]
 struct Line {
     order_id: Uuid,
@@ -65,8 +59,9 @@ async fn lines(
         'items',(SELECT coalesce(jsonb_agg(jsonb_build_object('id',l.id,'quantity',coalesce((l.specification->>'manufacturing_quantity')::integer,l.quantity),
          'name',coalesce(l.specification->>'name',l.origin),'assignments',
             (SELECT coalesce(jsonb_agg(jsonb_build_object('id',a.id,'state',a.state,'channel',a.channel,'cost',a.cost_snapshot,
-                'destination',a.destination,'events',
-                (SELECT coalesce(jsonb_agg(jsonb_build_object('state',e.state,'note',e.note,'at',e.recorded_at)
+                'destination',a.destination,'estimated_completion',a.estimated_completion,'revision',a.progress_revision,
+                'next',manufacturing_available_stages(a.state,false),'events',
+                (SELECT coalesce(jsonb_agg(jsonb_build_object('state',e.state,'note',e.note,'at',e.recorded_at,'estimated_completion',e.estimated_completion)
                     ORDER BY e.id),'[]') FROM manufacturing_assignment_events e WHERE e.assignment_id=a.id))
              ORDER BY a.issued_at DESC),'[]')
              FROM manufacturing_requests r JOIN manufacturing_assignments a ON a.request_id=r.id WHERE r.order_line_id=l.id))
@@ -233,7 +228,8 @@ async fn issue(
     }
     let inserted = sqlx::query(
         "INSERT INTO manufacturing_assignments(id,request_id,offer_id,channel,destination,state,
-        cost_snapshot,instruction,issued_by,share_approved_file) VALUES($1,$2,$3,$8,$4,'issued',$5::jsonb,$6,$7,$9)
+        cost_snapshot,instruction,issued_by,share_approved_file,estimated_completion)
+        VALUES($1,$2,$3,$8,$4,'issued',$5::jsonb,$6,$7,$9,($5::jsonb->>'completes_at')::timestamptz)
         ON CONFLICT DO NOTHING",
     )
     .bind(input.key)
@@ -259,38 +255,12 @@ async fn advance(
     State(db): State<PgPool>,
     h: HeaderMap,
     Path(assignment): Path<Uuid>,
-    Json(input): Json<Transition>,
+    Json(input): Json<workflow::Progress>,
 ) -> Result<StatusCode> {
     origin(&h)?;
     let actor = staff::permission(&db, &h, ASSIGN).await?;
-    let note = note_text(&input.note, 1000, true)?;
     let mut tx = db.begin().await?;
-    let state: String =
-        sqlx::query_scalar("SELECT state FROM manufacturing_assignments WHERE id=$1 FOR UPDATE")
-            .bind(assignment)
-            .fetch_optional(&mut *tx)
-            .await?
-            .ok_or(MISSING)?;
-    if state == input.state {
-        return Ok(StatusCode::NO_CONTENT);
-    }
-    let valid = matches!(
-        (state.as_str(), input.state.as_str()),
-        ("issued", "accepted" | "rejected" | "cancelled")
-            | ("accepted", "printing" | "cancelled")
-            | ("printing", "quality_check" | "cancelled")
-            | ("quality_check", "ready" | "printing" | "cancelled")
-            | ("ready", "completed" | "cancelled")
-    );
-    if !valid || (matches!(input.state.as_str(), "rejected" | "cancelled") && note.is_empty()) {
-        return Err(CONFLICT);
-    }
-    sqlx::query("UPDATE manufacturing_assignments SET state=$2,updated_at=now() WHERE id=$1")
-        .bind(assignment)
-        .bind(&input.state)
-        .execute(&mut *tx)
-        .await?;
-    add_event(&mut tx, assignment, &input.state, &note, actor).await?;
+    workflow::record(&mut tx, assignment, actor, None, input).await?;
     tx.commit().await?;
     Ok(StatusCode::NO_CONTENT)
 }
