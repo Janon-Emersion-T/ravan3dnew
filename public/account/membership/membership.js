@@ -18,16 +18,37 @@ async function load(){
     const active=billing.subscription;
     if(active?.confirmed){
         plans.append(node('h3',active.tier));
+        if(active.payment_failed)plans.append(node('p','Stripe could not collect the latest renewal. Benefits expire at the end of the paid period.'));
+        if(active.change){
+            const messages={submitting:'Confirm the pending request to recover its Stripe invoice.',
+                pending:'Waiting for Stripe to confirm the plan-change invoice.',
+                payment_failed:'Stripe could not collect the plan-change invoice. Your previous plan stays active.'};
+            plans.append(node('p',messages[active.change.status]));
+            if(active.change.status==='submitting'&&billing.checkout_available){
+                plans.append(button('Resume plan change',()=>confirmChange(active.change.id)));
+            }
+        }
         if(active.paid_through)plans.append(node('p','Paid through '+new Date(active.paid_through).toLocaleDateString('en-CA',{timeZone:'UTC'})));
+        if(active.payment_failed||active.change?.status==='payment_failed'){
+            plans.append(button('Open Stripe test invoice',async()=>{
+                const result=await api('/api/account/membership/pay-invoice',{method:'POST'});
+                location.assign(result.url);
+            }));
+        }
         if(active.cancel_at_period_end)plans.append(node('p','Cancellation is scheduled for the end of the billing period.'));
         plans.append(button(active.cancel_at_period_end?'Resume renewal':'Cancel at end of billing period',async()=>{
             await api(endpoint,{method:'POST',body:{cancel_at_period_end:!active.cancel_at_period_end}});
             await load();
         }));
+        if(billing.checkout_available&&!active.change&&!active.cancel_at_period_end){
+            for(const plan of billing.plans.filter(plan=>plan.id!==active.id)){
+                plans.append(button('Review '+plan.name+' · '+planCost(plan),()=>previewChange(plan,plans)));
+            }
+        }
     }else{
         const available=active?[{id:active.id,name:active.tier}]:billing.plans;
         for(const plan of available){
-            const title=plan.subscription_cents===undefined?plan.name:plan.name+' · '+money(plan.subscription_cents)+' per month';
+            const title=plan.subscription_cents===undefined?plan.name:plan.name+' · '+planCost(plan);
             plans.append(node('h3',title));
             if(billing.checkout_available)plans.append(button(active?'Resume Checkout':'Subscribe in Stripe test mode',async()=>{
                 const result=await api(endpoint+'/'+plan.id,{method:'POST'});
@@ -37,4 +58,26 @@ async function load(){
         }
     }
 }
+function planCost(plan){
+    return money(plan.subscription_cents)+' per '+plan.billing_interval;
+}
+
+async function confirmChange(id){
+    await api('/api/account/membership/plan-change/'+id,{method:'POST'});
+    await load();
+}
+
+async function previewChange(plan,plans){
+    const quote=await api('/api/account/membership/plan-preview/'+plan.id,{method:'POST'});
+    $('plan-preview')?.remove();
+    const review=node('div');
+    review.id='plan-preview';
+    review.append(node('h3','Review '+plan.name),
+        node('p','Recurring price '+planCost(plan)),
+        node('p','Proration before tax '+money(quote.proration_cents)),
+        node('p','Estimated amount due on the next invoice '+money(quote.next_invoice_due_cents)),
+        button('Confirm plan change',()=>confirmChange(quote.id)));
+    plans.append(review);
+}
+
 load().catch(error=>show(error.message,true));

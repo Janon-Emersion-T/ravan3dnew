@@ -42,7 +42,7 @@ This matrix tracks the numbered consolidated brief. A partially delivered sectio
 | 30. Digital entitlements | Incomplete | Owner-scoped entitlements use paid activation, immutable license terms, expiration, atomic download limits and refund suspension. Broader digital distribution remains open. |
 | 31. Dynamic membership tiers | Incomplete | Staff can configure tier priority, catalog discounts and monthly Studio credit grants. A paid Stripe test subscription can activate the same catalog discount and credit benefits. Plan switches remain open. |
 | 32. Membership assignment | Incomplete | Manual overrides and lifetime paid CAD spending qualification pass local tests. An active paid subscription takes precedence over spending qualification. Manual assignment retains priority. |
-| 33. Stripe subscriptions | Incomplete | Configured monthly CAD test plans use hosted Checkout, signed paid-invoice activation and renewal, and period-end cancellation or resumption. Staff can recover Checkout state and the latest paid invoice through Stripe lookups. Plan changes, proration and external sandbox checkout remain open. |
+| 33. Stripe subscriptions | Incomplete | Monthly and annual CAD test plans support proration preview and invoice-driven tier changes. Local fixtures cover failed payment, replay and renewal. Staff can recover Checkout and invoice state. Subscription refunds, full billing history and external Stripe sandbox verification remain open. |
 | 34. Promotion management | Incomplete | Promotion administration remains open. |
 | 35. Promotion validation | Incomplete | Promotion validation and transactional redemption remain open. |
 | 36. Materials | Incomplete | Retain material specifications, density and estimate inputs. Add partner-supported materials and finishes. Filament and resin purchasing are intentionally excluded by the business owner. |
@@ -127,7 +127,7 @@ This matrix tracks the numbered consolidated brief. A partially delivered sectio
 
 ## Resume order
 
-- Implement Stripe subscription tier changes and proration with an accepted price preview, an invoice-driven switch to the new tier and full billing-event history for staff.
+- Finish subscription refund handling and staff billing history. Handle partial and full subscription invoice refunds without double-counting spend or revoking unrelated credits. External Stripe sandbox verification remains open.
 - Continue with promotion redemption, then manufacturing partner onboarding, selection, quotations, portal and fulfillment. Retain model validation, optional slicing and finished-product inventory. Complete public digital listings and price additional Tripo operations alongside their processing workflows.
 - Verify the Stripe Tax journal and reversals against a configured external sandbox. External sandbox verification is independent of remaining application work.
 
@@ -141,7 +141,7 @@ This matrix tracks the numbered consolidated brief. A partially delivered sectio
 | 4. Paid regeneration | Credit packages and verified one-time grant issuance pass on local fixtures. Customer-specific operation charges and regeneration pricing are implemented. Additional processing operations remain open. |
 | 5. Advanced modification | Existing Shop preview and professional intake pass. Advanced Tripo model processing remains open. |
 | 6. Digital purchase | Private project-owner digital purchase and verified download entitlements pass local fixtures. Public product listings remain open. |
-| 7. Membership | Staff tier management, customer tier display, catalog discounts and signed subscription activation, renewal and cancellation pass local fixtures. Plan changes and external sandbox checkout remain open. |
+| 7. Membership | Staff tier management, customer tier display, catalog discounts and signed subscription activation, paid plan changes, failed-payment handling, renewal and cancellation pass local fixtures. External sandbox checkout and subscription refunds remain open. |
 | 8. Returning customer benefits | Studio individual allowances and one monthly membership grant pass local fixtures. Paid subscription credits share the same ledger. Promotion benefits remain open. |
 | 9. Manufacturing | Geometry and material estimates pass. Partner management, outsourced production, optional slicing and quality control remain open. |
 | 10. Canadian shipping | Canadian catalog delivery now supports posted zone rates, destination taxes and manual shipment tracking. Live carrier rates, split shipments and external Stripe Tax sandbox verification remain open. |

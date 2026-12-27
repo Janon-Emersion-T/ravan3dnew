@@ -18,16 +18,19 @@ pub(super) async fn ensure_monthly_credit(tx: &mut Tx<'_>, user: Uuid) -> Result
         "SELECT m.id AS tier,m.configured_by AS actor,m.monthly_credits AS amount,cycle.invoice_id AS invoice,cycle.ends_at AS expires_at
          FROM effective_membership($1) m
          LEFT JOIN LATERAL (
-            SELECT i.invoice_id,i.ends_at FROM membership_subscriptions s
+            SELECT i.invoice_id,CASE WHEN i.billing_interval='year'
+                THEN least(i.ends_at,(date_trunc('month',now() AT TIME ZONE 'UTC')+interval '1 month') AT TIME ZONE 'UTC')
+                ELSE i.ends_at END AS ends_at,i.billing_interval
+              FROM membership_subscriptions s
               JOIN membership_subscription_invoices i ON i.subscription_id=s.id
               WHERE m.source='subscription' AND s.user_id=$1 AND s.ended_at IS NULL
-                AND i.starts_at<=now() AND i.ends_at>now()
+                AND i.starts_at<=now() AND i.ends_at>now() AND i.replaced_at IS NULL
               ORDER BY i.starts_at DESC LIMIT 1
          ) cycle ON true
          WHERE m.monthly_credits>0 AND NOT EXISTS(
             SELECT 1 FROM membership_monthly_grants WHERE user_id=$1
                 AND (month=(date_trunc('month',now() AT TIME ZONE 'UTC'))::date
-                    OR stripe_invoice=cycle.invoice_id))",
+                    OR (cycle.billing_interval='month' AND stripe_invoice=cycle.invoice_id)))",
     )
     .bind(user)
     .fetch_optional(&mut **tx)
@@ -79,6 +82,12 @@ struct Tier {
     monthly_credits: i32,
     stripe_price_id: Option<String>,
     subscription_cents: Option<i32>,
+    #[serde(default = "default_interval")]
+    billing_interval: String,
+}
+
+fn default_interval() -> String {
+    "month".to_owned()
 }
 
 #[derive(Deserialize)]
@@ -119,6 +128,7 @@ async fn save_tier(
     if !(0..=10_000).contains(&tier.priority)
         || !(0..=5000).contains(&tier.discount_basis_points)
         || !(0..=1000).contains(&tier.monthly_credits)
+        || !matches!(tier.billing_interval.as_str(), "month" | "year")
         || tier.stripe_price_id.is_some() != tier.subscription_cents.is_some()
         || tier
             .stripe_price_id
@@ -134,15 +144,15 @@ async fn save_tier(
         return Err(bad());
     }
     let mut tx = db.begin().await?;
-    let saved = sqlx::query("INSERT INTO membership_tiers(id,name,enabled,priority,spend_floor_cents,discount_basis_points,monthly_credits,configured_by,stripe_price_id,subscription_cents)
-        VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)
+    let saved = sqlx::query("INSERT INTO membership_tiers(id,name,enabled,priority,spend_floor_cents,discount_basis_points,monthly_credits,configured_by,stripe_price_id,subscription_cents,billing_interval)
+        VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)
         ON CONFLICT(id) DO UPDATE SET name=excluded.name,enabled=excluded.enabled,priority=excluded.priority,
          spend_floor_cents=excluded.spend_floor_cents,discount_basis_points=excluded.discount_basis_points,
          monthly_credits=excluded.monthly_credits,configured_by=excluded.configured_by,
-        stripe_price_id=excluded.stripe_price_id,subscription_cents=excluded.subscription_cents")
+        stripe_price_id=excluded.stripe_price_id,subscription_cents=excluded.subscription_cents,billing_interval=excluded.billing_interval")
         .bind(tier.id).bind(name).bind(tier.enabled).bind(tier.priority).bind(tier.spend_floor_cents)
         .bind(tier.discount_basis_points).bind(tier.monthly_credits).bind(actor)
-        .bind(&tier.stripe_price_id).bind(tier.subscription_cents).execute(&mut *tx).await;
+        .bind(&tier.stripe_price_id).bind(tier.subscription_cents).bind(&tier.billing_interval).execute(&mut *tx).await;
     if saved
         .as_ref()
         .err()

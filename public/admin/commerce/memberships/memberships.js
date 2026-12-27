@@ -9,18 +9,20 @@ const fields=[
     ['Minimum lifetime paid spend (CAD cents, optional)','spend_floor_cents','number'],
     ['Catalog discount (basis points)','discount_basis_points','number'],['Monthly generation credits','monthly_credits','number'],
     ['Stripe recurring test price ID (optional)','stripe_price_id','text'],
-    ['Monthly subscription (CAD cents, optional)','subscription_cents','number'],
+    ['Subscription price (CAD cents, optional)','subscription_cents','number'],
+    ['Billing interval','billing_interval','select'],
 ];
 let tiers=[];
 let draft;
 function render(){
     draft=tiers.find(t=>t.id===chooser.value)??{
         id:crypto.randomUUID(),name:'',enabled:false,priority:0,spend_floor_cents:null,
-        discount_basis_points:0,monthly_credits:0,stripe_price_id:null,subscription_cents:null,
+        discount_basis_points:0,monthly_credits:0,stripe_price_id:null,subscription_cents:null,billing_interval:'month',
     };
     tierForm.replaceChildren();
     for(const [label,key,type] of fields){
         const [wrapper,control]=input(label,type,{name:key,required:!['enabled','spend_floor_cents','stripe_price_id','subscription_cents'].includes(key)});
+        if(type==='select')control.append(new Option('Monthly','month'),new Option('Annual','year'));
         if(type==='checkbox')control.checked=draft[key];
         else control.value=draft[key]??'';
         if(type==='number'){control.min='0';control.step='1';}

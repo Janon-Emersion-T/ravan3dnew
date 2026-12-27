@@ -2,18 +2,22 @@ use super::*;
 use axum::extract::Path;
 use reqwest::{Method, Url};
 
+mod plan_changes;
+
 #[derive(FromRow)]
 struct Enrollment {
     id: Uuid,
     tier_id: Uuid,
     price_id: String,
     unit_cents: i32,
+    billing_interval: String,
     return_url: String,
     checkout_expires_at: DateTime<Utc>,
     checkout_session: Option<String>,
     stripe_subscription: Option<String>,
     stripe_customer: Option<String>,
     ended_at: Option<DateTime<Utc>>,
+    cancel_at_period_end: bool,
 }
 
 #[derive(Deserialize)]
@@ -90,8 +94,8 @@ async fn enrollment(db: &PgPool, user: Uuid, tier: Uuid, app: &str) -> Result<En
         return Ok(active);
     }
     let expires = (Utc::now() + chrono::Duration::hours(1)).timestamp();
-    let result = sqlx::query_as("INSERT INTO membership_subscriptions(id,user_id,tier_id,price_id,unit_cents,return_url,checkout_expires_at)
-        SELECT $1,$2,id,stripe_price_id,subscription_cents,$4,to_timestamp($5) FROM membership_tiers
+    let result = sqlx::query_as("INSERT INTO membership_subscriptions(id,user_id,tier_id,price_id,unit_cents,return_url,checkout_expires_at,billing_interval)
+        SELECT $1,$2,id,stripe_price_id,subscription_cents,$4,to_timestamp($5),billing_interval FROM membership_tiers
         WHERE id=$3 AND enabled AND stripe_price_id IS NOT NULL RETURNING *")
         .bind(Uuid::new_v4()).bind(user).bind(tier).bind(app).bind(expires).fetch_optional(&mut *tx).await?.ok_or(UNAVAILABLE)?;
     tx.commit().await?;
@@ -126,18 +130,13 @@ async fn remote_checkout(
     if enrollment.checkout_expires_at <= Utc::now() + chrono::Duration::minutes(32) {
         return Err(UNAVAILABLE);
     }
-    let price: Value =
-        stripe::decode(gateway.request(Method::GET, &format!("/prices/{}", enrollment.price_id))?)
-            .await?;
-    if price["id"] != enrollment.price_id
-        || price["active"] != true
-        || price["livemode"] != false
-        || price["currency"] != "cad"
-        || price["unit_amount"] != enrollment.unit_cents
-        || price["recurring"]["interval"] != "month"
-        || price["recurring"]["interval_count"] != 1
-        || price["recurring"]["usage_type"] != "licensed"
-        || price["billing_scheme"] != "per_unit"
+    if !plan_changes::verify_price(
+        gateway,
+        &enrollment.price_id,
+        enrollment.unit_cents,
+        &enrollment.billing_interval,
+    )
+    .await?
     {
         sqlx::query(
             "UPDATE membership_subscriptions SET ended_at=now() WHERE id=$1
@@ -281,6 +280,10 @@ async fn invoice_paid(db: &PgPool, id: Uuid, invoice: &Value) -> Result<()> {
     let mut tx = db.begin().await?;
     let record = lock(&mut tx, id).await?;
     validate_subscription(&record, customer, subscription)?;
+    if plan_changes::apply_paid(&mut tx, &record, invoice, invoice_id, subscription).await? {
+        tx.commit().await?;
+        return Ok(());
+    }
     let lines = invoice["lines"]["data"].as_array().ok_or(GATEWAY)?;
     let mut eligible = lines.iter().filter(|line| {
         line["pricing"]["price_details"]["price"] == record.price_id
@@ -299,7 +302,7 @@ async fn invoice_paid(db: &PgPool, id: Uuid, invoice: &Value) -> Result<()> {
         .ok_or(GATEWAY)?;
     if eligible.next().is_some()
         || end <= start
-        || end - start > chrono::Duration::days(32)
+        || end - start > plan_changes::max_period(&record.billing_interval)
         || paid < record.unit_cents
     {
         return Err(GATEWAY);
@@ -308,16 +311,18 @@ async fn invoice_paid(db: &PgPool, id: Uuid, invoice: &Value) -> Result<()> {
         return Ok(());
     }
     sqlx::query(
-        "UPDATE membership_subscriptions SET stripe_subscription=$2,stripe_customer=$3 WHERE id=$1",
+        "UPDATE membership_subscriptions SET stripe_subscription=$2,stripe_customer=$3,
+        failed_invoice=CASE WHEN failed_invoice=$4 THEN NULL ELSE failed_invoice END WHERE id=$1",
     )
     .bind(id)
     .bind(subscription)
     .bind(customer)
+    .bind(invoice_id)
     .execute(&mut *tx)
     .await?;
-    sqlx::query("INSERT INTO membership_subscription_invoices(invoice_id,subscription_id,starts_at,ends_at,paid_cents)
-        VALUES($1,$2,$3,$4,$5) ON CONFLICT DO NOTHING")
-        .bind(invoice_id).bind(id).bind(start).bind(end).bind(paid).execute(&mut *tx).await?;
+    sqlx::query("INSERT INTO membership_subscription_invoices(invoice_id,subscription_id,starts_at,ends_at,paid_cents,billing_interval)
+        VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT DO NOTHING")
+        .bind(invoice_id).bind(id).bind(start).bind(end).bind(paid).bind(&record.billing_interval).execute(&mut *tx).await?;
     tx.commit().await?;
     Ok(())
 }
@@ -371,7 +376,9 @@ pub(super) async fn webhook(
 ) -> Result<bool> {
     let metadata = match kind {
         "checkout.session.completed" | "checkout.session.expired" => "/metadata/ravan_membership",
-        "invoice.paid" => "/parent/subscription_details/metadata/ravan_membership",
+        "invoice.paid" | "invoice.payment_failed" | "invoice.voided" => {
+            "/parent/subscription_details/metadata/ravan_membership"
+        }
         "customer.subscription.updated"
         | "customer.subscription.deleted"
         | "customer.subscription.created" => "/metadata/ravan_membership",
@@ -382,6 +389,9 @@ pub(super) async fn webhook(
     };
     match kind {
         "invoice.paid" => invoice_paid(db, id, object).await?,
+        "invoice.payment_failed" | "invoice.voided" => {
+            plan_changes::record_failure(db, id, object, kind).await?
+        }
         "checkout.session.completed" | "checkout.session.expired" => {
             record_checkout(db, id, object).await?
         }
@@ -401,11 +411,13 @@ pub(super) async fn webhook(
 async fn account(State(db): State<PgPool>, h: HeaderMap) -> Result<Response> {
     let user = customer(&db, &h).await?.0;
     let payload: String = sqlx::query_scalar("SELECT jsonb_build_object('plans',
-        (SELECT coalesce(jsonb_agg(jsonb_build_object('id',id,'name',name,'subscription_cents',subscription_cents)
+        (SELECT coalesce(jsonb_agg(jsonb_build_object('id',id,'name',name,'subscription_cents',subscription_cents,'billing_interval',billing_interval)
             ORDER BY priority DESC,name),'[]') FROM membership_tiers WHERE enabled AND stripe_price_id IS NOT NULL),
         'subscription',(SELECT jsonb_build_object('tier',t.name,'id',t.id,'cancel_at_period_end',s.cancel_at_period_end,
-            'confirmed',s.stripe_subscription IS NOT NULL,'paid_through',(SELECT max(ends_at)
-                FROM membership_subscription_invoices WHERE subscription_id=s.id))
+            'confirmed',s.stripe_subscription IS NOT NULL,'change',(SELECT jsonb_build_object('id',c.id,'status',c.status)
+                FROM membership_plan_changes c WHERE c.subscription_id=s.id AND c.status IN ('submitting','pending','payment_failed')),
+            'billing_interval',s.billing_interval,'payment_failed',s.failed_invoice IS NOT NULL,'paid_through',(SELECT max(ends_at)
+                FROM membership_subscription_invoices WHERE subscription_id=s.id AND replaced_at IS NULL))
             FROM membership_subscriptions s JOIN membership_tiers t ON t.id=s.tier_id WHERE s.user_id=$1 AND ended_at IS NULL)
         )::text").bind(user).fetch_one(&db).await?;
     let mut payload = delivery::decode(&payload)?;
@@ -534,8 +546,16 @@ async fn reconcile_subscription(
     {
         return Err(GATEWAY);
     }
-    if invoice["status"] == "paid" {
-        invoice_paid(db, record.id, &invoice).await?;
+    plan_changes::recover_binding(db, record.id, &invoice).await?;
+    match invoice["status"].as_str() {
+        Some("paid") => invoice_paid(db, record.id, &invoice).await?,
+        Some("void") => {
+            plan_changes::record_failure(db, record.id, &invoice, "invoice.voided").await?
+        }
+        Some("open") if invoice["attempted"] == true => {
+            plan_changes::record_failure(db, record.id, &invoice, "invoice.payment_failed").await?
+        }
+        _ => {}
     }
     Ok(())
 }
@@ -571,6 +591,7 @@ pub(super) fn routes() -> Router<PgPool> {
             get(account).post(cancel),
         )
         .route("/api/account/membership/subscription/{tier}", post(start))
+        .merge(plan_changes::routes())
         .route(
             "/api/admin/membership/subscriptions/{user}/reconcile",
             post(reconcile),

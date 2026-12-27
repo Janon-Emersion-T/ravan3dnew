@@ -230,6 +230,35 @@ async function subscriptionSmoke(customer, staff) {
     ]}});
     assert.equal(Date.parse((await call(account,{cookie:customer.cookie})).result.subscription.paid_through),renewalEnd*1000);
     assert.equal((await call('/api/studio',{cookie:customer.cookie})).result.granted,3);
+
+    const annualTier=randomUUID(), annualPrice='price_Annual'+suffix, change=randomUUID();
+    const changeInvoice='in_Change'+suffix, item='si_'+suffix;
+    await call('/api/admin/membership/tiers',{cookie:staff.cookie,method:'POST',status:204,body:{
+        id:annualTier,name:'Fixture annual',enabled:true,priority:20,monthly_credits:8,discount_basis_points:300,
+        stripe_price_id:annualPrice,subscription_cents:8000,billing_interval:'year',
+    }});
+    await call('/api/account/membership/plan-preview/'+annualTier,{cookie:customer.cookie,method:'POST',status:503});
+    sql("INSERT INTO membership_plan_changes(id,subscription_id,from_price,to_tier,to_price,to_cents,to_interval,"
+        +"item_id,base_invoice,starts_at,preview_total,preview_due,status,invoice_id) VALUES('"+change+"','"+id
+        +"','"+price+"','"+annualTier+"','"+annualPrice+"',8000,'year','"+item+"','"+invoice+"',to_timestamp("
+        +now+"),8000,8000,'pending','"+changeInvoice+"')");
+    const planInvoice={...paid,id:changeInvoice,billing_reason:'subscription_update',amount_paid:8000,
+        lines:{has_more:false,data:[{...paid.lines.data[0],amount:8000,
+            period:{start:now,end:now+86400*365},pricing:{price_details:{price:annualPrice}},
+            parent:{subscription_item_details:{subscription,subscription_item:item,proration:false}},
+        }]}};
+    await deliver('invoice.payment_failed',{...planInvoice,status:'open',amount_paid:0});
+    assert.equal((await call(account,{cookie:customer.cookie})).result.subscription.change.status,'payment_failed');
+    assert.equal((await call('/api/account/membership',{cookie:customer.cookie})).result.id,tier);
+    await deliver('invoice.paid',{...planInvoice,id:'in_Unrelated'+suffix},502);
+    await Promise.all([deliver('invoice.paid',planInvoice),deliver('invoice.paid',planInvoice)]);
+    assert.equal((await call('/api/account/membership',{cookie:customer.cookie})).result.id,annualTier);
+    assert.equal((await call(account,{cookie:customer.cookie})).result.subscription.billing_interval,'year');
+    assert.equal((await call('/api/studio',{cookie:customer.cookie})).result.granted,3);
+    assert.equal(sql("SELECT count(*) FROM membership_subscription_invoices WHERE subscription_id='"+id
+        +"' AND replaced_at IS NULL"),'1');
+    await deliver('invoice.paid',paid);
+    assert.equal((await call('/api/account/membership',{cookie:customer.cookie})).result.id,annualTier);
     await deliver('customer.subscription.updated',{...state,cancel_at_period_end:true},204,now+2);
     await deliver('customer.subscription.updated',state,204,now+1);
     assert.equal((await call(account,{cookie:customer.cookie})).result.subscription.cancel_at_period_end,true);
