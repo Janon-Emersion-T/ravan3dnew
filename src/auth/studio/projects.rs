@@ -186,6 +186,7 @@ pub(super) async fn detail(
                        (SELECT jsonb_build_object(
                     'id',q.id,'amount_cents',q.amount_cents,'note',q.note,'expires_at',q.expires_at,
                     'deposit_cents',q.deposit_cents,'fees',q.snapshot->'fees',
+                    'quantity',coalesce(q.snapshot->'quantity','1'::jsonb),
                     'decision',(SELECT decision FROM studio_quote_decisions WHERE quote_id=q.id))
                     FROM studio_quotes q WHERE q.request_id=s.id ORDER BY q.created_at DESC LIMIT 1) quote
                 FROM studio_service_requests s WHERE s.project_id=p.id ORDER BY s.created_at DESC LIMIT 30) r),'[]')

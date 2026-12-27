@@ -34,6 +34,8 @@ struct Line {
     delivery_method: String,
     province: Option<String>,
     shareable: bool,
+    quoted_offer: Option<Uuid>,
+    approved_cost: Option<String>,
 }
 
 #[derive(FromRow)]
@@ -60,7 +62,7 @@ async fn lines(
 ) -> Result<Response> {
     staff::permission(&db, &h, ASSIGN).await?;
     let data:String=sqlx::query_scalar("SELECT jsonb_build_object('status',o.status,
-        'items',(SELECT coalesce(jsonb_agg(jsonb_build_object('id',l.id,'quantity',l.quantity,
+        'items',(SELECT coalesce(jsonb_agg(jsonb_build_object('id',l.id,'quantity',coalesce((l.specification->>'manufacturing_quantity')::integer,l.quantity),
          'name',coalesce(l.specification->>'name',l.origin),'assignments',
             (SELECT coalesce(jsonb_agg(jsonb_build_object('id',a.id,'state',a.state,'channel',a.channel,'cost',a.cost_snapshot,
                 'destination',a.destination,'events',
@@ -97,14 +99,20 @@ async fn order_line(tx: &mut Tx<'_>, order: Uuid, line: Uuid) -> Result<Line> {
     if status.as_deref() != Some("paid") {
         return Err(CONFLICT);
     }
-    sqlx::query_as("SELECT l.order_id,l.quantity,l.specification::text,o.delivery_method,
+    sqlx::query_as("SELECT l.order_id,coalesce((l.specification->>'manufacturing_quantity')::integer,l.quantity) AS quantity,
+        l.specification::text,o.delivery_method,
         o.delivery_snapshot#>>'{shipping_address,province}' AS province,
         (l.origin='studio_model' AND EXISTS(SELECT 1 FROM studio_versions v JOIN studio_projects p ON p.id=v.project_id
           JOIN studio_files f ON f.id=v.file_id AND f.project_id=p.id
           WHERE v.id=l.studio_version_id AND p.state<>'deleted' AND f.kind IN ('uploaded','generated','design')
             AND f.mime='model/gltf-binary' AND (SELECT decision FROM studio_reviews WHERE version_id=v.id
-                ORDER BY id DESC LIMIT 1)='approved')) AS shareable
-        FROM commerce_order_lines l JOIN commerce_orders o ON o.id=l.order_id WHERE l.id=$1 AND l.order_id=$2
+                ORDER BY id DESC LIMIT 1)='approved')) AS shareable,i.offer_id AS quoted_offer,
+        mp.snapshot->>'partner_quote' AS approved_cost
+        FROM commerce_order_lines l JOIN commerce_orders o ON o.id=l.order_id
+        LEFT JOIN studio_manufacturing_prices mp ON mp.quote_id=o.studio_quote_id
+        LEFT JOIN manufacturing_approved_quotes aq ON aq.request_id=mp.approval_id
+        LEFT JOIN manufacturing_quote_invitations i ON i.id=aq.invitation_id
+        WHERE l.id=$1 AND l.order_id=$2
         AND (l.origin IN ('catalog_customized','studio_model') OR (l.origin IN ('catalog_product','catalog_variant') AND l.specification->>'made_to_order'='true'))")
         .bind(line).bind(order).fetch_optional(&mut **tx).await?.ok_or(MISSING)
 }
@@ -190,17 +198,39 @@ async fn issue(
         .bind(input.offer_id).bind(work.quantity).bind(&input.destination)
         .bind(&work.delivery_method).bind(&work.province).bind(channel).fetch_optional(&mut *tx).await?.ok_or(CONFLICT)?;
     let spec: Value = delivery::decode(&work.specification)?;
-    if !fits(&spec, &offer) {
+    let committed = work
+        .approved_cost
+        .as_deref()
+        .map(delivery::decode)
+        .transpose()?;
+    if let Some(approved) = committed.as_ref() {
+        if work.quoted_offer != Some(input.offer_id)
+            || approved["specification"]["destination"] != input.destination
+        {
+            return Err(Error(
+                StatusCode::CONFLICT,
+                "Use the partner capability and destination on the accepted quotation",
+            ));
+        }
+    } else if !fits(&spec, &offer) {
         return Err(CONFLICT);
     }
     let request:Uuid=sqlx::query_scalar("INSERT INTO manufacturing_requests(id,order_line_id,order_id,quantity,specification,created_by)
         VALUES($1,$2,$3,$4,$5::jsonb,$6) ON CONFLICT(order_line_id) DO UPDATE SET order_line_id=excluded.order_line_id RETURNING id")
         .bind(Uuid::new_v4()).bind(line).bind(work.order_id).bind(work.quantity).bind(&work.specification).bind(actor)
         .fetch_one(&mut *tx).await?;
-    let cost = json!({"currency":"CAD","partner":offer.partner,"location":offer.location,"technology":offer.technology,
+    let mut cost = json!({"currency":"CAD","partner":offer.partner,"location":offer.location,"technology":offer.technology,
         "material":offer.material,"color":offer.color,"finish":offer.finish,"unit_cents":offer.unit_cents,
         "setup_cents":offer.setup_cents,"shipping_cents":offer.shipping_cents,"turnaround_days":offer.turnaround_days,
         "total_cents":offer.unit_cents*i64::from(work.quantity)+offer.setup_cents+offer.shipping_cents});
+    if let Some(approved) = committed {
+        cost = json!({"currency":"CAD","partner":approved["capability"]["company"],"location":approved["capability"]["location"],
+          "technology":approved["specification"]["technology"],"material":approved["specification"]["material"],
+          "color":approved["specification"]["color"],"finish":approved["specification"]["finish"],
+          "total_cents":approved["total_cents"],"unit_cents":approved["terms"]["unit_cents"],"setup_cents":approved["terms"]["setup_cents"],
+          "shipping_cents":approved["terms"]["shipping_cents"],"completes_at":approved["terms"]["completes_at"],
+          "quote_revision":approved["revision"]});
+    }
     let inserted = sqlx::query(
         "INSERT INTO manufacturing_assignments(id,request_id,offer_id,channel,destination,state,
         cost_snapshot,instruction,issued_by,share_approved_file) VALUES($1,$2,$3,$8,$4,'issued',$5::jsonb,$6,$7,$9)

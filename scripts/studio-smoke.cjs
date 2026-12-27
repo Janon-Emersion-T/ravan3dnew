@@ -310,7 +310,36 @@ async function partnerQuoteSmoke(customer,staff,partner,other,offer,service,vers
     return created;
 }
 
-async function portalSmoke(customer,operator,staff,partner,other,order,project,file){
+async function partnerRetailSmoke(staff,service,approval,offer){
+    const base='/api/admin/manufacturing';
+    const policyPath=base+'/retail-policy';
+    const old=(await call(policyPath,{cookie:staff.cookie})).result;
+    const policy={...old,method:'markup',rate_basis_points:0,payment_basis_points:0,payment_fixed_cents:0,
+        packaging_cents:0,overhead_cents:0,minimum_cents:0,membership_discount:false};
+    const setPolicy=row=>call(policyPath,{cookie:staff.cookie,method:'POST',status:204,body:row});
+    await setPolicy(policy);
+    const cost={approval,ai_cents:100,design_cents:700,customization_cents:200,extra_cents:359};
+    const preview=async()=>(await call(base+'/services/'+service+'/retail-preview',{
+        cookie:staff.cookie,method:'POST',body:cost,
+    })).result;
+    assert.equal((await preview()).amount_cents,3200);
+    const quotePath='/api/admin/studio/services/'+service+'/quote';
+    const issue=(expected,status=200)=>call(quotePath,{cookie:staff.cookie,method:'POST',status,
+        body:{cents:0,days:10,note:'Fixture quote for two units.',partner_price:{...cost,expected_cents:expected}}});
+    await setPolicy({...policy,revision:policy.revision+1,packaging_cents:50});
+    assert.equal((await preview()).amount_cents,3250);
+    await issue(3200,409);
+    await setPolicy({...policy,revision:policy.revision+2});
+    const quote=(await issue(3200)).result;
+    const frozen=sql("SELECT snapshot#>>'{partner_quote,total_cents}' FROM studio_manufacturing_prices WHERE quote_id='"+quote.id+"'");
+    assert.equal(frozen,'1841');
+    sql("UPDATE manufacturing_partner_offers SET unit_cents=unit_cents+500 WHERE id='"+offer+"'");
+    assert.equal(sql("SELECT amount_cents FROM studio_quotes WHERE id='"+quote.id+"'"),'3200');
+    console.log('Partner retail pricing smoke passed for exact costs, stale pricing rejection and frozen quote terms.');
+    return quote;
+}
+
+async function portalSmoke(customer,operator,staff,partner,other,order,project,file,approvedOffer){
     const outsider=await account();
     const admin='/api/admin/manufacturing';
     const portal='/api/manufacturing/partner/assignments';
@@ -329,10 +358,12 @@ async function portalSmoke(customer,operator,staff,partner,other,order,project,f
     await call(admin+'/partners/'+partner+'/offers',{cookie:staff.cookie,method:'POST',status:204,body:offer});
     const route=admin+'/orders/'+order;
     const line=(await call(route,{cookie:staff.cookie})).result.items[0].id;
-    const issued=(await call(route+'/lines/'+line,{cookie:staff.cookie,method:'POST',body:{
-        key:randomUUID(),offer_id:offer.id,destination:'ravan',instruction:'Portal fixture instruction',channel:'portal',
-        share_approved_file:true,
-    }})).result.id;
+    const issueBody={key:randomUUID(),destination:'ravan',instruction:'Portal fixture instruction',channel:'portal',
+        share_approved_file:true};
+    await call(route+'/lines/'+line,{cookie:staff.cookie,method:'POST',status:409,body:{...issueBody,offer_id:offer.id}});
+    const issued=(await call(route+'/lines/'+line,{cookie:staff.cookie,method:'POST',body:{...issueBody,offer_id:approvedOffer}})).result.id;
+    const frozen=(await call(route,{cookie:staff.cookie})).result.items[0].assignments[0].cost;
+    assert.equal(frozen.total_cents,1841);
     assert.equal((await call(portal,{cookie:outsider.cookie})).result.length,0);
     const assigned=(await call(portal,{cookie:operator.cookie})).result;
     assert.equal(assigned.length,1);
@@ -389,7 +420,7 @@ async function manufacturingSmoke(customer,staff,product,offer_id){
     const initial=(await read()).items[0].assignments;
     assert.equal(initial.length,1);
     assert.equal(initial[0].events.length,1);
-    assert.equal(initial[0].cost.total_cents,3840);
+    assert.equal(initial[0].cost.total_cents,4840);
     const customerOrder=(await call('/api/orders/'+order,{cookie:customer.cookie})).result;
     assert.equal(JSON.stringify(customerOrder).includes('Fixture manual order'),false);
     await progress(issued,'printing','',409);
@@ -868,10 +899,8 @@ async function main() {
     assert.equal(sql("SELECT count(*) FROM studio_files WHERE id='" + unusedVersion.file_id + "'"), '0');
     const { result: request } = await call(path + '/services', { cookie, method: 'POST', body: { kind: 'manufacturing' } });
     const {partner,offer,otherPartner}=await partnerSmoke(customer,staff);
-    await partnerQuoteSmoke(customer,staff,partner,otherPartner,offer,request.id,upload.version);
-    const { result: quote } = await call('/api/admin/studio/services/' + request.id + '/quote', {
-        cookie: admin, method: 'POST', body: { cents: 3200, note: 'Fixture quote for two units.', days: 10, version: upload.version },
-    });
+    const approval=await partnerQuoteSmoke(customer,staff,partner,otherPartner,offer,request.id,upload.version);
+    const quote=await partnerRetailSmoke(staff,request.id,approval,offer);
     await call('/api/studio/quotes/' + quote.id + '/decision', { cookie, method: 'POST', status: 204, body: { decision: 'accepted' } });
     await call('/api/admin/commerce/collection', { cookie: admin, method: 'POST', status: 204, body: {
         enabled: true, tax_basis_points: 500, location: 'Test collection location', instructions: 'Test only', hold_hours: 24,
@@ -879,6 +908,9 @@ async function main() {
     const checkout = '/api/studio/quotes/' + quote.id + '/collection';
     const { result: receipt } = await call(checkout, { cookie });
     assert.equal(receipt.total_cents, 3360);
+    const visibleQuote=(await call(path,{cookie})).result.requests.find(row=>row.id===request.id).quote;
+    assert.equal(visibleQuote.quantity,2);
+    assert.equal(visibleQuote.partner_quote,undefined);
     const body = { revision: receipt.revision, total_cents: receipt.total_cents };
     const { result: order } = await call(checkout, { cookie, method: 'POST', body });
     const { result: retry } = await call(checkout, { cookie, method: 'POST', body });
@@ -943,7 +975,7 @@ async function main() {
     await promotionSmoke(customer,stranger,staff,product);
     const manufacturingOrder=await manufacturingSmoke(customer,staff,product,offer);
     const operator=process.env.RAVAN_STRIPE_WEBHOOK_SECRET
-        ? await portalSmoke(customer,stranger,staff,partner,otherPartner,order.id,created.id,upload.id)
+        ? await portalSmoke(customer,stranger,staff,partner,otherPartner,order.id,created.id,upload.id,offer)
         : null;
     const { result: disposable } = await call('/api/studio/projects', { cookie, method: 'POST', body: { title: 'Disposable', method: 'text' } });
     await call('/api/studio/projects/' + disposable.id + '/state', { cookie, method: 'PATCH', status: 204, body: { state: 'deleted' } });

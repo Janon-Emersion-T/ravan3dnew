@@ -55,6 +55,86 @@ formAction(invitationForm,async()=>{
     await load();show('Quotation requests sent to the selected partners.');
 });
 
+function retailForm(batch){
+    const form=node('form'), preview=node('p');
+    const fields=[
+        ['AI expense recovery (CAD cents)','ai_cents','number',0],
+        ['Design expense (CAD cents)','design_cents','number',0],
+        ['Customization expense (CAD cents)','customization_cents','number',0],
+        ['Other expense (CAD cents)','extra_cents','number',0],
+        ['Quotation validity (days)','days','number',14],
+        ['Note for the customer','note','textarea',''],
+    ];
+    form.append(node('h3','Issue a retail quotation'));
+    for(const [title,key,type,value] of fields){
+        const [label,field]=input(title,type,{name:key,required:true});
+        field.value=value;
+        if(type==='number'){field.min=key==='days'?1:0;field.step=1;}
+        form.append(label);
+    }
+    let amount=null;
+    const issue=button('Issue customer quotation',async()=>{
+        const details=calculate();
+        if(amount===null)throw new Error('Review the current customer price first.');
+        await api('/api/admin/studio/services/'+service+'/quote',{method:'POST',body:{
+            cents:0,note:form.elements.note.value,days:Number(form.elements.days.value),
+            partner_price:{...details,expected_cents:amount},
+        }});
+        show('Customer quotation issued in Studio.');
+        amount=null;issue.hidden=true;
+    });
+    issue.hidden=true;
+    form.addEventListener('input',()=>{amount=null;issue.hidden=true;preview.textContent='';});
+    function calculate(){
+        const result={approval:batch.id};
+        for(const [,key,type] of fields){
+            if(type==='number'&&key!=='days')result[key]=Number(form.elements[key].value);
+        }
+        return result;
+    }
+    formAction(form,async()=>{
+        const result=await api(base+'/services/'+service+'/retail-preview',{method:'POST',body:calculate()});
+        amount=result.amount_cents;
+        preview.textContent=result.quantity+' items · '+money(amount)+' before tax'+
+            (result.calculation.discount_cents?' · Membership discount '+money(result.calculation.discount_cents):'');
+        issue.hidden=false;
+    });
+    form.append(node('button','Preview retail price'),preview,issue);
+    return form;
+}
+
+async function pricingPolicy(){
+    const endpoint=base+'/retail-policy';
+    const policy=await api(endpoint);
+    const panel=$('policy-panel'), form=$('policy');
+    panel.hidden=false;
+    const fields=[
+        ['Cost calculation','method','select'],['Markup or target margin (basis points)','rate_basis_points','number'],
+        ['Estimated payment fee (basis points)','payment_basis_points','number'],
+        ['Estimated fixed payment fee (CAD cents)','payment_fixed_cents','number'],
+        ['Packaging per order (CAD cents)','packaging_cents','number'],['Additional overhead (CAD cents)','overhead_cents','number'],
+        ['Minimum selling price (CAD cents)','minimum_cents','number'],['Apply eligible membership discount','membership_discount','checkbox'],
+    ];
+    for(const [label,key,type] of fields){
+        const [wrapper,field]=input(label,type,{name:key,required:type!=='checkbox'});
+        if(type==='select')field.append(new Option('Markup on cost','markup'),new Option('Target profit margin','margin'));
+        if(type==='checkbox')field.checked=policy[key]; else field.value=policy[key];
+        if(type==='number'){field.min=0;field.step=1;}
+        form.append(wrapper);
+    }
+    form.append(node('button','Save pricing policy'));
+    formAction(form,async()=>{
+        const data={revision:policy.revision};
+        for(const [,key,type] of fields){
+            const field=form.elements[key];
+            data[key]=type==='checkbox'?field.checked:type==='number'?Number(field.value):field.value;
+        }
+        await api(endpoint,{method:'POST',body:data});
+        policy.revision=(await api(endpoint)).revision;
+        show('Pricing policy saved.');
+    });
+}
+
 function invitationCard(batch,invite){
     const group=node('section');
     group.append(node('h3',invite.partner));
@@ -104,7 +184,7 @@ async function load(){
         const card=node('section');
         card.append(node('h2',batch.specification.quantity+' × '+batch.specification.material),
             node('p',batch.state+' · '+new Date(batch.created_at).toLocaleDateString()));
-        if(batch.approval)card.append(node('p','Approved partner cost '+money(batch.approval.total_cents)));
+        if(batch.approval)card.append(node('p','Approved partner cost '+money(batch.approval.total_cents)),retailForm(batch));
         if(batch.state==='open')card.append(button('Close quotation request',async()=>{
             await api(base+'/quotes/'+batch.id+'/cancel',{method:'POST'});
             await load();show('Quotation request closed.');
@@ -115,3 +195,4 @@ async function load(){
     if(batches.length===0)target.append(node('p','No requests sent.'));
 }
 load().catch(error=>show(error.message,true));
+pricingPolicy().catch(error=>{if(error.status!==401&&error.status!==403)show(error.message,true);});

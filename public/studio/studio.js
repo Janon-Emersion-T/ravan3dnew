@@ -300,6 +300,7 @@ function services(project){
         const quote=request.quote;
         if(!quote)return record;
         record.append(node('p',money(quote.amount_cents)+' · Expires '+new Date(quote.expires_at).toLocaleDateString()),node('p',quote.note));
+        if(request.kind==='manufacturing'&&quote.quantity>1)record.append(node('p',quote.quantity+' items'));
         if(!quote.decision&&new Date(quote.expires_at)>new Date()){
             for(const [name,decision] of [['Accept','accepted'],['Decline','declined'],['Request changes','changes']]){
                 record.append(button(name,async()=>{

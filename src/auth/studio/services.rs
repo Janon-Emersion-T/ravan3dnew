@@ -215,7 +215,8 @@ async fn payable_confirm(
         .execute(&mut *tx).await?;
     let snapshot = parse(&price.snapshot)?;
     let line = json!({"name":snapshot["title"],"sku":null,"variant_name":null,"made_to_order":true,
-                  "studio_quote":id,"model_version":price.model,"specification":snapshot["specification"]});
+                  "studio_quote":id,"model_version":price.model,"specification":snapshot["specification"],
+                  "manufacturing_quantity":snapshot["quantity"].as_i64().unwrap_or(1)});
     sqlx::query(
         "INSERT INTO commerce_order_lines(id,order_id,studio_version_id,origin,quantity,unit_cents,stock_reserved,specification)
          VALUES($1,$2,$3,'studio_model',1,$4,false,$5::jsonb)",

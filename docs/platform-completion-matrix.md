@@ -57,9 +57,9 @@ This matrix tracks the numbered consolidated brief. A partially delivered sectio
 | 45. Raw material inventory | Intentionally excluded by business owner | External printing partners manage filament, resin, batches, consumption and adjustments. |
 | 46. Made-to-order fulfillment | Incomplete | Made-to-order sales exist. Partner assignments and capacity coordination remain open. Internal material reservations are intentionally excluded by the business owner. |
 | 47. Inventory administration | Incomplete | Catalog stock editing exists. Dedicated inventory operations and reporting remain open. |
-| 48. Centralized pricing | Incomplete | Server-calculated catalog and Studio estimates exist. Centralized pricing policy remains open. |
+| 48. Centralized pricing | Incomplete | Fixed catalog pricing remains available. Studio partner-based quotes calculate markup or target margin, pre-tax fee estimates, configured costs, recoverable expenses and eligible membership discounts. Service promos and reuse across other price flows remain open. |
 | 49. Manufacturing cost components | Incomplete | Retain basic estimate inputs. Use quoted partner charges for estimated costs and partner invoices for actual costs, with retail snapshots preserved. |
-| 50. Profitability formulas | Incomplete | Estimate totals and margin fields exist. Fully attributed contribution and profitability remain open. |
+| 50. Profitability formulas | Incomplete | The manufacturing pricing snapshot freezes estimated contribution and separates markup from margin. Actual contribution, additional service coverage and report attribution remain open. |
 | 51. Customer pricing transparency | Incomplete | Studio estimate visibility has total, basic and detailed settings. Per-customer component policy remains open. |
 | 52. Actual profitability | Incomplete | AI usage and collection revenue exist in the baseline. Actual profitability and cost allocation remain open. |
 | 53. Complete professional design workflow | Incomplete | Professional intake, assignment, staff messages, private notes, revisions and quotes exist. Completion and approval extensions remain open. |
@@ -119,7 +119,7 @@ This matrix tracks the numbered consolidated brief. A partially delivered sectio
 | Requirement | Status | Scope |
 | --- | --- | --- |
 | 104. Partner directory and adapters | Incomplete | Staff can manage companies, contacts, Canadian service regions, locations, print capabilities, CAD prices, availability, payment terms and performance observations. Manual assignments and a scoped portal channel are available. Add automated dispatch and documented external API adapters with retry and reconciliation. |
-| 105. Partner selection and quoting | Incomplete | Manual assignment checks active capability, minimum quantity, destination, known material and dimensions. A concurrent fixture verifies one live assignment per order line. Staff can invite eligible partners, compare private revisions and approve one immutable CAD quotation. Weighted selection and retail price integration remain open. |
+| 105. Partner selection and quoting | Incomplete | Manual assignment checks active capability, minimum quantity, destination, known material and dimensions. A concurrent fixture verifies one live assignment per order line. Staff can invite eligible partners, compare private revisions and approve one immutable CAD quotation. Studio retail quotations can freeze the approved cost and bind it to the paid manufacturing assignment. Weighted selection remains open. |
 | 106. Partner portal and file access | Incomplete | Verified and explicitly provisioned partner accounts can accept or reject their own assignments and download staff-shared, currently approved GLBs after acceptance. Invited partners can download a shared approved quote model, revise quotations and exchange private clarifications. Production updates, inspection, tracking and invoices remain open. |
 | 107. Partner fulfillment | Incomplete | Configurable production stages, partner-to-Ravan3D or direct customer delivery, collection, split shipments, reassignment and rework. |
 | 108. Partner finance | Incomplete | Partner invoices, manual payment and balance ledgers, credit notes, disputes, reporting and reconciled estimated versus actual partner costs. |
@@ -128,7 +128,7 @@ This matrix tracks the numbered consolidated brief. A partially delivered sectio
 ## Resume order
 
 - Finish subscription refund handling and staff billing history. Handle partial and full subscription invoice refunds without double-counting spend or revoking unrelated credits. External Stripe sandbox verification remains open.
-- Next in outsourced manufacturing, attach an approved partner cost snapshot to an existing Studio retail quotation, using exact cost and margin arithmetic with private cost records. Add weighted automatic and hybrid recommendations, configurable stages and shipment coordination on the assignment records.
+- Next in outsourced manufacturing, add weighted manual, hybrid and automatic recommendations before staff approval. Then add configurable stages, quality evidence and shipment coordination on the assignment records.
 - Extend transactional promotions to approved service quotes and model sales. Add configurable compatibility for multiple codes.
 - Verify the Stripe Tax journal and reversals against a configured external sandbox. External sandbox verification is independent of remaining application work.
 

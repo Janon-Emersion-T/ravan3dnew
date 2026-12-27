@@ -27,4 +27,10 @@ Shipment tracking and partner invoices remain open. External provider integratio
 
 Open Partner quotations from the Studio manufacturing request. Specify dimensions, material, colors, finish, quantity and destination. The candidate search checks active capabilities, service regions, quantity minimums and portal availability. Choose one capability per vendor. Sharing the reviewed GLB is optional and only invited partners may access it while the request stays open.
 
-Partners can ask private questions, decline, or submit and revise CAD quotations with unit, setup and shipping charges, weight, duration, completion date, expiration and restrictions. Staff see all responses, may reject a revision and can approve one current, unexpired response. Approval freezes the selected terms and closes the request to further revisions. Retail price calculation and automatic selection are tracked separately.
+Partners can ask private questions, decline, or submit and revise CAD quotations with unit, setup and shipping charges, weight, duration, completion date, expiration and restrictions. Staff see all responses, may reject a revision and can approve one current, unexpired response. Approval freezes the selected terms and closes the request to further revisions.
+
+## Retail quotation pricing
+
+Staff can preview and issue the customer quotation from the approved partner response. Configure the retail policy in Partner quotations to use either markup on cost or target profit margin, with pre-tax payment fee estimates, packaging, overhead and a minimum selling price. Quote staff enter any incremental AI, design, customization or other expenses they want to recover. Amounts are CAD cents. Membership discounts can lower the calculated price down to the cost-recovery or minimum-price floor, whichever is higher.
+
+Revising the policy after a preview requires staff to review a changed total. Issued quotes preserve the customer amount and the approved quantity, model and validity window. The separate staff-only pricing record preserves the estimate and profit assumptions. For a partner-priced paid order, partner assignments use the selected capability, destination and approved quote costs even if the partner changes its advertised rates. Automatic selection and service promotions are tracked separately.

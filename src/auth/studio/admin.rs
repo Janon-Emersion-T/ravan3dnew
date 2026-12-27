@@ -1,4 +1,5 @@
 use super::*;
+use crate::auth::manufacturing::pricing;
 use axum::extract::{Path, Query};
 
 fn admin_input(error: sqlx::Error) -> Error {
@@ -531,6 +532,7 @@ struct Quote {
     days: i32,
     version: Option<Uuid>,
     fees: Option<design_payments::Fees>,
+    partner_price: Option<pricing::Inputs>,
 }
 async fn quote(
     State(db): State<PgPool>,
@@ -544,6 +546,9 @@ async fn quote(
         return Err(bad());
     }
     let note = clean(&input.note, 2400, false)?;
+    if input.partner_price.is_some() {
+        staff::permission(&db, &h, "manufacturing.quotes.manage").await?;
+    }
     let mut tx = db.begin().await?;
     let row:Option<(Uuid,Uuid,String,String,String,Option<Uuid>)>=sqlx::query_as(
         "SELECT p.id,p.user_id,p.title,r.kind,p.specification::text,r.version_id
@@ -551,7 +556,27 @@ async fn quote(
          WHERE r.id=$1 AND r.state IN ('requested','assigned','changes','quoted') AND p.state<>'deleted' FOR UPDATE OF r",
     ).bind(id).fetch_optional(&mut *tx).await?;
     let (project, user, title, kind, snapshot, prior) = row.ok_or(CHANGED)?;
-    let version = input.version.or(prior);
+    let supplier = if let Some(details) = input.partner_price.as_ref() {
+        if kind != "manufacturing" || input.fees.is_some() {
+            return Err(bad());
+        }
+        let p = pricing::price(&mut tx, id, details).await?;
+        if Some(p.amount) != details.expected_cents || input.version.is_some_and(|v| v != p.version)
+        {
+            return Err(Error(
+                StatusCode::CONFLICT,
+                "Review the latest calculated partner price",
+            ));
+        }
+        Some(p)
+    } else {
+        None
+    };
+    let version = supplier
+        .as_ref()
+        .map(|price| price.version)
+        .or(input.version)
+        .or(prior);
     let geometry: Option<String> = if let Some(version) = version {
         let result:Option<Option<String>>=sqlx::query_scalar(
             "SELECT geometry::text FROM studio_versions WHERE id=$1 AND project_id=$2 AND
@@ -573,14 +598,19 @@ async fn quote(
         }
         design_payments::charges(&mut tx, fees).await?
     } else {
-        (input.cents, 0, Value::Null)
+        (
+            supplier.as_ref().map_or(input.cents, |price| price.amount),
+            0,
+            Value::Null,
+        )
     };
-    let record = json!({"title":title,"project":project,"kind":kind,"version":version,"specification":parse(&snapshot)?,
+    let quantity = supplier.as_ref().map_or(1, |price| price.quantity);
+    let record = json!({"title":title,"project":project,"kind":kind,"version":version,"quantity":quantity,"specification":parse(&snapshot)?,
         "geometry":geometry.as_deref().map(parse).transpose()?,"amount_cents":amount,"currency":"CAD","fees":fees});
     let quote = Uuid::new_v4();
     sqlx::query(
         "INSERT INTO studio_quotes(id,request_id,actor,snapshot,amount_cents,note,expires_at,deposit_cents)
-         VALUES($1,$2,$3,$4::jsonb,$5,$6,now()+make_interval(days=>$7),$8)",
+         VALUES($1,$2,$3,$4::jsonb,$5,$6,least(now()+make_interval(days=>$7),coalesce($9,'infinity'::timestamptz)),$8)",
     )
     .bind(quote)
     .bind(id)
@@ -590,8 +620,12 @@ async fn quote(
     .bind(note)
     .bind(input.days)
     .bind(deposit)
+    .bind(supplier.as_ref().map(|price|price.expires_at))
     .execute(&mut *tx)
     .await?;
+    if let Some((price, details)) = supplier.as_ref().zip(input.partner_price.as_ref()) {
+        pricing::freeze(&mut tx, quote, details.approval, price).await?;
+    }
     sqlx::query("UPDATE studio_service_requests SET state='quoted',version_id=$2 WHERE id=$1")
         .bind(id)
         .bind(version)
