@@ -24,10 +24,10 @@
         return node;
     }
 
-    async function request(endpoint, data) {
+    async function request(endpoint, data, method='POST') {
         const options = { cache: 'no-store' };
         if (data !== undefined) {
-            options.method = 'POST';
+            options.method = method;
             options.headers = { 'Content-Type': 'application/json' };
             options.body = JSON.stringify(data);
         }
@@ -78,6 +78,7 @@
                 element('p', quote.location),
                 element('p', quote.instructions),
                 element('p', 'Subtotal ' + money(quote.subtotal_cents)),
+                ...(quote.promotion?[promotionLine(quote.promotion)]:[]),
                 element('p', 'Tax ' + money(quote.tax_cents)),
                 element('p', 'Pay on collection ' + money(quote.total_cents)),
                 confirm,
@@ -147,6 +148,7 @@
                     result.replaceChildren(element('p',q.zone_name+' · '+q.carrier),
                         element('p','Subtotal '+money(q.subtotal_cents)),
                         element('p','Delivery '+money(q.shipping_cents)),
+                        ...(q.promotion?[promotionLine(q.promotion)]:[]),
                         ...q.taxes.map(t=>element('p',t.name+' '+money(t.amount_cents))),
                         element('p','Total '+money(q.total_cents)),
                         element('p','Payment instructions appear on your order.'),confirm);
@@ -290,6 +292,34 @@
 
     if (params.has('order')) viewOrder(params.get('order'));
     else if (params.has('orders')) listOrders(1);
+    const promotionForm=document.getElementById('promotion-form');
+    const promotionStatus=document.getElementById('promotion-status');
+
+    function promotionLine(rule){
+        if(rule.free_shipping)return element('p',rule.code+' · Free delivery');
+        if(rule.credits)return element('p',rule.code+' · '+rule.credits+' Studio credits after payment');
+        return element('p',rule.code+' · '+money(rule.discount_cents)+' off');
+    }
+
+    async function updatePromotion(code){
+        try{
+            if(!await request('/api/cart/promotion',{code},'PUT'))return;
+            const saved=await request('/api/cart/promotion');
+            promotionForm.elements.code.value=saved?.code??'';
+            promotionStatus.textContent=saved?.code?'Code saved. Review checkout to see eligibility and pricing.':'Code removed.';
+            cartRevision++;
+            attempt=undefined;
+            deliveryAttempt=undefined;
+            document.getElementById('checkout-details').replaceChildren();
+        }catch(error){promotionStatus.textContent=error.message;}
+    }
+
+    promotionForm.addEventListener('submit',event=>{
+        event.preventDefault();
+        const code=promotionForm.elements.code.value.trim();
+        if(code)updatePromotion(code);
+    });
+    document.getElementById('remove-promotion').addEventListener('click',()=>updatePromotion(null));
     document.getElementById('review-checkout').addEventListener('click', review);
     document.getElementById('review-delivery').addEventListener('click',reviewDelivery);
     document.addEventListener('cart:rendered', async ({ detail }) => {
@@ -304,6 +334,10 @@
             try {
                 const availability=await request('/api/checkout/delivery');
                 if(revision===cartRevision)deliveryButton.hidden=!availability?.enabled;
+                const saved=await request('/api/cart/promotion');
+                if(revision===cartRevision&&saved){
+                    promotionForm.elements.code.value=saved.code??'';
+                }
             }catch(error){status.textContent=error.message;}
         }
     });

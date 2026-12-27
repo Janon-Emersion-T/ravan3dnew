@@ -35,3 +35,9 @@ References
 - [Stripe Tax Calculations](https://docs.stripe.com/api/tax/calculations/create)
 - [Stripe Tax transaction posting](https://docs.stripe.com/api/tax/transactions/create_from_calculation)
 - [Stripe Tax reversals](https://docs.stripe.com/api/tax/transactions/create_reversal)
+
+## Catalog promotions
+
+Staff with the Promotions permission can set up a code in Commerce → Promotions. Percentage rules use basis points and fixed discounts use CAD cents. Bonus-credit rules specify a number of Studio credits. A free-delivery rule uses zero as its amount and applies to the entire quoted delivery when the cart includes an eligible product. Customer, tier and product restrictions can be combined. Each cart accepts one code. A rule can explicitly allow stacking with membership discounts.
+
+Reviewing checkout shows eligible savings. Placing the order reserves the redemption alongside finished-product stock, using the current limits, expiration and reviewed quote. Cancellation and expiry release the reservation. A confirmed payment consumes the redemption and issues any bonus credits once, with a 30-day expiry. A successful full refund revokes the order’s bonus grant. Fixed discounts are allocated deterministically over eligible catalog lines and the order stores exact charged cents. Service quotes and digital purchases still need promotion integration.

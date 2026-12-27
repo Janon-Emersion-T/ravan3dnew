@@ -94,6 +94,7 @@ struct Confirmation {
 struct DeliveryQuote {
     revision: i64,
     subtotal_cents: i64,
+    promotion: Option<promotions::Applied>,
     shipping_cents: i64,
     tax_cents: i64,
     total_cents: i64,
@@ -218,6 +219,7 @@ async fn quote(
     choice: Selection,
     policy: &Policy,
     items: &[checkout::Offer],
+    reserve: bool,
 ) -> Result<DeliveryQuote> {
     if !policy.enabled {
         return Err(CONFLICT);
@@ -238,12 +240,16 @@ async fn quote(
         gst_shipping,hst_shipping,pst_shipping,qst_shipping FROM delivery_tax_rules WHERE province=$1::ca_province")
         .bind(&shipping.province).fetch_optional(&mut **tx).await?
         .ok_or(Error(StatusCode::CONFLICT,"Delivery tax rules have not been reviewed for this destination"))?;
-    let subtotal = checkout::subtotal(items)?;
+    let merchandise = checkout::subtotal(items)?;
+    let promotion = promotions::review(tx, user, items, true, reserve).await?;
+    let subtotal = merchandise - promotion.as_ref().map_or(0, |p| p.discount_cents);
     let packages = items
         .iter()
         .map(|item| packaging(&zone, item))
         .collect::<Result<Vec<_>>>()?;
-    let freight = if zone.free_from_cents.is_some_and(|floor| subtotal >= floor) {
+    let freight = if promotion.as_ref().is_some_and(|p| p.free_shipping)
+        || zone.free_from_cents.is_some_and(|floor| subtotal >= floor)
+    {
         0
     } else {
         checked(
@@ -259,6 +265,7 @@ async fn quote(
     Ok(DeliveryQuote {
         revision: policy.revision,
         subtotal_cents: subtotal,
+        promotion,
         shipping_cents: freight,
         tax_cents,
         total_cents,
@@ -290,7 +297,7 @@ async fn preview(
     cart::lock_account(&mut tx, user).await?;
     let policy = policy(&mut tx).await?;
     let items = checkout::offers(&mut tx, user).await?;
-    let quote = quote(&mut tx, user, selection, &policy, &items).await?;
+    let quote = quote(&mut tx, user, selection, &policy, &items, false).await?;
     let version = version(&items, &quote)?;
     tx.commit().await?;
     if policy.stripe_tax_check {
@@ -374,7 +381,7 @@ async fn place(db: &PgPool, user: Uuid, request: Confirmation) -> Result<Uuid> {
     checkout::lock_inventory(&mut tx, user).await?;
     let policy = policy(&mut tx).await?;
     let items = checkout::offers(&mut tx, user).await?;
-    let quote = quote(&mut tx, user, request.selection, &policy, &items).await?;
+    let quote = quote(&mut tx, user, request.selection, &policy, &items, true).await?;
     if version(&items, &quote)? != request.quote_version {
         return Err(CONFLICT);
     }
@@ -398,7 +405,14 @@ async fn place(db: &PgPool, user: Uuid, request: Confirmation) -> Result<Uuid> {
         .bind(order).bind(user).bind(request.key).bind(quote.subtotal_cents).bind(quote.tax_cents).bind(quote.total_cents)
         .bind(quote.shipping_cents).bind(snapshot).bind(quote.revision).bind(policy.transfer_instructions).bind(policy.hold_hours)
         .execute(&mut *tx).await?;
-    checkout::store_lines(&mut tx, user, order, items).await?;
+    promotions::record(&mut tx, user, order, quote.promotion.as_ref()).await?;
+    checkout::store_lines(
+        &mut tx,
+        user,
+        order,
+        promotions::priced_lines(items, quote.promotion.as_ref()),
+    )
+    .await?;
     tx.commit().await?;
     Ok(order)
 }

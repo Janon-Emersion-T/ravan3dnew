@@ -165,15 +165,18 @@ async fn restore(tx: &mut Transaction<'_, Postgres>, order: Uuid) -> Result<()> 
     .await?;
     sqlx::query(
         "UPDATE catalog_products p SET stock = p.stock + l.quantity
-         FROM commerce_order_lines l WHERE l.product_id = p.id AND l.variant_id IS NULL
-           AND l.order_id = $1 AND l.stock_reserved",
+         FROM (SELECT product_id,sum(quantity)::integer AS quantity FROM commerce_order_lines
+               WHERE order_id=$1 AND stock_reserved AND variant_id IS NULL GROUP BY product_id) l
+         WHERE l.product_id = p.id",
     )
     .bind(order)
     .execute(&mut **tx)
     .await?;
     sqlx::query(
         "UPDATE catalog_product_variants v SET stock = v.stock + l.quantity
-         FROM commerce_order_lines l WHERE l.variant_id = v.id AND l.order_id = $1 AND l.stock_reserved",
+         FROM (SELECT variant_id,sum(quantity)::integer AS quantity FROM commerce_order_lines
+               WHERE order_id=$1 AND stock_reserved AND variant_id IS NOT NULL GROUP BY variant_id) l
+         WHERE l.variant_id = v.id",
     )
     .bind(order)
     .execute(&mut **tx)
@@ -251,6 +254,7 @@ pub(super) async fn set_status(
     if status == "paid" {
         studio::credit_sales::account_paid_order(tx, id).await?;
         studio::digital_sales::account_paid_order(tx, id).await?;
+        promotions::paid(tx, id).await?;
         payments::tax_ledger::queue_sale(tx, id).await?;
     }
     sqlx::query("UPDATE commerce_orders SET status = $2, updated_at = now() WHERE id = $1")

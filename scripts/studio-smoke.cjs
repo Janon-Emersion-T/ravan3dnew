@@ -143,6 +143,8 @@ async function chromium(customer, staff, project) {
         await cdp('Emulation.clearDeviceMetricsOverride');
         await cdp('Page.navigate', { url: app.origin + '/admin/commerce/memberships/' });
         await waitFor("document.getElementById('tier')?.textContent.includes('Fixture member')");
+        await cdp('Page.navigate', { url: app.origin + '/admin/commerce/promotions/' });
+        await waitFor("document.getElementById('rule')?.textContent.includes('BONUS-')");
         await cdp('Page.navigate', { url: app.origin + '/admin/studio/' });
         await waitFor("Array.from(document.querySelectorAll('#queue button')).some(b => b.textContent === 'Desk tray smoke')");
         await evaluate("document.getElementById('configuration').open = true");
@@ -184,6 +186,84 @@ async function membershipSmoke(customer, stranger, staff, product) {
     await assign(member.id);
     assert.equal((await call('/api/studio',{cookie:customer.cookie})).result.granted,before+4);
     await call(tiers,{cookie:staff.cookie,method:'POST',body:{...spending,enabled:false},status:204});
+}
+
+async function promotionSmoke(customer, stranger, staff, product) {
+    const promotion='/api/cart/promotion', admin='/api/admin/promotions', checkout='/api/checkout/collection';
+    const suffix=randomUUID().slice(0,8).toUpperCase();
+    const rule={id:randomUUID(),code:'FIXED-'+suffix,enabled:true,kind:'fixed',amount:100,
+        membership_stack:true,max_uses:1,max_per_customer:1};
+    const save=body=>call(admin,{cookie:staff.cookie,method:'POST',status:204,body});
+    const apply=(buyer,code,status=204)=>call(promotion,{cookie:buyer.cookie,method:'PUT',body:{code},status});
+    const cart=(buyer,quantity)=>call('/api/cart/items/'+product,{cookie:buyer.cookie,method:'PUT',status:204,body:{quantity}});
+    const review=async buyer=>(await call(checkout,{cookie:buyer.cookie})).result;
+    const orderBody=quote=>({key:randomUUID(),offer_version:quote.offer_version,total_cents:quote.total_cents,revision:quote.revision});
+    const place=(buyer,quote)=>fetch(new URL(checkout,app),{method:'POST',
+        headers:{Cookie:buyer.cookie,Origin:app.origin,'Content-Type':'application/json'},body:JSON.stringify(orderBody(quote))});
+    await call(admin,{cookie:customer.cookie,status:401});
+    await save(rule);
+    sql("UPDATE catalog_products SET made_to_order=false,stock=6 WHERE id='"+product+"'");
+    const secondProduct=randomUUID();
+    sql("INSERT INTO catalog_products(id,category_id,name,slug,description,sku,price_cents,stock,made_to_order,published,"
+        +"material,color,height_mm,width_mm,depth_mm,weight_g) SELECT '"+secondProduct+"',category_id,name,'"+secondProduct
+        +"',description,'PROMO-"+secondProduct+"',price_cents,6,false,true,material,color,height_mm,width_mm,depth_mm,weight_g"
+        +" FROM catalog_products WHERE id='"+product+"'");
+    const buyers=[customer,stranger], products=[product,secondProduct];
+    const quotes=await Promise.all(buyers.map(async (buyer,i)=>{
+        await call('/api/cart/items/'+products[i],{cookie:buyer.cookie,method:'PUT',status:204,body:{quantity:3}});
+        await apply(buyer,rule.code.toLowerCase());
+        const quote=await review(buyer);
+        assert.equal(quote.promotion.discount_cents,100);
+        assert.equal(quote.promotion.actor,undefined);
+        return quote;
+    }));
+    const outcomes=await Promise.all(buyers.map((buyer,i)=>place(buyer,quotes[i])));
+    assert.deepEqual(outcomes.map(r=>r.status).sort(),[200,409]);
+    const won=outcomes.findIndex(r=>r.ok), loser=1-won;
+    const order=(await outcomes[won].json()).id;
+    const detail=(await call('/api/orders/'+order,{cookie:buyers[won].cookie})).result;
+    assert.equal(detail.items.length,2);
+    assert.equal(detail.items.reduce((sum,line)=>sum+line.unit_cents*line.quantity,0),quotes[won].subtotal_cents);
+    assert.equal(sql("SELECT stock FROM catalog_products WHERE id='"+products[won]+"'"),'3');
+    await call('/api/orders/'+order+'/cancel',{cookie:buyers[won].cookie,method:'POST',status:204,body:{}});
+    assert.equal(sql("SELECT stock FROM catalog_products WHERE id='"+products[won]+"'"),'6');
+    assert.equal((await place(buyers[loser],await review(buyers[loser]))).status,200);
+
+    const restricted={...rule,id:randomUUID(),code:'BONUS-'+suffix,customer_id:customer.id,product_id:product,
+        kind:'credits',amount:4,max_uses:null};
+    await save(restricted);
+    await apply(stranger,restricted.code,409);
+    await cart(customer,1);
+    await apply(customer,restricted.code);
+    const bonusQuote=await review(customer);
+    const before=(await call('/api/studio',{cookie:customer.cookie})).result.granted;
+    const bonusReply=await place(customer,bonusQuote);
+    assert.equal(bonusReply.status,200);
+    const bonusPath='/api/admin/orders/'+(await bonusReply.json()).id;
+    for(let i=0;i<2;i++)await call(bonusPath,{cookie:staff.cookie,method:'POST',status:204,body:'confirm_payment'});
+    assert.equal((await call('/api/studio',{cookie:customer.cookie})).result.granted,before+4);
+    await call(bonusPath+'/refunds',{cookie:staff.cookie,method:'POST',status:204,body:{key:randomUUID(),amount_cents:bonusQuote.total_cents,
+        reason:'Isolated fixture promotion refund',manual_returned:true}});
+    assert.equal((await call('/api/studio',{cookie:customer.cookie})).result.granted,before);
+
+    await cart(customer,1);
+    const percent={...rule,id:randomUUID(),code:'PERCENT-'+suffix,kind:'percent',amount:1000,
+        membership_stack:false,max_uses:null};
+    await save(percent);
+    await apply(customer,percent.code);
+    await call(checkout,{cookie:customer.cookie,status:409});
+    await save({...percent,membership_stack:true});
+    assert.equal((await review(customer)).promotion.discount_cents,207);
+
+    const shipping={...rule,id:randomUUID(),code:'SHIP-'+suffix,kind:'free_shipping',amount:0};
+    await save(shipping);
+    await apply(customer,shipping.code);
+    const addresses=(await call('/api/account/addresses',{cookie:customer.cookie})).result;
+    const delivery=(await call('/api/checkout/delivery/quote?shipping='+addresses[0].id,{cookie:customer.cookie})).result.quote;
+    assert.equal(delivery.shipping_cents,0);
+    assert.equal(delivery.promotion.free_shipping,true);
+    await apply(customer,null);
+    console.log('Promotion smoke passed for concurrent reservations, fixed cents, restored stock, member stacking, credit refunds and free shipping.');
 }
 
 async function subscriptionSmoke(customer, staff) {
@@ -643,6 +723,7 @@ async function main() {
     await studioServiceSales(customer,stranger,staff,professional.id,created.id,upload.version,upload.id);
     await membershipSmoke(customer,stranger,staff,product);
     await subscriptionSmoke(stranger,staff);
+    await promotionSmoke(customer,stranger,staff,product);
     const { result: disposable } = await call('/api/studio/projects', { cookie, method: 'POST', body: { title: 'Disposable', method: 'text' } });
     await call('/api/studio/projects/' + disposable.id + '/state', { cookie, method: 'PATCH', status: 204, body: { state: 'deleted' } });
     await call('/api/studio/projects/' + disposable.id, { cookie, status: 404 });

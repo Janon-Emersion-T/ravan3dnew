@@ -55,12 +55,12 @@ async fn destination_checkout_freezes_addresses_tax_and_stock(pool: PgPool) {
     let settings = policy(&mut tx).await.unwrap();
     let items = checkout::offers(&mut tx, user).await.unwrap();
     assert!(
-        quote(&mut tx, user, selection(), &settings, &items)
+        quote(&mut tx, user, selection(), &settings, &items, false)
             .await
             .is_err()
     );
     assert!(matches!(
-        quote(&mut tx, stranger, selection(), &settings, &items).await,
+        quote(&mut tx, stranger, selection(), &settings, &items, false).await,
         Err(Error(StatusCode::NOT_FOUND, _))
     ));
     tx.rollback().await.unwrap();
@@ -72,7 +72,7 @@ async fn destination_checkout_freezes_addresses_tax_and_stock(pool: PgPool) {
     let mut tx = pool.begin().await.unwrap();
     let settings = policy(&mut tx).await.unwrap();
     let items = checkout::offers(&mut tx, user).await.unwrap();
-    let review = quote(&mut tx, user, selection(), &settings, &items)
+    let review = quote(&mut tx, user, selection(), &settings, &items, false)
         .await
         .unwrap();
     assert_eq!(review.packages[0].gross_g, 500);

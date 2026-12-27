@@ -12,6 +12,7 @@ mod membership;
 mod orders;
 mod payments;
 mod previews;
+mod promotions;
 pub(crate) use orders::worker as commerce_worker;
 mod recovery;
 mod staff;
@@ -304,6 +305,7 @@ pub fn routes(db: PgPool) -> Router {
         .merge(studio::routes(db.clone()))
         .merge(orders::routes())
         .merge(membership::routes())
+        .merge(promotions::routes())
         .merge(payments::routes())
         .route("/api/admin/roles/{id}/edit", post(finish::edit_role))
         .route("/api/admin/roles/{id}/delete", post(finish::delete_role))

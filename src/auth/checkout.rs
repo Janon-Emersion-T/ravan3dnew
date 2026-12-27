@@ -29,12 +29,12 @@ struct Confirmation {
     offer_version: String,
 }
 
-#[derive(FromRow, Serialize)]
+#[derive(Clone, FromRow, Serialize)]
 pub(super) struct Offer {
-    product_id: Uuid,
+    pub(super) product_id: Uuid,
     variant_id: Option<Uuid>,
     pub quantity: i32,
-    unit_cents: Option<i64>,
+    pub(super) unit_cents: Option<i64>,
     made_to_order: Option<bool>,
     stock: Option<i32>,
     pub specification: Option<String>,
@@ -95,8 +95,12 @@ pub(super) fn subtotal(items: &[Offer]) -> Result<i64> {
     Ok(subtotal)
 }
 
-fn quote(items: &[Offer], policy: &Policy) -> Result<(i64, i64, i64)> {
-    let subtotal = subtotal(items)?;
+fn quote(
+    items: &[Offer],
+    policy: &Policy,
+    promo: Option<&promotions::Applied>,
+) -> Result<(i64, i64, i64)> {
+    let subtotal = subtotal(items)? - promo.map_or(0, |p| p.discount_cents);
     let (tax, total) = collection_tax(subtotal, policy)?;
     Ok((subtotal, tax, total))
 }
@@ -116,8 +120,8 @@ pub(super) fn collection_tax(subtotal: i64, policy: &Policy) -> Result<(i64, i64
     Ok((tax, total))
 }
 
-fn offer_version(items: &[Offer]) -> Result<String> {
-    let encoded = serde_json::to_vec(items)
+fn offer_version(items: &[Offer], promo: Option<&promotions::Applied>) -> Result<String> {
+    let encoded = serde_json::to_vec(&(items, promo))
         .map_err(|_| Error(StatusCode::INTERNAL_SERVER_ERROR, "Cannot prepare checkout"))?;
     Ok(Sha256::digest(encoded)
         .iter()
@@ -130,14 +134,16 @@ async fn preview(State(db): State<PgPool>, h: HeaderMap) -> Result<Response> {
     let policy = policy(&db).await?;
     let mut tx = db.begin().await?;
     let items = offers(&mut tx, user).await?;
-    let (subtotal, tax, total) = quote(&items, &policy)?;
+    subtotal(&items)?;
+    let promo = promotions::review(&mut tx, user, &items, false, false).await?;
+    let (subtotal, tax, total) = quote(&items, &policy, promo.as_ref())?;
     Ok((
         [("cache-control", "no-store")],
         Json(
             json!({"revision": policy.revision, "subtotal_cents": subtotal, "tax_cents": tax,
                     "total_cents": total, "currency": "CAD", "location": policy.location,
                     "instructions": policy.instructions, "hold_hours": policy.hold_hours,
-                    "offer_version": offer_version(&items)?}),
+                    "promotion":promo,"offer_version": offer_version(&items,promo.as_ref())?}),
         ),
     )
         .into_response())
@@ -192,10 +198,12 @@ async fn place(db: &PgPool, user: Uuid, request: Confirmation) -> Result<Uuid> {
     lock_inventory(&mut tx, user).await?;
     let policy = collection_policy(&mut tx).await?;
     let items = offers(&mut tx, user).await?;
-    let (subtotal, tax, total) = quote(&items, &policy)?;
+    subtotal(&items)?;
+    let promo = promotions::review(&mut tx, user, &items, false, true).await?;
+    let (subtotal, tax, total) = quote(&items, &policy, promo.as_ref())?;
     if total != request.total_cents
         || policy.revision != request.revision
-        || offer_version(&items)? != request.offer_version
+        || offer_version(&items, promo.as_ref())? != request.offer_version
     {
         return Err(Error(
             StatusCode::CONFLICT,
@@ -225,7 +233,14 @@ async fn place(db: &PgPool, user: Uuid, request: Confirmation) -> Result<Uuid> {
     .execute(&mut *tx)
     .await?;
 
-    store_lines(&mut tx, user, order, items).await?;
+    promotions::record(&mut tx, user, order, promo.as_ref()).await?;
+    store_lines(
+        &mut tx,
+        user,
+        order,
+        promotions::priced_lines(items, promo.as_ref()),
+    )
+    .await?;
     tx.commit().await?;
     Ok(order)
 }
@@ -356,12 +371,12 @@ mod tests {
         let mut tx = db.begin().await.unwrap();
         let policy = policy(db).await.unwrap();
         let offers = offers(&mut tx, user).await.unwrap();
-        let (_, _, total_cents) = quote(&offers, &policy).unwrap();
+        let (_, _, total_cents) = quote(&offers, &policy, None).unwrap();
         Confirmation {
             key: Uuid::new_v4(),
             revision: policy.revision,
             total_cents,
-            offer_version: offer_version(&offers).unwrap(),
+            offer_version: offer_version(&offers, None).unwrap(),
         }
     }
 
@@ -402,7 +417,7 @@ mod tests {
         let mut tx = pool.begin().await.unwrap();
         let disabled = policy(&pool).await.unwrap();
         assert_eq!(
-            quote(&offers(&mut tx, first).await.unwrap(), &disabled)
+            quote(&offers(&mut tx, first).await.unwrap(), &disabled, None)
                 .unwrap_err()
                 .0,
             StatusCode::CONFLICT
