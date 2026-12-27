@@ -56,19 +56,22 @@ async function load(){
 
 form.addEventListener('change',()=>panel.replaceChildren());
 formAction(form,async()=>{
-    const address=billing.value;
+    const choice={billing:billing.value,promo_code:$('promo-code').value.trim()};
     const endpoint='/api/studio/versions/'+encodeURIComponent(version)+'/digital';
     panel.replaceChildren();
-    const reviewed=await api(endpoint+'?'+new URLSearchParams({billing:address}));
-    if(address!==billing.value)return;
+    const reviewed=await api(endpoint+'?'+new URLSearchParams(choice));
+    if(choice.billing!==billing.value||choice.promo_code!==$('promo-code').value.trim())return;
     if(attempt?.quote_version!==reviewed.quote_version){
-        attempt={key:crypto.randomUUID(),billing:address,quote_version:reviewed.quote_version};
+        attempt={...choice,key:crypto.randomUUID(),quote_version:reviewed.quote_version};
     }
     const input=attempt;
     const {quote}=reviewed;
     panel.replaceChildren(node('h2',quote.offer.title),
         node('p',quote.offer.license+' license · '+quote.offer.max_downloads+' downloads within '+quote.offer.entitlement_days+' days of payment'),
-        node('p',quote.offer.license_terms),node('p','Tax '+money(quote.tax_cents)),node('p','Total '+money(quote.total_cents)),
+        node('p',quote.offer.license_terms),
+        ...(quote.promotion?[node('p',quote.promotion.code+(quote.promotion.discount_cents?' ? '+money(quote.promotion.discount_cents)+' off':'')
+            +(quote.promotion.credits?' ? '+quote.promotion.credits+' bonus credits':''))]:[]),
+        node('p','Tax '+money(quote.tax_cents)),node('p','Total '+money(quote.total_cents)),
         button('Accept license and place order',async()=>{
             const placed=await api(endpoint,{method:'POST',body:input});
             location.assign('/shop/?order='+placed.id);

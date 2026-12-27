@@ -21,6 +21,8 @@ struct Offer {
 #[derive(Serialize)]
 struct Quote {
     offer: Offer,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    promotion: Option<promotions::Applied>,
     billing: addresses::Address,
     tax_basis_points: i32,
     tax_cents: i64,
@@ -32,23 +34,31 @@ struct Quote {
 #[derive(Deserialize)]
 struct Choose {
     billing: Uuid,
+    promo_code: Option<String>,
 }
 
 #[derive(Deserialize)]
 struct Confirm {
     key: Uuid,
-    billing: Uuid,
+    #[serde(flatten)]
+    choice: Choose,
     quote_version: String,
 }
 
-async fn quote(tx: &mut Tx<'_>, user: Uuid, version: Uuid, billing: Uuid) -> Result<Quote> {
+async fn quote(
+    tx: &mut Tx<'_>,
+    user: Uuid,
+    version: Uuid,
+    choice: Choose,
+    reserve: bool,
+) -> Result<Quote> {
     let offer:Offer=sqlx::query_as("SELECT p.title,d.artifact_id,d.price_cents,d.license,d.license_terms,d.max_downloads,d.entitlement_days
         FROM studio_versions v JOIN studio_projects p ON p.id=v.project_id
         JOIN studio_digital_policies d ON d.version_id=v.id
         WHERE v.id=$1 AND p.user_id=$2 AND p.state<>'deleted' AND d.enabled AND d.artifact_id IS NOT NULL AND btrim(d.license_terms)<>''
           AND (SELECT decision FROM studio_reviews WHERE version_id=v.id ORDER BY id DESC LIMIT 1)='approved'
         FOR SHARE OF p,d").bind(version).bind(user).fetch_optional(&mut **tx).await?.ok_or(MISSING)?;
-    let billing = addresses::address(tx, user, billing).await?;
+    let billing = addresses::address(tx, user, choice.billing).await?;
     let tax_basis_points: i32 = sqlx::query_scalar(
         "SELECT basis_points FROM studio_service_tax_rules
         WHERE service='digital' AND province=$1::ca_province FOR SHARE",
@@ -67,10 +77,21 @@ async fn quote(tx: &mut Tx<'_>, user: Uuid, version: Uuid, billing: Uuid) -> Res
     if instructions.trim().is_empty() {
         return Err(UNAVAILABLE);
     }
-    let tax_cents = (offer.price_cents * i64::from(tax_basis_points) + 5000) / 10000;
-    let total_cents = offer.price_cents + tax_cents;
+    let promotion = promotions::review_service(
+        tx,
+        user,
+        promotions::Service::Digital,
+        choice.promo_code.as_deref(),
+        offer.price_cents,
+        reserve,
+    )
+    .await?;
+    let subtotal = offer.price_cents - promotion.as_ref().map_or(0, |value| value.discount_cents);
+    let tax_cents = (subtotal * i64::from(tax_basis_points) + 5000) / 10000;
+    let total_cents = subtotal + tax_cents;
     Ok(Quote {
         offer,
+        promotion,
         billing,
         tax_basis_points,
         tax_cents,
@@ -95,7 +116,7 @@ async fn preview(
 ) -> Result<Response> {
     let user = owner(&db, &h).await?;
     let mut tx = db.begin().await?;
-    let review = quote(&mut tx, user, version, choice.billing).await?;
+    let review = quote(&mut tx, user, version, choice, false).await?;
     let mut public = json!({"quote":review,"quote_version":version_of(&review)?,"currency":"CAD"});
     if let Some(offer) = public["quote"]["offer"].as_object_mut() {
         offer.remove("artifact_id");
@@ -116,7 +137,7 @@ async fn place(db: &PgPool, user: Uuid, version: Uuid, input: Confirm) -> Result
             Err(CHANGED)
         };
     }
-    let review = quote(&mut tx, user, version, input.billing).await?;
+    let review = quote(&mut tx, user, version, input.choice, true).await?;
     if input.quote_version != version_of(&review)? {
         return Err(CHANGED);
     }
@@ -131,10 +152,11 @@ async fn place(db: &PgPool, user: Uuid, version: Uuid, input: Confirm) -> Result
     }
     let order = Uuid::new_v4();
     let o = &review.offer;
+    let subtotal = review.total_cents - review.tax_cents;
     sqlx::query("INSERT INTO commerce_orders(id,user_id,checkout_key,payment_method,delivery_method,currency,
         subtotal_cents,tax_cents,total_cents,policy_revision,tax_basis_points,location,instructions,expires_at)
         VALUES($1,$2,$3,'bank_transfer','studio_digital','CAD',$4,$5,$6,1,$7,'',$8,now()+make_interval(hours=>$9))")
-        .bind(order).bind(user).bind(input.key).bind(o.price_cents).bind(review.tax_cents).bind(review.total_cents)
+        .bind(order).bind(user).bind(input.key).bind(subtotal).bind(review.tax_cents).bind(review.total_cents)
         .bind(review.tax_basis_points).bind(&review.instructions).bind(review.hold_hours).execute(&mut *tx).await?;
     sqlx::query("INSERT INTO studio_digital_sales(order_id,version_id,artifact_id,license,max_downloads,entitlement_days,billing_snapshot,license_terms)
         VALUES($1,$2,$3,$4,$5,$6,$7::jsonb,$8)")
@@ -142,8 +164,12 @@ async fn place(db: &PgPool, user: Uuid, version: Uuid, input: Confirm) -> Result
         .bind(encode(&review.billing)?).bind(&o.license_terms).execute(&mut *tx).await?;
     sqlx::query("INSERT INTO commerce_order_lines(id,order_id,studio_version_id,origin,quantity,unit_cents,stock_reserved,specification)
         VALUES($1,$2,$3,'studio_digital',1,$4,false,$5::jsonb)").bind(Uuid::new_v4()).bind(order).bind(version)
-        .bind(o.price_cents).bind(encode(&json!({"name":format!("Digital model — {}",o.title),"license":o.license,
+        .bind(subtotal).bind(encode(&json!({"name":format!("Digital model — {}",o.title),"license":o.license,
             "max_downloads":o.max_downloads,"entitlement_days":o.entitlement_days}))?).execute(&mut *tx).await?;
+    promotions::record_redemption(&mut tx, user, order, review.promotion.as_ref()).await?;
+    if review.total_cents == 0 {
+        orders::set_status(&mut tx, order, "paid", Some(user)).await?;
+    }
     tx.commit().await?;
     Ok(order)
 }

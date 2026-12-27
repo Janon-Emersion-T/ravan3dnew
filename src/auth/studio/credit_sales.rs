@@ -23,6 +23,7 @@ struct TaxRule {
 struct Selection {
     package: Uuid,
     billing: Uuid,
+    promo_code: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -36,6 +37,8 @@ struct Confirm {
 #[derive(Serialize)]
 struct Quote {
     package: Package,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    promotion: Option<promotions::Applied>,
     billing: addresses::Address,
     tax_basis_points: i32,
     tax_cents: i64,
@@ -44,7 +47,7 @@ struct Quote {
     hold_hours: i32,
 }
 
-async fn quote(tx: &mut Tx<'_>, user: Uuid, choice: Selection) -> Result<Quote> {
+async fn quote(tx: &mut Tx<'_>, user: Uuid, choice: Selection, reserve: bool) -> Result<Quote> {
     cost::permitted(tx, user).await?;
     let package: Package = sqlx::query_as(
         "SELECT id,name,credits,price_cents,expires_days,enabled FROM studio_credit_packages
@@ -74,10 +77,21 @@ async fn quote(tx: &mut Tx<'_>, user: Uuid, choice: Selection) -> Result<Quote> 
     if instructions.trim().is_empty() {
         return Err(UNAVAILABLE);
     }
-    let tax_cents = (package.price_cents * i64::from(tax_basis_points) + 5000) / 10000;
-    let total_cents = package.price_cents + tax_cents;
+    let promotion = promotions::review_service(
+        tx,
+        user,
+        promotions::Service::Credits,
+        choice.promo_code.as_deref(),
+        package.price_cents,
+        reserve,
+    )
+    .await?;
+    let subtotal = package.price_cents - promotion.as_ref().map_or(0, |value| value.discount_cents);
+    let tax_cents = (subtotal * i64::from(tax_basis_points) + 5000) / 10000;
+    let total_cents = subtotal + tax_cents;
     Ok(Quote {
         package,
+        promotion,
         billing,
         tax_basis_points,
         tax_cents,
@@ -116,7 +130,7 @@ async fn preview(
 ) -> Result<Response> {
     let user = owner(&db, &h).await?;
     let mut tx = db.begin().await?;
-    let quote = quote(&mut tx, user, choice).await?;
+    let quote = quote(&mut tx, user, choice, false).await?;
     Ok(private(
         json!({"quote":quote,"quote_version":version(&quote)?,"currency":"CAD"}),
     ))
@@ -152,16 +166,17 @@ async fn place(db: &PgPool, user: Uuid, input: Confirm) -> Result<Uuid> {
             "Finish or cancel an existing credit order first",
         ));
     }
-    let quote = quote(&mut tx, user, input.choice).await?;
+    let quote = quote(&mut tx, user, input.choice, true).await?;
     if version(&quote)? != input.quote_version {
         return Err(CHANGED);
     }
     let p = &quote.package;
+    let subtotal = quote.total_cents - quote.tax_cents;
     let id = Uuid::new_v4();
     sqlx::query("INSERT INTO commerce_orders(id,user_id,checkout_key,payment_method,delivery_method,currency,subtotal_cents,
         tax_cents,total_cents,policy_revision,tax_basis_points,location,instructions,expires_at)
         VALUES($1,$2,$3,'bank_transfer','studio_credits','CAD',$4,$5,$6,1,$7,'',$8,now()+make_interval(hours=>$9))")
-        .bind(id).bind(user).bind(input.key).bind(p.price_cents).bind(quote.tax_cents).bind(quote.total_cents)
+        .bind(id).bind(user).bind(input.key).bind(subtotal).bind(quote.tax_cents).bind(quote.total_cents)
         .bind(quote.tax_basis_points).bind(&quote.instructions).bind(quote.hold_hours).execute(&mut *tx).await?;
     sqlx::query("INSERT INTO studio_credit_purchases(order_id,package_id,configured_by,credits,expires_days,billing_snapshot)
         SELECT $1,id,configured_by,credits,expires_days,$3::jsonb FROM studio_credit_packages WHERE id=$2")
@@ -169,7 +184,11 @@ async fn place(db: &PgPool, user: Uuid, input: Confirm) -> Result<Uuid> {
     let line = json!({"name":p.name,"made_to_order":false,"credits":p.credits,"expires_days":p.expires_days});
     sqlx::query("INSERT INTO commerce_order_lines(id,order_id,origin,quantity,unit_cents,stock_reserved,specification)
         VALUES($1,$2,'studio_credits',1,$3,false,$4::jsonb)").bind(Uuid::new_v4()).bind(id)
-        .bind(p.price_cents).bind(encode(&line)?).execute(&mut *tx).await?;
+        .bind(subtotal).bind(encode(&line)?).execute(&mut *tx).await?;
+    promotions::record_redemption(&mut tx, user, id, quote.promotion.as_ref()).await?;
+    if quote.total_cents == 0 {
+        orders::set_status(&mut tx, id, "paid", Some(user)).await?;
+    }
     tx.commit().await?;
     Ok(id)
 }
@@ -385,16 +404,17 @@ async fn paid_credits_issue_once_and_refund_hold_prevents_spending(pool: PgPool)
     let choice = || Selection {
         package,
         billing: address,
+        promo_code: None,
     };
     let mut tx = pool.begin().await.unwrap();
-    assert!(quote(&mut tx, user, choice()).await.is_err());
+    assert!(quote(&mut tx, user, choice(), false).await.is_err());
     tx.rollback().await.unwrap();
     sqlx::query("INSERT INTO studio_service_tax_rules(province,basis_points) VALUES('ON',1300)")
         .execute(&pool)
         .await
         .unwrap();
     let mut tx = pool.begin().await.unwrap();
-    let review = quote(&mut tx, user, choice()).await.unwrap();
+    let review = quote(&mut tx, user, choice(), false).await.unwrap();
     assert_eq!(review.total_cents, 1130);
     let quote_version = version(&review).unwrap();
     tx.rollback().await.unwrap();

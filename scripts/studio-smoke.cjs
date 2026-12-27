@@ -1006,6 +1006,41 @@ async function paidCredits(customer,stranger,staff){
     const refund={key:randomUUID(),amount_cents:1130,reason:'Isolated fixture credit refund',manual_returned:true};
     for(let i=0;i<2;i++) await call(orderPath+'/refunds',{cookie:admin,method:'POST',body:refund,status:204});
     assert.equal((await call('/api/studio',{cookie})).result.granted,prior);
+    const shared=randomUUID();
+    await call(packages,{cookie:admin,method:'POST',body:{...data,id:shared,name:'Promotion fixture credits',customer_id:null},status:204});
+    const secondBilling=(await call('/api/account/addresses',{cookie:stranger.cookie,method:'POST',body:{
+        label:'Fixture billing',recipient:'Fixture buyer',line1:'3 Test Street',city:'Toronto',province:'ON',postal_code:'M5V 1A1',
+    }})).result.id;
+    const rule={id:randomUUID(),code:'CREDITS-'+randomUUID().slice(0,8),enabled:true,kind:'fixed',amount:125,
+        scopes:['credits'],max_uses:1,max_per_customer:1,membership_stack:false,refund_restores_use:true};
+    const config=body=>call('/api/admin/promotions',{cookie:admin,method:'POST',body,status:204});
+    await config(rule);
+    await call('/api/cart/promotion',{cookie,method:'PUT',body:{code:rule.code},status:409});
+    const buyers=[customer,stranger],addresses=[billing,secondBilling];
+    const paramsFor=index=>({package:shared,billing:addresses[index],promo_code:rule.code});
+    const preview=index=>call(quote+'?'+new URLSearchParams(paramsFor(index)),{cookie:buyers[index].cookie});
+    const redemptions=await Promise.all(buyers.map((_,index)=>preview(index)));
+    assert.equal(redemptions[0].result.quote.promotion.discount_cents,125);
+    assert.equal(redemptions[0].result.quote.total_cents,989);
+    const proposed=redemptions.map(({result},i)=>({...paramsFor(i),key:randomUUID(),quote_version:result.quote_version}));
+    const place=(i,body)=>fetch(new URL(quote,app),{method:'POST',
+        headers:{Cookie:buyers[i].cookie,Origin:app.origin,'Content-Type':'application/json'},body:JSON.stringify(body)});
+    const competing=await Promise.all(proposed.map((body,i)=>place(i,body)));
+    assert.deepEqual(competing.map(response=>response.status).sort(),[200,409]);
+    const winner=competing.findIndex(response=>response.ok), loser=1-winner;
+    const discounted=(await competing[winner].json()).id;
+    const detail=(await call('/api/orders/'+discounted,{cookie:buyers[winner].cookie})).result;
+    assert.equal(detail.subtotal_cents,875);
+    assert.equal(detail.items[0].unit_cents,875);
+    await call('/api/admin/orders/'+discounted,{cookie:admin,method:'POST',body:'confirm_payment',status:204});
+    await call('/api/admin/orders/'+discounted+'/refunds',{cookie:admin,method:'POST',status:204,body:{
+        ...refund,key:randomUUID(),amount_cents:989,
+    }});
+    assert.equal((await preview(loser)).result.quote.total_cents,989);
+    await config({...rule,amount:200});
+    assert.equal((await place(loser,proposed[loser])).status,409);
+    assert.equal((await preview(loser)).result.quote.total_cents,904);
+    console.log('Credit promotion smoke passed for service eligibility, exact tax, quote freshness and refund-restored redemption.');
     console.log('Credit sale smoke passed for verified issuance, duplicate payment and refund revocation.');
 }
 
@@ -1077,6 +1112,19 @@ async function studioServiceSales(customer,stranger,staff,request,project,versio
     }});
     const history=(await call('/api/studio/digital/downloads',{cookie})).result;
     assert.equal(history.find(row=>row.id===digitalOrder).revoked,true);
+    const discount={id:randomUUID(),code:'DIGITAL-'+randomUUID().slice(0,8),kind:'percent',amount:10000,
+        scopes:['digital'],enabled:true,max_uses:1,max_per_customer:1,membership_stack:false};
+    await call('/api/admin/promotions',{cookie:admin,method:'POST',body:discount,status:204});
+    const choices={billing,promo_code:discount.code};
+    const free=(await call(digital+'?'+new URLSearchParams(choices),{cookie})).result;
+    assert.equal(free.quote.total_cents,0);
+    assert.equal(free.quote.promotion.discount_cents,2000);
+    const freePurchase={...choices,key:randomUUID(),quote_version:free.quote_version};
+    const licensed=(await call(digital,{cookie,method:'POST',body:freePurchase})).result.id;
+    assert.equal((await call(digital,{cookie,method:'POST',body:freePurchase})).result.id,licensed);
+    assert.equal((await call('/api/orders/'+licensed,{cookie})).result.status,'paid');
+    await call('/api/studio/digital/downloads/'+licensed,{cookie,method:'POST',body:{}});
+    console.log('Digital promotion smoke passed for single redemption and zero-payment entitlement.');
     console.log('Digital sales smoke passed for payment gating, ownership, concurrent download cap and refund revocation.');
 }
 

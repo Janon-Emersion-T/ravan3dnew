@@ -44,3 +44,12 @@ Reconciliation reads Stripe test data for invoices settled by one default paymen
 A partial refund lowers qualifying lifetime spend by the refunded amount and preserves the paid membership period. A full refund also removes eligibility from that invoice's service period and revokes credits associated with that invoice. Used credits remain recorded. An active subscription can still renew. Zero-dollar plan-change invoices keep their existing activation rules.
 
 After reconciliation binds an invoice to a payment intent, signed successful refund events update its ledger automatically. Reconcile again to recover missed events or to bind an older invoice. Application-initiated refunds and invoices with split or non-default payments remain open. External Stripe sandbox verification requires configured test credentials and webhook delivery.
+
+
+## Credit and digital purchase promotions
+
+Select eligible purchases when configuring a promotion in Commerce. Generation credit packages and private digital model licenses can use fixed discounts, percentage discounts or bonus credits. Existing rules default to catalog eligibility. Product-restricted and free-delivery rules apply to the catalog.
+
+The customer enters the code before reviewing the purchase. The promotion reduces the taxable service amount and is verified again when the order is created. A zero-total service order activates the purchased entitlement without collecting a payment. A bonus credit grant uses the existing verified-payment ledger.
+
+Cancellation or expiry releases pending reservations. Staff may configure a code to restore its redemption after a full refund. A redemption remains counted when its bonus credits were used or reserved. Full refunds revoke any unused balance of a bonus grant. Partial refunds leave eligibility and bonus credit behavior unchanged.

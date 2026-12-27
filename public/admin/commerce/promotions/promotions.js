@@ -4,10 +4,12 @@ const endpoint='/api/admin/promotions';
 const form=$('rule-form');
 const select=$('rule');
 const types=[['Percentage off','percent'],['Fixed amount off','fixed'],['Free delivery','free_shipping'],['Bonus Studio credits','credits']];
+const scopes=[['Shop catalog','catalog'],['Generation credit packages','credits'],['Digital models','digital']];
 const fields=[
     ['Code','code','text',true],['Enabled','enabled','checkbox'],['Offer type','kind','select',true],
     ['Amount (basis points, CAD cents, credits, or zero for free delivery)','amount','number',true],
     ['Stack with membership discounts','membership_stack','checkbox'],
+    ['Restore redemption after an eligible full refund','refund_restores_use','checkbox'],
     ['Customer UUID (optional)','customer_id','text'],['Membership tier UUID (optional)','tier_id','text'],
     ['Catalog product UUID (optional)','product_id','text'],
     ['Starts at (local time, optional)','starts_at','datetime-local'],
@@ -33,6 +35,13 @@ function render(){
         if(type==='number'){control.min=key==='amount'?'0':'1';control.step='1';}
         form.append(wrapper);
     }
+    const eligibility=node('fieldset');
+    eligibility.append(node('legend','Eligible purchases'));
+    for(const [label,value] of scopes){
+        const [wrapper]=input(label,'checkbox',{name:'scope',value,checked:(draft.scopes??['catalog']).includes(value)});
+        eligibility.append(wrapper);
+    }
+    form.append(eligibility);
     form.append(node('button','Save promotion'));
 }
 
@@ -46,7 +55,7 @@ async function load(selected=''){
 
 select.addEventListener('change',render);
 formAction(form,async()=>{
-    const payload={id:draft.id};
+    const payload={id:draft.id,scopes:Array.from(form.querySelectorAll('[name="scope"]:checked'),field=>field.value)};
     for(const [,key,type] of fields){
         const control=form.elements[key];
         if(type==='checkbox')payload[key]=control.checked;
