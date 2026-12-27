@@ -40,8 +40,8 @@ This matrix tracks the numbered consolidated brief. A partially delivered sectio
 | 28. Financial documents | Incomplete | Downloadable invoices, receipts, PDFs, numbering, branding and credit notes remain open. |
 | 29. Digital product configuration | Incomplete | Reviewed private versions can sell a configured digital license to the project owner. A public digital catalog remains open. |
 | 30. Digital entitlements | Incomplete | Owner-scoped entitlements use paid activation, immutable license terms, expiration, atomic download limits and refund suspension. Broader digital distribution remains open. |
-| 31. Dynamic membership tiers | Incomplete | Configurable membership tiers and benefits remain open. |
-| 32. Membership assignment | Incomplete | Membership assignment and override precedence remain open. |
+| 31. Dynamic membership tiers | Incomplete | Staff can configure tier priority, catalog discounts and monthly Studio credit grants. Subscription-funded benefits remain open. |
+| 32. Membership assignment | Incomplete | Manual overrides and lifetime paid CAD spending qualification pass local tests. Subscription precedence remains open. |
 | 33. Stripe subscriptions | Incomplete | Stripe subscriptions and subscription webhooks remain open. |
 | 34. Promotion management | Incomplete | Promotion administration remains open. |
 | 35. Promotion validation | Incomplete | Promotion validation and transactional redemption remain open. |
@@ -101,7 +101,7 @@ This matrix tracks the numbered consolidated brief. A partially delivered sectio
 | 89. AI and credit tests | Incomplete | Mocked model and generation lifecycle, budget, idempotency and automatic free allowance eligibility exercised. |
 | 90. Payment tests | Incomplete | Stripe Checkout mock, signature validation, cash transition guard, expiry, duplicate delivery and refund cap exercised. External Stripe, disputes and subscriptions remain open. |
 | 91. Shipping and tax tests | Incomplete | Local PostgreSQL and HTTP fixtures cover packaging, destination tax, address ownership, stock, dispatch and delivery. External carrier and Stripe Tax verification remains open. |
-| 92. Membership and promotion tests | Incomplete | Membership and promotion tests await those implementations. |
+| 92. Membership and promotion tests | Incomplete | Authenticated fixtures verify spending qualification, manual overrides, discounted checkout and a single monthly grant across concurrent Studio requests. Subscription and promotion tests remain open. |
 | 93. Manufacturing tests | Incomplete | Existing geometry, weight and estimate tests exercised. Slicer and production tests remain open. |
 | 94. Inventory tests | Incomplete | Finished-stock reservation and release tested. Raw inventory tests remain open. |
 | 95. Pricing and financial tests | Incomplete | Collection pricing and refund cap tested. Financial reporting and tax adjustment tests remain open. |
@@ -116,7 +116,7 @@ This matrix tracks the numbered consolidated brief. A partially delivered sectio
 
 ## Resume order
 
-- Start membership tiers and assignment, then Stripe subscription lifecycle and recurring allowance grants in the existing credit ledger.
+- Implement Stripe test-mode subscription Checkout for configured recurring CAD prices. Reuse signed Stripe webhook ingestion to process paid invoices and subscription status changes, then connect renewal, cancellation and plan changes to membership precedence and the existing credit ledger.
 - Continue with promotion redemption and manufacturing configuration. Complete public digital product listings and add pricing for additional Tripo operations as their processing workflow is implemented.
 - Verify the Stripe Tax journal and reversals against a configured external sandbox. External sandbox verification is independent of remaining application work.
 
@@ -130,10 +130,10 @@ This matrix tracks the numbered consolidated brief. A partially delivered sectio
 | 4. Paid regeneration | Credit packages and verified one-time grant issuance pass on local fixtures. Customer-specific operation charges and regeneration pricing are implemented. Additional processing operations remain open. |
 | 5. Advanced modification | Existing Shop preview and professional intake pass. Advanced Tripo model processing remains open. |
 | 6. Digital purchase | Private project-owner digital purchase and verified download entitlements pass local fixtures. Public product listings remain open. |
-| 7. Membership | Tier management and subscription checkout remain open. |
-| 8. Returning customer benefits | Studio individual free allowances and grants pass. Membership and promotional benefits remain open. |
+| 7. Membership | Staff tier management, customer tier display and catalog discounts pass local HTTP and browser fixtures. Subscription checkout remains open. |
+| 8. Returning customer benefits | Studio individual allowances and one monthly membership grant pass local fixtures. Promotion and subscription benefits remain open. |
 | 9. Manufacturing | Geometry and material estimates pass. Production, slicing and quality control remain open. |
-| 10. Canadian shipping | Canadian catalog delivery now supports posted zone rates, destination taxes and manual shipment tracking. Live carrier rates, split shipments and Stripe Tax remain open. |
+| 10. Canadian shipping | Canadian catalog delivery now supports posted zone rates, destination taxes and manual shipment tracking. Live carrier rates, split shipments and external Stripe Tax sandbox verification remain open. |
 | 11. Refund | Order-wide cash and Stripe refund accounting passes with fixtures. A Stripe sandbox refund remains externally unverified. |
 | 12. Profitability | Actual margin, manufacturing attribution and financial documents remain open. |
 | 13. Administrator independence | Studio settings, generation modes, Stripe test toggle and refund actions use staff controls. The remaining platform requires additional controls. |

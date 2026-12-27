@@ -205,6 +205,7 @@ async fn enqueue(db: &PgPool, user: Uuid, project: Uuid, input: Generate) -> Res
             "The Studio queue, project or account limit was reached",
         ));
     }
+    membership::ensure_monthly_credit(&mut tx, user).await?;
     let (free, available) = cost::allowance(&mut tx, user).await?;
     let price_operation = if input.repeat {
         "regeneration"

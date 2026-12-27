@@ -215,7 +215,8 @@ async function showCart(status) {
             remove.addEventListener('click', () => change(0));
             form.append(label, save, remove);
             const summary = item.available
-                ? money.format(item.unit_cents / 100) + ' each'
+                ? money.format(item.unit_cents / 100) + ' each' +
+                    (item.original_unit_cents>item.unit_cents?' with membership':'')
                 : 'This option or quantity is unavailable.';
             row.append(heading, element('p', summary), form);
             container.append(row);

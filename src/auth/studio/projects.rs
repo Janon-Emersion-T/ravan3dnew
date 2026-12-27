@@ -298,6 +298,8 @@ async fn duplicate(
 async fn options(State(db): State<PgPool>, h: HeaderMap) -> Result<Response> {
     let user = owner(&db, &h).await?;
     let mut tx = db.begin().await?;
+    cost::policy_lock(&mut tx).await?;
+    membership::ensure_monthly_credit(&mut tx, user).await?;
     let (free, granted) = cost::allowance(&mut tx, user).await?;
     let settings:String=sqlx::query_scalar(
         "SELECT jsonb_build_object('enabled',s.enabled,'professional',s.professional,'catalog',s.catalog,
@@ -311,6 +313,7 @@ async fn options(State(db): State<PgPool>, h: HeaderMap) -> Result<Response> {
     let mut output = parse(&settings)?;
     output["free"] = json!(free);
     output["granted"] = json!(granted);
+    tx.commit().await?;
     Ok(private(output))
 }
 

@@ -50,16 +50,19 @@ async fn policy(db: &PgPool) -> Result<Policy> {
 pub(super) async fn offers(tx: &mut Transaction<'_, Postgres>, user: Uuid) -> Result<Vec<Offer>> {
     Ok(sqlx::query_as(
         "SELECT l.product_id, l.variant_id, l.quantity,
-                o.unit_cents, o.stock, o.made_to_order,
+                membership_unit_cents(o.unit_cents,coalesce(m.discount_basis_points,0)) AS unit_cents,
+                o.stock,o.made_to_order,
                 CASE WHEN o.product_id IS NOT NULL THEN
                      jsonb_build_object('name', o.name, 'sku', o.sku, 'variant_name', o.variant_name,
                         'material', o.material, 'color', o.color, 'finish', o.finish,
                         'strength', o.strength, 'height_mm', o.height_mm, 'width_mm', o.width_mm,
                         'depth_mm', o.depth_mm, 'weight_g', o.weight_g,
+                        'original_unit_cents',o.unit_cents,'membership_discount_basis_points',coalesce(m.discount_basis_points,0),
                         'made_to_order', o.made_to_order)::text
                 END AS specification
          FROM cart_lines l LEFT JOIN catalog_sellable_offers o ON o.product_id = l.product_id
             AND o.variant_id IS NOT DISTINCT FROM l.variant_id
+         LEFT JOIN effective_membership($1) m ON true
          WHERE l.user_id = $1 ORDER BY l.product_id, l.variant_id NULLS FIRST",
     )
     .bind(user)

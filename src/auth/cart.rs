@@ -22,18 +22,21 @@ struct CartLine {
     slug: Option<String>,
     quantity: i32,
     unit_cents: Option<i64>,
+    original_unit_cents: Option<i64>,
     available: bool,
 }
 
 async fn lines(db: &PgPool, user: Uuid) -> Result<Vec<CartLine>> {
     Ok(sqlx::query_as(
         "SELECT l.id, l.product_id, l.variant_id, p.name, v.name AS variant_name,
-                o.slug, l.quantity, o.unit_cents,
+                o.slug,l.quantity,membership_unit_cents(o.unit_cents,coalesce(m.discount_basis_points,0)) AS unit_cents,
+                o.unit_cents AS original_unit_cents,
                 coalesce(o.made_to_order OR o.stock >= l.quantity, false) AS available
          FROM cart_lines l JOIN catalog_products p ON p.id = l.product_id
          LEFT JOIN catalog_product_variants v ON v.id = l.variant_id
          LEFT JOIN catalog_sellable_offers o ON o.product_id = l.product_id
             AND o.variant_id IS NOT DISTINCT FROM l.variant_id
+         LEFT JOIN effective_membership($1) m ON true
          WHERE l.user_id = $1 ORDER BY l.updated_at DESC, l.id",
     )
     .bind(user)

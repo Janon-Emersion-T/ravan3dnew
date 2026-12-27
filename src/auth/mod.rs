@@ -8,6 +8,7 @@ mod discovery;
 mod finish;
 pub use finish::worker;
 mod management;
+mod membership;
 mod orders;
 mod payments;
 mod previews;
@@ -302,6 +303,7 @@ pub fn routes(db: PgPool) -> Router {
         .merge(previews::routes())
         .merge(studio::routes(db.clone()))
         .merge(orders::routes())
+        .merge(membership::routes())
         .merge(payments::routes())
         .route("/api/admin/roles/{id}/edit", post(finish::edit_role))
         .route("/api/admin/roles/{id}/delete", post(finish::delete_role))

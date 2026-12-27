@@ -1,0 +1,20 @@
+<!doctype html><html lang="en">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Memberships | Ravan3D</title><link rel="stylesheet" href="/admin/dashboard.css">
+<link rel="stylesheet" href="/shop/catalog.css"><link rel="stylesheet" href="/admin/catalog/layout.css">
+<script defer src="/auth/admin.js"></script><script type="module" src="/admin/commerce/memberships/memberships.js"></script></head>
+<body class="rv-catalog-admin">
+<aside><img src="/images/branding/logo.png" alt="Ravan3D"><nav aria-label="Administration">
+<a href="/admin/">Dashboard</a><a href="/admin/commerce/">Collection orders</a><a href="/admin/commerce/memberships/" aria-current="page">Memberships</a>
+</nav></aside>
+<div class="workspace"><header><span id="profile">Checking session…</span><button id="logout">Sign out</button></header>
+<main class="catalog"><h1>Memberships</h1><p id="studio-status" role="status" tabindex="-1"></p>
+<section id="membership-settings" hidden>
+<label>Membership tier <select id="tier"></select></label>
+<form id="tier-form"></form>
+<h2>Customer assignment</h2>
+<form id="assignment">
+<label>Customer account UUID <input name="user_id" maxlength="36" required></label>
+<label>Membership tier <select name="tier_id"></select></label>
+<button>Save customer assignment</button></form>
+</section></main></div></body></html>

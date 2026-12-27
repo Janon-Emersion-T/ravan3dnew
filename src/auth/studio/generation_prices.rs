@@ -16,11 +16,13 @@ pub(super) async fn preview(State(db): State<PgPool>, h: HeaderMap) -> Result<Re
     let user = owner(&db, &h).await?;
     let mut tx = db.begin().await?;
     cost::policy_lock(&mut tx).await?;
+    membership::ensure_monthly_credit(&mut tx, user).await?;
     let (free, granted) = cost::allowance(&mut tx, user).await?;
     let mut prices = json!({});
     for operation in ["text", "image", "multiview", "regeneration"] {
         prices[operation] = json!(units(&mut tx, user, operation).await?);
     }
+    tx.commit().await?;
     Ok(private(
         json!({"free":free,"granted":granted,"prices":prices}),
     ))

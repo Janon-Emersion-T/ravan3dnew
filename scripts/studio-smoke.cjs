@@ -136,8 +136,13 @@ async function chromium(customer, staff, project) {
         await cdp('Page.navigate', { url: app.origin + '/studio/digital/' });
         await waitFor("document.getElementById('downloads')?.textContent.includes('Access suspended')");
         await waitFor("document.documentElement.scrollWidth <= 390");
+        await cdp('Page.navigate', { url: app.origin + '/account/membership/' });
+        await waitFor("document.getElementById('benefits')?.textContent.includes('Fixture member')");
+        await waitFor("document.documentElement.scrollWidth <= 390");
         await setSession(staff);
         await cdp('Emulation.clearDeviceMetricsOverride');
+        await cdp('Page.navigate', { url: app.origin + '/admin/commerce/memberships/' });
+        await waitFor("document.getElementById('tier')?.textContent.includes('Fixture member')");
         await cdp('Page.navigate', { url: app.origin + '/admin/studio/' });
         await waitFor("Array.from(document.querySelectorAll('#queue button')).some(b => b.textContent === 'Desk tray smoke')");
         await evaluate("document.getElementById('configuration').open = true");
@@ -148,6 +153,38 @@ async function chromium(customer, staff, project) {
     }
 }
 
+
+async function membershipSmoke(customer, stranger, staff, product) {
+    const tiers='/api/admin/membership/tiers', assignments='/api/admin/membership/assignments';
+    const status='/api/account/membership';
+    const member={id:randomUUID(),name:'Fixture member',enabled:true,priority:0,spend_floor_cents:null,
+        discount_basis_points:1000,monthly_credits:4};
+    const spending={...member,id:randomUUID(),name:'Fixture spending tier',priority:1,
+        spend_floor_cents:1,monthly_credits:0,discount_basis_points:500};
+    await call(tiers,{cookie:customer.cookie,status:401});
+    await call(tiers,{cookie:staff.cookie,method:'POST',body:member,status:204});
+    await call(tiers,{cookie:staff.cookie,method:'POST',body:spending,status:204});
+    assert.equal((await call(status,{cookie:customer.cookie})).result.source,'spending');
+    assert.equal((await call(status,{cookie:stranger.cookie})).result,null);
+    const assign=tier_id=>call(assignments,{cookie:staff.cookie,method:'POST',status:204,
+        body:{user_id:customer.id,tier_id}});
+    const before=(await call('/api/studio',{cookie:customer.cookie})).result.granted;
+    await assign(member.id);
+    assert.equal((await call(status,{cookie:customer.cookie})).result.source,'manual');
+    const reads=await Promise.all(Array.from({length:4},()=>call('/api/studio',{cookie:customer.cookie})));
+    assert.ok(reads.every(read=>read.result.granted===before+4));
+    assert.equal(sql("SELECT count(*) FROM membership_monthly_grants WHERE user_id='"+customer.id+"'"),'1');
+    await call('/api/cart/items/'+product,{cookie:customer.cookie,method:'PUT',status:204,body:{quantity:1}});
+    const cart=(await call('/api/cart',{cookie:customer.cookie})).result;
+    assert.equal(cart.items.find(item=>item.product_id===product).unit_cents,2070);
+    const review=(await call('/api/checkout/collection',{cookie:customer.cookie})).result;
+    assert.equal(review.subtotal_cents,2070);
+    await assign(null);
+    assert.equal((await call(status,{cookie:customer.cookie})).result.source,'spending');
+    await assign(member.id);
+    assert.equal((await call('/api/studio',{cookie:customer.cookie})).result.granted,before+4);
+    await call(tiers,{cookie:staff.cookie,method:'POST',body:{...spending,enabled:false},status:204});
+}
 
 async function stripeWebhookSmoke(customer, stranger, staff, order) {
     const secret = process.env.RAVAN_STRIPE_WEBHOOK_SECRET;
@@ -520,6 +557,7 @@ async function main() {
     await canadianDelivery(customer,stranger,staff,product);
     await paidCredits(customer,stranger,staff);
     await studioServiceSales(customer,stranger,staff,professional.id,created.id,upload.version,upload.id);
+    await membershipSmoke(customer,stranger,staff,product);
     const { result: disposable } = await call('/api/studio/projects', { cookie, method: 'POST', body: { title: 'Disposable', method: 'text' } });
     await call('/api/studio/projects/' + disposable.id + '/state', { cookie, method: 'PATCH', status: 204, body: { state: 'deleted' } });
     await call('/api/studio/projects/' + disposable.id, { cookie, status: 404 });
