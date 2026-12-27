@@ -60,10 +60,17 @@ pub(super) async fn order_detail(
                 JOIN manufacturing_shipments s ON s.assignment_id=a.id WHERE r.order_id=o.id),
             'manufacturing', (SELECT coalesce(jsonb_agg(jsonb_build_object('state',CASE WHEN a.destination='ravan'
                 AND a.state IN ('dispatched','delivered') THEN a.state||'_ravan' ELSE a.state END,
-                'estimated_completion',a.estimated_completion,'item',coalesce(l.specification->>'name',l.origin))
-                ORDER BY l.id),'[]') FROM manufacturing_requests r
+                'estimated_completion',a.estimated_completion,'item',coalesce(l.specification->>'name',l.origin),
+                'quantity',a.quantity)
+                ORDER BY l.id,a.issued_at,a.id),'[]') FROM manufacturing_requests r
                 JOIN commerce_order_lines l ON l.id=r.order_line_id JOIN manufacturing_assignments a ON a.request_id=r.id
                 WHERE r.order_id=o.id AND a.state NOT IN ('rejected','cancelled')),
+            'manufacturing_totals',(SELECT coalesce(jsonb_agg(jsonb_build_object(
+                'item',coalesce(l.specification->>'name',l.origin),'ordered_quantity',p.ordered_quantity,
+                'allocated_quantity',p.allocated_quantity,'completed_quantity',p.completed_quantity,
+                'shipped_quantity',p.shipped_quantity,'delivered_quantity',p.delivered_quantity)
+                ORDER BY l.id),'[]') FROM commerce_order_lines l
+                JOIN manufacturing_line_progress p ON p.order_line_id=l.id WHERE l.order_id=o.id),
             'items', coalesce((
                 SELECT jsonb_agg(jsonb_build_object(
                     'product_id', l.product_id, 'variant_id', l.variant_id, 'origin', l.origin,
@@ -240,8 +247,55 @@ pub(super) async fn transition(
             "Review the delivery or refund status before fulfillment",
         ));
     }
+    if next == "fulfilled"
+        && sqlx::query_scalar::<_, bool>(
+            "SELECT EXISTS(SELECT 1 FROM manufacturing_line_progress p
+         JOIN commerce_order_lines l ON l.id=p.order_line_id
+         WHERE l.order_id=$1 AND p.completed_quantity<p.ordered_quantity)",
+        )
+        .bind(id)
+        .fetch_one(&mut *tx)
+        .await?
+    {
+        return Err(Error(
+            StatusCode::CONFLICT,
+            "Complete all manufacturing allocations before fulfilling this order",
+        ));
+    }
     set_status(&mut tx, id, next, Some(actor)).await?;
     tx.commit().await?;
+    Ok(())
+}
+
+pub(super) async fn reconcile_delivery(
+    tx: &mut Transaction<'_, Postgres>,
+    order: Uuid,
+    actor: Uuid,
+) -> Result<()> {
+    if fulfillment_held(tx, order).await? {
+        return Ok(());
+    }
+    let fulfilled: bool = sqlx::query_scalar(
+        "SELECT o.status='paid' AND o.delivery_method='shipping' AND NOT EXISTS(
+            SELECT 1 FROM commerce_order_lines l
+            LEFT JOIN manufacturing_line_progress p ON p.order_line_id=l.id
+            WHERE l.order_id=o.id AND NOT (
+                coalesce(p.directly_delivered_quantity=p.ordered_quantity,false)
+                OR (retail.delivered AND (p.order_line_id IS NULL OR (
+                    p.completed_quantity=p.ordered_quantity
+                    AND p.directly_delivered_quantity=p.direct_allocated_quantity)))
+            )
+        ) FROM commerce_orders o
+        CROSS JOIN LATERAL (SELECT EXISTS(
+            SELECT 1 FROM commerce_shipments s WHERE s.order_id=o.id AND s.status='delivered'
+        ) AS delivered) retail WHERE o.id=$1",
+    )
+    .bind(order)
+    .fetch_one(&mut **tx)
+    .await?;
+    if fulfilled {
+        set_status(tx, order, "fulfilled", Some(actor)).await?;
+    }
     Ok(())
 }
 

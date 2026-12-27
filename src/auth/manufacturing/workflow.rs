@@ -23,6 +23,8 @@ struct Policy {
 pub(super) struct Progress {
     state: String,
     note: String,
+    #[serde(default)]
+    pub(super) confirm_unproduced: bool,
     revision: Option<i64>,
     estimated_completion: Option<DateTime<Utc>>,
 }
@@ -30,6 +32,9 @@ pub(super) struct Progress {
 #[derive(FromRow)]
 struct Assignment {
     state: String,
+    destination: String,
+    production_started: bool,
+    allocation_released: bool,
     progress_revision: i64,
     inspection_cycle: i64,
     estimated_completion: Option<DateTime<Utc>>,
@@ -63,7 +68,7 @@ pub(super) async fn record(
     .fetch_one(&mut **tx)
     .await?;
     let assignment: Assignment = sqlx::query_as(
-        "SELECT state,progress_revision,estimated_completion,inspection_cycle FROM manufacturing_assignments WHERE id=$1 FOR UPDATE",
+        "SELECT state,destination,production_started,allocation_released,progress_revision,estimated_completion,inspection_cycle FROM manufacturing_assignments WHERE id=$1 FOR UPDATE",
     )
     .bind(id)
     .fetch_one(&mut **tx)
@@ -77,7 +82,15 @@ pub(super) async fn record(
     let estimate = input
         .estimated_completion
         .or(assignment.estimated_completion);
-    if assignment.state == input.state && estimate == assignment.estimated_completion {
+    if input.confirm_unproduced
+        && (portal || input.state != "cancelled" || !assignment.production_started)
+    {
+        return Err(CONFLICT);
+    }
+    if assignment.state == input.state
+        && estimate == assignment.estimated_completion
+        && (!input.confirm_unproduced || assignment.allocation_released)
+    {
         return Ok(());
     }
     if (portal && input.revision.is_none())
@@ -112,10 +125,20 @@ pub(super) async fn record(
             | "packaging"
     );
     let updates_estimate = assignment.state == input.state && estimates_allowed;
-    if !(allowed.contains(&input.state) || updates_estimate)
+    let releases_cancellation = input.confirm_unproduced && assignment.state == "cancelled";
+    if !(allowed.contains(&input.state) || updates_estimate || releases_cancellation)
         || (matches!(input.state.as_str(), "rejected" | "cancelled" | "rework") && note.is_empty())
     {
         return Err(CONFLICT);
+    }
+    if assignment.state == "ready"
+        && assignment.destination == "direct"
+        && input.state == "completed"
+    {
+        return Err(Error(
+            StatusCode::CONFLICT,
+            "Confirm delivery of all dispatched items before closing this assignment",
+        ));
     }
     if assignment.state == "ready"
         && matches!(input.state.as_str(), "cancelled" | "completed")
@@ -156,8 +179,27 @@ pub(super) async fn record(
             ));
         }
     }
+    if input.confirm_unproduced {
+        let has_output: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM manufacturing_assignment_events WHERE assignment_id=$1 AND state='ready')
+                 OR EXISTS(SELECT 1 FROM manufacturing_inspections WHERE assignment_id=$1 AND decision='pass')
+                 OR EXISTS(SELECT 1 FROM manufacturing_shipments WHERE assignment_id=$1)",
+        )
+        .bind(id).fetch_one(&mut **tx).await?;
+        if has_output {
+            return Err(Error(
+                StatusCode::CONFLICT,
+                "Production or shipment records prevent releasing this allocation",
+            ));
+        }
+        sqlx::query("INSERT INTO auth_audit_logs(user_id,event,details)
+            VALUES($1,'manufacturing.allocation.released',jsonb_build_object('assignment',$2::uuid,'reason',$3::text))")
+            .bind(actor).bind(id).bind(&note).execute(&mut **tx).await?;
+    }
     sqlx::query(
         "UPDATE manufacturing_assignments SET state=$2,estimated_completion=$3,
+            allocation_released=allocation_released OR $4,
+            production_started=production_started OR $2='printing',
             progress_revision=progress_revision+1,
             inspection_cycle=inspection_cycle+CASE WHEN state<>$2 AND $2='quality_check' THEN 1 ELSE 0 END,
             updated_at=now() WHERE id=$1",
@@ -165,6 +207,7 @@ pub(super) async fn record(
     .bind(id)
     .bind(&input.state)
     .bind(estimate)
+    .bind(input.confirm_unproduced)
     .execute(&mut **tx)
     .await?;
     sqlx::query("INSERT INTO manufacturing_assignment_events(assignment_id,state,note,actor,estimated_completion)

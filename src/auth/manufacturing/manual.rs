@@ -13,6 +13,8 @@ type Tx<'a> = Transaction<'a, Postgres>;
 #[derive(Deserialize)]
 struct Issue {
     key: Uuid,
+    quantity: Option<i32>,
+    cost_approval_id: Option<Uuid>,
     offer_id: Uuid,
     destination: String,
     instruction: String,
@@ -26,6 +28,8 @@ struct Issue {
 #[derive(FromRow)]
 struct ExistingIssue {
     order_line_id: Uuid,
+    quantity: i32,
+    cost_approval_id: Option<Uuid>,
     offer_id: Uuid,
     destination: String,
     instruction: String,
@@ -40,6 +44,9 @@ struct Line {
     order_id: Uuid,
     quantity: i32,
     specification: String,
+    studio_version_id: Option<Uuid>,
+    service_id: Option<Uuid>,
+    quoted_approval: Option<Uuid>,
     delivery_method: String,
     province: Option<String>,
     shareable: bool,
@@ -73,9 +80,34 @@ async fn lines(
     let actor = staff::permission(&db, &h, ASSIGN).await?;
     let data:String=sqlx::query_scalar("SELECT jsonb_build_object('status',o.status,
         'items',(SELECT coalesce(jsonb_agg(jsonb_build_object('id',l.id,'quantity',coalesce((l.specification->>'manufacturing_quantity')::integer,l.quantity),
-         'name',coalesce(l.specification->>'name',l.origin),'assignments',
+         'name',coalesce(l.specification->>'name',l.origin),
+         'committed_quantity',coalesce(progress.committed_quantity,0),
+         'allocated_quantity',coalesce(progress.allocated_quantity,0),
+         'manufactured_quantity',coalesce(progress.manufactured_quantity,0),
+         'completed_quantity',coalesce(progress.completed_quantity,0),
+         'shipped_quantity',coalesce(progress.shipped_quantity,0),
+         'delivered_quantity',coalesce(progress.delivered_quantity,0),
+         'cost_approvals',(SELECT coalesce(jsonb_agg(jsonb_build_object('id',approved.request_id,
+             'offer_id',invitation.offer_id,'quantity',(request.specification->>'quantity')::int,
+             'partner',approved.snapshot#>>'{capability,company}','destination',request.specification->>'destination',
+             'total_cents',approved.total_cents) ORDER BY approved.approved_at DESC),'[]')
+             FROM manufacturing_approved_quotes approved
+             JOIN manufacturing_quote_requests request ON request.id=approved.request_id
+             JOIN manufacturing_quote_invitations invitation ON invitation.id=approved.invitation_id
+             JOIN manufacturing_quote_responses response ON response.id=approved.response_id
+             JOIN studio_quotes customer_quote ON customer_quote.id=o.studio_quote_id
+             WHERE request.service_id=customer_quote.request_id AND request.version_id=l.studio_version_id
+               AND response.expires_at>now()),
+         'assignments',
             (SELECT coalesce(jsonb_agg(jsonb_build_object('id',a.id,'state',a.state,'channel',a.channel,'cost',a.cost_snapshot,
-                'destination',a.destination,'replaces_assignment_id',a.replaces_assignment_id,
+                'destination',a.destination,'quantity',a.quantity,'production_started',a.production_started,
+                'can_confirm_unproduced',a.production_started AND NOT a.allocation_released
+                    AND a.state IN ('printing','post_processing','quality_check','rework','packaging','cancelled')
+                    AND NOT EXISTS(SELECT 1 FROM manufacturing_assignment_events e WHERE e.assignment_id=a.id AND e.state='ready')
+                    AND NOT EXISTS(SELECT 1 FROM manufacturing_inspections i WHERE i.assignment_id=a.id AND i.decision='pass'),
+                'can_replace',a.state IN ('cancelled','rejected') AND (NOT a.production_started OR a.allocation_released)
+                    AND NOT EXISTS(SELECT 1 FROM manufacturing_assignments replacement WHERE replacement.replaces_assignment_id=a.id),
+                'replaces_assignment_id',a.replaces_assignment_id,
                 'unread_messages',(SELECT count(*) FROM manufacturing_assignment_messages m WHERE m.assignment_id=a.id
                     AND m.side='partner' AND m.sequence>coalesce((SELECT through FROM manufacturing_message_reads rr
                     WHERE rr.assignment_id=a.id AND rr.user_id=$2),0)),
@@ -86,7 +118,8 @@ async fn lines(
                     ORDER BY e.id),'[]') FROM manufacturing_assignment_events e WHERE e.assignment_id=a.id))
              ORDER BY a.issued_at DESC),'[]')
              FROM manufacturing_requests r JOIN manufacturing_assignments a ON a.request_id=r.id WHERE r.order_line_id=l.id))
-         ORDER BY l.id),'[]') FROM commerce_order_lines l WHERE l.order_id=o.id
+         ORDER BY l.id),'[]') FROM commerce_order_lines l
+         LEFT JOIN manufacturing_line_progress progress ON progress.order_line_id=l.id WHERE l.order_id=o.id
          AND (l.origin IN ('catalog_customized','studio_model') OR (l.origin IN ('catalog_product','catalog_variant') AND l.specification->>'made_to_order'='true')))
         )::text FROM commerce_orders o WHERE o.id=$1").bind(order).bind(actor).fetch_optional(&db).await?.ok_or(MISSING)?;
     Ok(delivery::private(delivery::decode(&data)?))
@@ -124,8 +157,10 @@ async fn order_line(tx: &mut Tx<'_>, order: Uuid, line: Uuid) -> Result<Line> {
           WHERE v.id=l.studio_version_id AND p.state<>'deleted' AND f.kind IN ('uploaded','generated','design')
             AND f.mime='model/gltf-binary' AND (SELECT decision FROM studio_reviews WHERE version_id=v.id
                 ORDER BY id DESC LIMIT 1)='approved')) AS shareable,i.offer_id AS quoted_offer,
-        mp.snapshot->>'partner_quote' AS approved_cost
+        mp.snapshot->>'partner_quote' AS approved_cost,l.studio_version_id,sq.request_id AS service_id,
+        mp.approval_id AS quoted_approval
         FROM commerce_order_lines l JOIN commerce_orders o ON o.id=l.order_id
+        LEFT JOIN studio_quotes sq ON sq.id=o.studio_quote_id
         LEFT JOIN studio_manufacturing_prices mp ON mp.quote_id=o.studio_quote_id
         LEFT JOIN manufacturing_approved_quotes aq ON aq.request_id=mp.approval_id
         LEFT JOIN manufacturing_quote_invitations i ON i.id=aq.invitation_id
@@ -167,6 +202,13 @@ fn fits(spec: &Value, offer: &OfferSnapshot) -> bool {
         })
 }
 
+fn matches_quote(spec: &Value, offer: &OfferSnapshot) -> bool {
+    fits(spec, offer)
+        && spec["province"]
+            .as_str()
+            .is_some_and(|province| offer.regions.iter().any(|region| region == province))
+}
+
 async fn issue(
     State(db): State<PgPool>,
     h: HeaderMap,
@@ -201,8 +243,16 @@ async fn issue(
     {
         return Err(CONFLICT);
     }
+    let approval_id = input
+        .cost_approval_id
+        .or(if work.quoted_offer == Some(input.offer_id) {
+            work.quoted_approval
+        } else {
+            None
+        });
     let previous: Option<ExistingIssue> = sqlx::query_as(
         "SELECT r.order_line_id,a.offer_id,a.destination,a.instruction,a.channel,a.share_approved_file,
+            a.quantity,a.cost_approval_id,
             a.replaces_assignment_id,a.reassignment_reason
         FROM manufacturing_assignments a JOIN manufacturing_requests r ON r.id=a.request_id WHERE a.id=$1",
     )
@@ -210,6 +260,15 @@ async fn issue(
     if let Some(previous) = previous {
         if previous.order_line_id != line
             || previous.offer_id != input.offer_id
+            || previous.cost_approval_id != approval_id
+            || previous.quantity
+                != input
+                    .quantity
+                    .unwrap_or(if input.replaces_assignment_id.is_some() {
+                        previous.quantity
+                    } else {
+                        work.quantity
+                    })
             || previous.destination != input.destination
             || previous.instruction != instruction
             || previous.channel != channel
@@ -221,18 +280,40 @@ async fn issue(
         }
         return Ok(delivery::private(json!({"id":input.key})));
     }
-    if let Some(prior) = input.replaces_assignment_id {
-        let eligible: bool = sqlx::query_scalar(
-            "SELECT EXISTS(SELECT 1 FROM manufacturing_assignments a
+    let replacement_quantity = if let Some(prior) = input.replaces_assignment_id {
+        let quantity: i32 = sqlx::query_scalar(
+            "SELECT a.quantity FROM manufacturing_assignments a
                 JOIN manufacturing_requests r ON r.id=a.request_id
                 WHERE a.id=$1 AND r.order_line_id=$2 AND a.state IN ('rejected','cancelled')
+                AND (NOT a.production_started OR a.allocation_released)
                 AND NOT EXISTS(SELECT 1 FROM manufacturing_shipments s WHERE s.assignment_id=a.id)
-                AND NOT EXISTS(SELECT 1 FROM manufacturing_assignments successor WHERE successor.replaces_assignment_id=a.id))",
+                AND NOT EXISTS(SELECT 1 FROM manufacturing_assignments successor WHERE successor.replaces_assignment_id=a.id)",
         )
-        .bind(prior).bind(line).fetch_one(&mut *tx).await?;
-        if !eligible {
-            return Err(CONFLICT);
-        }
+        .bind(prior).bind(line).fetch_optional(&mut *tx).await?.ok_or(CONFLICT)?;
+        Some(quantity)
+    } else {
+        None
+    };
+    let quantity = input
+        .quantity
+        .or(replacement_quantity)
+        .unwrap_or(work.quantity);
+    if !(1..=work.quantity).contains(&quantity)
+        || replacement_quantity.is_some_and(|prior| prior != quantity)
+    {
+        return Err(CONFLICT);
+    }
+    let committed_quantity: Option<i64> = sqlx::query_scalar(
+        "SELECT committed_quantity FROM manufacturing_line_progress WHERE order_line_id=$1",
+    )
+    .bind(line)
+    .fetch_optional(&mut *tx)
+    .await?;
+    if committed_quantity.unwrap_or(0) + i64::from(quantity) > i64::from(work.quantity) {
+        return Err(Error(
+            StatusCode::CONFLICT,
+            "The remaining order quantity is too small for this allocation",
+        ));
     }
     let offer:OfferSnapshot=sqlx::query_as("SELECT p.company AS partner,l.label AS location,l.regions::text[] AS regions,o.technology,o.material,o.finish,o.color,
         o.width_mm,o.depth_mm,o.height_mm,o.unit_cents,o.setup_cents,o.shipping_cents,o.turnaround_days
@@ -243,7 +324,7 @@ async fn issue(
         AND CASE $3 WHEN 'direct' THEN l.ships_direct AND $4='shipping' AND $5::text=ANY(l.regions::text[])
             WHEN 'collection' THEN l.allows_collection AND $4='collection' ELSE l.ships_to_ravan END
         FOR SHARE OF o,p,l")
-        .bind(input.offer_id).bind(work.quantity).bind(&input.destination)
+        .bind(input.offer_id).bind(quantity).bind(&input.destination)
         .bind(&work.delivery_method).bind(&work.province).bind(channel).fetch_optional(&mut *tx).await?.ok_or(CONFLICT)?;
     let spec: Value = delivery::decode(&work.specification)?;
     let committed = work
@@ -251,23 +332,61 @@ async fn issue(
         .as_deref()
         .map(delivery::decode)
         .transpose()?;
-    let approved_capability = work.quoted_offer == Some(input.offer_id);
-    if let Some(approved) = committed.as_ref() {
-        let requirements = &approved["specification"];
-        let meets_requirements = fits(requirements, &offer)
-            && requirements["province"]
-                .as_str()
-                .is_some_and(|province| offer.regions.iter().any(|region| region == province));
+    let approved: Option<Value> = match approval_id {
+        Some(id) if Some(id) == work.quoted_approval => {
+            if quantity != work.quantity || work.quoted_offer != Some(input.offer_id) {
+                return Err(CONFLICT);
+            }
+            committed.clone()
+        }
+        Some(id) => {
+            let snapshot: String = sqlx::query_scalar(
+                "SELECT a.snapshot::text FROM manufacturing_approved_quotes a
+                 JOIN manufacturing_quote_requests r ON r.id=a.request_id
+                 JOIN manufacturing_quote_invitations i ON i.id=a.invitation_id
+                 JOIN manufacturing_quote_responses q ON q.id=a.response_id
+                 WHERE a.request_id=$1 AND r.service_id=$2 AND r.version_id=$3 AND i.offer_id=$4
+                   AND (r.specification->>'quantity')::integer=$5 AND q.expires_at>now()",
+            )
+            .bind(id)
+            .bind(work.service_id)
+            .bind(work.studio_version_id)
+            .bind(input.offer_id)
+            .bind(quantity)
+            .fetch_optional(&mut *tx)
+            .await?
+            .ok_or(CONFLICT)?;
+            Some(delivery::decode(&snapshot)?)
+        }
+        None => None,
+    };
+    if let Some(frozen) = committed.as_ref() {
+        let requirements = &frozen["specification"];
         if requirements["destination"] != input.destination
-            || !meets_requirements
-            || !(approved_capability || input.replaces_assignment_id.is_some())
+            || !(approved.is_some() || input.replaces_assignment_id.is_some())
+            || !matches_quote(requirements, &offer)
         {
             return Err(Error(
                 StatusCode::CONFLICT,
-                "Use the approved capability or authorize a compatible replacement for the same destination",
+                "Use an approved quote for this quantity and destination or authorize a compatible replacement",
             ));
         }
+        if let Some(current) = approved.as_ref() {
+            let mut original = requirements.clone();
+            let mut proposed = current["specification"].clone();
+            original.as_object_mut().ok_or(CONFLICT)?.remove("quantity");
+            proposed.as_object_mut().ok_or(CONFLICT)?.remove("quantity");
+            if original != proposed {
+                return Err(CONFLICT);
+            }
+        }
     } else if !fits(&spec, &offer) {
+        return Err(CONFLICT);
+    }
+    if let Some(approval) = approved.as_ref()
+        && (approval["specification"]["destination"] != input.destination
+            || !matches_quote(&approval["specification"], &offer))
+    {
         return Err(CONFLICT);
     }
     let request:Uuid=sqlx::query_scalar("INSERT INTO manufacturing_requests(id,order_line_id,order_id,quantity,specification,created_by)
@@ -277,8 +396,8 @@ async fn issue(
     let mut cost = json!({"currency":"CAD","partner":offer.partner,"location":offer.location,"technology":offer.technology,
         "material":offer.material,"color":offer.color,"finish":offer.finish,"unit_cents":offer.unit_cents,
         "setup_cents":offer.setup_cents,"shipping_cents":offer.shipping_cents,"turnaround_days":offer.turnaround_days,
-        "total_cents":offer.unit_cents*i64::from(work.quantity)+offer.setup_cents+offer.shipping_cents});
-    if let Some(approved) = committed.filter(|_| approved_capability) {
+        "total_cents":offer.unit_cents*i64::from(quantity)+offer.setup_cents+offer.shipping_cents});
+    if let Some(approved) = approved {
         cost = json!({"currency":"CAD","partner":approved["capability"]["company"],"location":approved["capability"]["location"],
           "technology":approved["specification"]["technology"],"material":approved["specification"]["material"],
           "color":approved["specification"]["color"],"finish":approved["specification"]["finish"],
@@ -288,8 +407,8 @@ async fn issue(
     }
     let inserted = sqlx::query(
         "INSERT INTO manufacturing_assignments(id,request_id,offer_id,channel,destination,state,
-        cost_snapshot,instruction,issued_by,share_approved_file,estimated_completion,replaces_assignment_id,reassignment_reason)
-        VALUES($1,$2,$3,$8,$4,'issued',$5::jsonb,$6,$7,$9,($5::jsonb->>'completes_at')::timestamptz,$10,$11)
+        cost_snapshot,instruction,issued_by,share_approved_file,estimated_completion,replaces_assignment_id,reassignment_reason,quantity,cost_approval_id)
+        VALUES($1,$2,$3,$8,$4,'issued',$5::jsonb,$6,$7,$9,($5::jsonb->>'completes_at')::timestamptz,$10,$11,$12,$13)
         ON CONFLICT DO NOTHING",
     )
     .bind(input.key)
@@ -303,6 +422,8 @@ async fn issue(
     .bind(input.share_approved_file)
     .bind(input.replaces_assignment_id)
     .bind(&reason)
+    .bind(quantity)
+    .bind(approval_id)
     .execute(&mut *tx)
     .await?;
     if inserted.rows_affected() != 1 {
@@ -327,6 +448,9 @@ async fn advance(
     origin(&h)?;
     let actor = staff::permission(&db, &h, ASSIGN).await?;
     let mut tx = db.begin().await?;
+    if input.confirm_unproduced {
+        staff::permission(&db, &h, REASSIGN).await?;
+    }
     workflow::record(&mut tx, assignment, actor, None, input).await?;
     tx.commit().await?;
     Ok(StatusCode::NO_CONTENT)

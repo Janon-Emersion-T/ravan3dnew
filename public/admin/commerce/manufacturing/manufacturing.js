@@ -11,7 +11,7 @@ const search=$('search');
 const work=$('work');
 let order=query.get('order')??'';
 search.elements.order.value=order;
-const terminalFailure=new Set(['cancelled','rejected']);
+
 
 function assignmentForm(line,offers,previous){
     const form=node('form');
@@ -27,7 +27,26 @@ function assignmentForm(line,offers,previous){
     const [file,share]=input('Share approved Studio model after acceptance','checkbox',{name:'file'});
     file.hidden=true;
     method.addEventListener('change',()=>{file.hidden=method.value!=='portal';if(file.hidden)share.checked=false;});
-    form.append(capability,destination,channel,file,guidance);
+    const remaining=line.quantity-line.committed_quantity;
+    const [units,quantity]=input('Allocation quantity','number',{
+        name:'quantity',required:true,min:1,max:remaining,step:1,
+        value:previous?.quantity??remaining,readOnly:Boolean(previous),
+    });
+    const [approvalLabel,approval]=input('Approved partner quote','select',{name:'cost_approval_id'});
+    const eligibleQuotes=line.cost_approvals.filter(quote=>quote.quantity<=remaining
+        && (!previous||previous.quantity===quote.quantity));
+    approval.replaceChildren(new Option('Use the applicable partner rate',''),
+        ...eligibleQuotes.map(quote=>new Option(
+            quote.partner+' · '+quote.quantity+' units · '+money(quote.total_cents),quote.id)));
+    approvalLabel.hidden=eligibleQuotes.length===0;
+    approval.addEventListener('change',()=>{
+        const selected=eligibleQuotes.find(quote=>quote.id===approval.value);
+        if(!selected)return;
+        select.value=selected.offer_id;
+        direction.value=selected.destination;
+        quantity.value=selected.quantity;
+    });
+    form.append(capability,destination,units,approvalLabel,channel,file,guidance);
     const [replacementReason,reason]=input('Reason for replacing the prior assignment','textarea',{
         name:'reassignment_reason',maxLength:1000,required:Boolean(previous),
     });
@@ -39,6 +58,7 @@ function assignmentForm(line,offers,previous){
     formAction(form,async()=>{
         await api(endpoint+'/orders/'+order+'/lines/'+line.id,{method:'POST',
             body:{key,offer_id:select.value,destination:direction.value,instruction:instruction.value,
+                quantity:Number(quantity.value),cost_approval_id:approval.value||undefined,
                 channel:method.value,share_approved_file:share.checked,
                 replaces_assignment_id:previous?.id,reassignment_reason:previous?reason.value:undefined}});
         await load();
@@ -49,7 +69,7 @@ function assignmentForm(line,offers,previous){
 
 function assignmentDetail(row){
     const section=node('section');
-    section.append(node('h3',row.cost.partner+' · '+labels[row.state]),node('p','Estimated partner charge '+money(row.cost.total_cents)));
+    section.append(node('h3',row.cost.partner+' · '+labels[row.state]),node('p',row.quantity+' units · Estimated partner charge '+money(row.cost.total_cents)));
     if(row.replaces_assignment_id)section.append(node('p','Replaced assignment '+row.replaces_assignment_id+' ? '+row.reassignment_reason));
     if(row.estimated_completion)section.append(node('p','Estimated completion '+new Date(row.estimated_completion).toLocaleString()));
     const history=node('ul');
@@ -60,21 +80,31 @@ function assignmentDetail(row){
     section.append(invoiceLedger(endpoint+'/assignments/'+row.id+'/invoices',true));
     section.append(assignmentMessages(endpoint+'/assignments/'+row.id+'/messages',row.unread_messages));
     if(row.destination!=='collection')section.append(shipments(endpoint+'/assignments/'+row.id+'/shipments',true,load));
-    if(!row.next.length)return section;
+    if(!row.next.length&&!row.can_confirm_unproduced)return section;
     const form=node('form');
     const [stage,select]=input('Manufacturing status','select',{name:'state'});
     const estimateAllowed=['accepted','preparation','printing','post_processing','quality_check','rework','packaging'].includes(row.state);
     select.replaceChildren(...(estimateAllowed?[new Option('Keep current stage',row.state)]:[]),
         ...row.next.map(state=>new Option(labels[state],state)));
+    if(row.state==='cancelled')select.replaceChildren(new Option('Confirm unproduced quantity','cancelled'));
+    const [confirmation,confirmUnproduced]=input('Partner confirmed that no usable units were produced or shipped','checkbox',{
+        required:row.state==='cancelled',
+    });
+    const updateConfirmation=()=>{
+        confirmation.hidden=!(row.can_confirm_unproduced&&select.value==='cancelled');
+        if(confirmation.hidden)confirmUnproduced.checked=false;
+    };
+    select.addEventListener('change',updateConfirmation);
+    updateConfirmation();
     const [dateField,estimate]=input('Estimated completion (local time)','datetime-local',{
         value:row.estimated_completion?localDateInput(row.estimated_completion):'',
     });
     estimate.defaultValue=estimate.value;
     const [comment,note]=input('Notes (required for rework, rejection or cancellation)','textarea',{name:'note',maxLength:1000});
-    form.append(stage,dateField,comment,node('button','Update status'));
+    form.append(stage,dateField,comment,confirmation,node('button','Update status'));
     formAction(form,async()=>{
         await api(endpoint+'/assignments/'+row.id,{method:'POST',body:{
-            state:select.value,note:note.value,revision:row.revision,
+            state:select.value,note:note.value,revision:row.revision,confirm_unproduced:confirmUnproduced.checked,
             estimated_completion:estimate.value&&estimate.value!==estimate.defaultValue?new Date(estimate.value).toISOString():null,
         }});
         await load();
@@ -92,9 +122,25 @@ async function load(){
     for(const line of record.items){
         const section=node('section');
         section.append(node('h2',line.quantity+' × '+line.name));
+        section.append(node('p',line.allocated_quantity+' allocated · '+line.manufactured_quantity
+            +' manufactured · '+line.shipped_quantity+' shipped · '+line.delivered_quantity+' delivered'));
         section.append(...line.assignments.map(assignmentDetail));
-        const active=line.assignments.some(row=>!terminalFailure.has(row.state));
-        if(!active&&record.status==='paid')section.append(assignmentForm(line,offers,line.assignments[0]));
+        const remaining=line.quantity-line.committed_quantity;
+        if(record.status==='paid'&&remaining>0){
+            const replaceable=line.assignments.filter(row=>row.can_replace&&row.quantity<=remaining);
+            if(replaceable.length===0)section.append(assignmentForm(line,offers,null));
+            else for(const previous of replaceable){
+                const replacement=node('details');
+                replacement.append(node('summary','Replace allocation for '+previous.cost.partner),
+                    assignmentForm(line,offers,previous));
+                section.append(replacement);
+            }
+            if(replaceable.length>0){
+                const additional=node('details');
+                additional.append(node('summary','Allocate remaining units'),assignmentForm(line,offers,null));
+                section.append(additional);
+            }
+        }
         work.append(section);
     }
 }

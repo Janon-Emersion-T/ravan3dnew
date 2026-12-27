@@ -11,9 +11,11 @@ Availability can be switched off at the company, location or capability level. P
 
 ## Manual production work
 
-Staff with `manufacturing.assign` can open a paid order in Commerce and follow the Manufacturing assignments link. Only lines requiring production are eligible. Select an available capability and a delivery destination, then record the assignment. The order keeps its existing retail price and inventory records. Staff assignment records retain the partner's estimated charge at issuance.
+Staff with `manufacturing.assign` can open a paid order in Commerce and follow **Manufacturing assignments**. For each line requiring work, select a capability, destination and allocation quantity. Assign remaining units to another partner as needed. Review the line's allocated, manufactured, shipped and delivered totals before issuing more work. Each assignment keeps its own partner cost, progress, inspections, shipments and invoice records. The customer order retains its agreed price.
 
-Record confirmations and progress received from the partner through acceptance, printing, quality review, readiness and completion. Record a reason for rejection or cancellation to release the line for reassignment. Recording an assignment creates a staff work record.
+For a Studio line priced from a partner quotation, issue the original full-quantity assignment against the quoted capability, or obtain a separate approved quote for each allocation. Use the same Studio request and reviewed model version and keep the accepted manufacturing specification and destination. Set the quote quantity to the number of units in the allocation. Select that approved quote on the assignment form. The new procurement costs stay private.
+
+A rejection or cancellation before printing releases the allocation's units. After printing begins, units remain committed until staff with `manufacturing.reassign` confirm that the partner produced and shipped no usable units. Record the reason with the confirmation. An inspection pass, production readiness record or any shipment requires separate resolution before those units can be replaced.
 
 ## Partner portal
 
@@ -62,8 +64,7 @@ Enable **Require a staff inspection result** in Production workflow settings to 
 
 Staff with `manufacturing.shipments.manage` and the assigned portal partner can record packages from a ready assignment destined for the customer or Ravan3D. Enter the package quantity, carrier and tracking number. The sum of dispatched packages is capped at the assignment quantity. Recording the first package locks cancellation and manual completion. Confirm delivery of every unit to close the production obligation.
 
-Staff confirm delivery per package. The assignment reaches Delivered after every unit has been received. When every line of a paid shipping order was delivered directly by a partner, confirmation fulfills the customer order. Mixed orders continue through the existing fulfillment workflow. Customers see tracking for direct packages and manufacturing progress for internal handoffs. The portal shares only the shipping fields necessary for a paid, accepted direct assignment.
-
+Staff confirm delivery per package. Each assignment reaches Delivered once every allocated unit has been received. The customer order is fulfilled when every required quantity reaches the customer. A mixed shipping order waits for both direct partner packages and Ravan3D's shipment. Customers see the consolidated quantities, production stages and direct package tracking. The portal shares only the shipping fields necessary for a paid, accepted direct assignment.
 
 ## Partner invoice and settlement ledger
 
@@ -76,10 +77,9 @@ The assignment shows estimated versus approved manufacturing expense. Printing p
 
 ## Reassign partner-priced work
 
-Staff with `manufacturing.reassign` can choose a replacement after the previous assignment is rejected or cancelled. Enter a reason and select a capability on the same paid order line. A replacement for a partner-priced order must meet the approved technology, material, finish, color, dimensions, quantity, region and destination.
+Staff with `manufacturing.reassign` can choose **Replace allocation** after a rejection or eligible cancellation. Enter the reason and select a capability for the same allocation quantity. A replacement for partner-priced work must meet the approved technology, material, finish, color, dimensions, region and destination. A fresh approved partner quote can supply the replacement cost.
 
-The new obligation records the replacement capability's estimated costs. The customer quotation and order totals retain their original agreed price. Only one assignment can be active for the line. Work with a recorded shipment must follow the delivery workflow.
-
+The replacement preserves the customer quotation and order totals. Confirm dispatch and delivery of any existing packages through the shipment workflow before resolving an allocation with recorded shipments.
 
 ## Manufacturing model formats
 

@@ -158,6 +158,7 @@ async function chromium(customer, staff, project, partner, manufacturingOrder, o
         await waitFor("document.getElementById('work')?.textContent.includes('Estimated partner charge')");
         await cdp('Page.navigate', { url: app.origin + '/admin/studio/' });
         await waitFor("Array.from(document.querySelectorAll('#queue button')).some(b => b.textContent === 'Desk tray smoke')");
+        await waitFor("document.getElementById('work')?.textContent.includes('2 allocated')");
         await evaluate("document.getElementById('configuration').open = true");
         await waitFor("document.getElementById('provider-forms')?.textContent.includes('OpenAI')");
         await cdp('Page.navigate',{url:app.origin+'/admin/commerce/partner-quotes/?service='+service});
@@ -480,7 +481,7 @@ async function portalSmoke(customer,operator,staff,partner,other,order,project,f
         const tracked=(await call('/api/orders/'+order,{cookie:customer.cookie})).result.manufacturing;
         assert.deepEqual(tracked.map(job=>job.state),['printing']);
         assert.equal(Date.parse(tracked[0].estimated_completion),Date.parse(estimate));
-        assert.deepEqual(Object.keys(tracked[0]).sort(),['estimated_completion','item','state']);
+        assert.deepEqual(Object.keys(tracked[0]).sort(),['estimated_completion','item','quantity','state']);
         assert.equal((await call(route,{cookie:staff.cookie})).result.items[0].assignments[0].events.at(-1).note,
             'Private production fixture');
     } finally {
@@ -588,6 +589,9 @@ async function quotedReassignmentSmoke(customer,staff,previous,order,otherPartne
     assert.equal(current.replaces_assignment_id,previous.issued);
     assert.equal(current.reassignment_reason,replacement.reassignment_reason);
     assert.notEqual(current.cost.total_cents,1841);
+    assert.equal((await issue(replacement)).status,409);
+    await call(admin+'/assignments/'+previous.issued,{cookie:staff.cookie,method:'POST',status:204,
+        body:{state:'cancelled',note:'Partner confirmed the failed prototypes yielded no usable units',confirm_unproduced:true}});
     assert.equal(records.filter(row=>!['cancelled','rejected'].includes(row.state)).length,1);
     await call(portal+winner.key+'/file',{cookie:previous.operator.cookie,method:'POST',status:404});
     await call(portal+winner.key,{cookie:previous.outsider.cookie,method:'POST',status:204,body:{state:'accepted',note:''}});
@@ -788,6 +792,59 @@ async function promotionSmoke(customer, stranger, staff, product) {
         kind:'credits',amount:4,max_uses:null};
     await save(restricted);
     await apply(stranger,restricted.code,409);
+async function multiPartnerAllocationSmoke(customer, staff, product, offer, otherPartner, address) {
+    const base='/api/admin/manufacturing';
+    const alternate=(await call(base+'/partners/'+otherPartner,{cookie:staff.cookie})).result.offers.find(row=>row.enabled);
+    assert.ok(alternate);
+    const cookie=customer.cookie;
+    await call('/api/cart/items/'+product,{cookie,method:'PUT',status:204,body:{quantity:5}});
+    const review=(await call('/api/checkout/delivery/quote?shipping='+address,{cookie})).result;
+    const order=(await call('/api/checkout/delivery/quote',{cookie,method:'POST',
+        body:{key:randomUUID(),shipping:address,quote_version:review.quote_version}})).result.id;
+    const orderUrl='/api/admin/orders/'+order;
+    await call(orderUrl,{cookie:staff.cookie,method:'POST',status:204,body:'confirm_payment'});
+    const orderView=base+'/orders/'+order;
+    const readLine=async()=>(await call(orderView,{cookie:staff.cookie})).result.items[0];
+    const line=await readLine();
+    const url=orderView+'/lines/'+line.id;
+    const headers={Cookie:staff.cookie,Origin:app.origin,'Content-Type':'application/json'};
+    const payload=(offerId,quantity)=>({key:randomUUID(),offer_id:offerId,quantity,destination:'direct',instruction:''});
+    const send=body=>fetch(new URL(url,app),{method:'POST',headers,body:JSON.stringify(body)});
+    const original=payload(offer,3);
+    const other=payload(alternate.id,3);
+    const race=await Promise.all([send(original),send(other)]);
+    assert.deepEqual(race.map(response=>response.status).sort(),[200,409]);
+    const primary=race[0].ok?original:other;
+    const remainder=payload(race[0].ok?alternate.id:offer,5-primary.quantity);
+    assert.equal((await send(remainder)).status,200);
+    assert.equal((await send(remainder)).status,200);
+    assert.equal((await send({...remainder,quantity:remainder.quantity+1})).status,409);
+    const update=(id,state,note='',status=204)=>call(base+'/assignments/'+id,{cookie:staff.cookie,method:'POST',
+        status,body:{state,note}});
+    await update(remainder.key,'cancelled','Partner declined the allocation before production');
+    assert.equal((await readLine()).allocated_quantity,primary.quantity);
+    const replacement={...remainder,key:randomUUID(),replaces_assignment_id:remainder.key,
+        reassignment_reason:'Replace the cancelled allocation'};
+    assert.equal((await send({...replacement,quantity:1+remainder.quantity})).status,409);
+    assert.equal((await send(replacement)).status,200);
+    assert.equal((await readLine()).allocated_quantity,5);
+    const orderDetails=async()=>(await call('/api/orders/'+order,{cookie})).result;
+    assert.deepEqual((await orderDetails()).manufacturing.map(row=>row.quantity).sort(),[primary.quantity,remainder.quantity].sort());
+    for(const [index,allocation] of [primary,replacement].entries()){
+        for(const state of ['accepted','printing','quality_check','ready'])await update(allocation.key,state);
+        const path=base+'/assignments/'+allocation.key+'/shipments';
+        const parcel={id:randomUUID(),quantity:allocation.quantity,carrier:'Fixture carrier',tracking_number:'SPLIT-'+index};
+        await call(path,{cookie:staff.cookie,method:'POST',status:409,body:{...parcel,quantity:allocation.quantity+1}});
+        await call(path,{cookie:staff.cookie,method:'POST',status:204,body:parcel});
+        await call(path+'/'+parcel.id+'/delivered',{cookie:staff.cookie,method:'POST',status:204});
+        const details=await orderDetails();
+        assert.equal(details.status,index===0?'paid':'fulfilled');
+        assert.equal(details.manufacturing_totals[0].delivered_quantity,index===0?primary.quantity:5);
+        assert.equal(details.partner_shipments.length,index+1);
+    }
+    console.log('Multi-partner allocation smoke passed for competing allocations, cancellation, replacement and consolidated delivery.');
+}
+
     await cart(customer,1);
     await apply(customer,restricted.code);
     const bonusQuote=await review(customer);
@@ -1384,3 +1441,4 @@ async function main() {
     console.log('Studio HTTP smoke passed with local fixtures. Project ' + created.id);
 }
 main().catch(error => { console.error(error.message); process.exitCode = 1; });
+    await multiPartnerAllocationSmoke(customer,staff,product,offer,otherPartner,shippingAddress);

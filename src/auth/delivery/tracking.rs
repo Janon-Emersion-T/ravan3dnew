@@ -94,7 +94,7 @@ async fn delivered(
     if changed.rows_affected() == 0 {
         return Err(CONFLICT);
     }
-    orders::set_status(&mut tx, order, "fulfilled", Some(actor)).await?;
+    orders::reconcile_delivery(&mut tx, order, actor).await?;
     tx.commit().await?;
     Ok(StatusCode::NO_CONTENT)
 }

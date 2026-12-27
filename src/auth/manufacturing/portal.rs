@@ -68,7 +68,7 @@ async fn assignments(State(db): State<PgPool>, h: HeaderMap) -> Result<Response>
     let mut tx = db.begin().await?;
     let partner = scope(&mut tx, user).await?;
     let raw:String=sqlx::query_scalar("SELECT coalesce(jsonb_agg(a ORDER BY issued_at DESC),'[]')::text FROM (
-        SELECT a.id,a.state,a.destination,a.instruction,a.issued_at,r.quantity,
+        SELECT a.id,a.state,a.destination,a.instruction,a.issued_at,a.quantity,
          a.estimated_completion,a.progress_revision AS revision,manufacturing_available_stages(a.state,true) AS next,
          (SELECT count(*) FROM manufacturing_assignment_messages m WHERE m.assignment_id=a.id AND m.side='staff'
             AND m.sequence>coalesce((SELECT through FROM manufacturing_message_reads rr WHERE rr.assignment_id=a.id AND rr.user_id=$2),0)) AS unread_messages,

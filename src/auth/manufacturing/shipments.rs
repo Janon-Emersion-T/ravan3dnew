@@ -74,7 +74,7 @@ async fn lock(
         return Err(CONFLICT);
     }
     Ok(sqlx::query_as(
-        "SELECT r.order_id,a.state,a.destination,r.quantity FROM manufacturing_assignments a
+        "SELECT r.order_id,a.state,a.destination,a.quantity FROM manufacturing_assignments a
          JOIN manufacturing_requests r ON r.id=a.request_id WHERE a.id=$1 FOR UPDATE OF a",
     )
     .bind(assignment)
@@ -90,7 +90,7 @@ async fn list(
 ) -> Result<Response> {
     let (mut tx, _, partner) = scope(&db, &h, channel).await?;
     let raw: String = sqlx::query_scalar(
-        "SELECT jsonb_build_object('quantity',r.quantity,'destination',a.destination,'can_dispatch',
+        "SELECT jsonb_build_object('quantity',a.quantity,'destination',a.destination,'can_dispatch',
            a.state='ready' AND a.destination IN ('ravan','direct'),
            'address',CASE WHEN a.destination='direct' AND a.state IN ('accepted','preparation','printing','post_processing',
                       'quality_check','rework','packaging','ready','dispatched','delivered')
@@ -213,22 +213,7 @@ async fn delivered(
     .await?;
     if received == i64::from(work.quantity) {
         shipment_stage(&mut tx, assignment, actor, "delivered").await?;
-        if work.destination == "direct" && !orders::fulfillment_held(&mut tx, work.order_id).await?
-        {
-            let all_delivered: bool = sqlx::query_scalar(
-                "SELECT o.status='paid' AND o.delivery_method='shipping' AND NOT EXISTS(
-                    SELECT 1 FROM commerce_order_lines l WHERE l.order_id=o.id AND NOT EXISTS(
-                        SELECT 1 FROM manufacturing_requests r JOIN manufacturing_assignments a ON a.request_id=r.id
-                        WHERE r.order_line_id=l.id AND a.destination='direct' AND a.state IN ('delivered','completed')))
-                 FROM commerce_orders o WHERE o.id=$1",
-            )
-            .bind(work.order_id)
-            .fetch_one(&mut *tx)
-            .await?;
-            if all_delivered {
-                orders::set_status(&mut tx, work.order_id, "fulfilled", Some(actor)).await?;
-            }
-        }
+        orders::reconcile_delivery(&mut tx, work.order_id, actor).await?;
     }
     tx.commit().await?;
     Ok(StatusCode::NO_CONTENT)

@@ -234,6 +234,16 @@ import { stages as manufacturingStages } from '/manufacturing/stages.js';
                 downloads.href='/studio/digital/';
                 orderPane.append(downloads);
             }
+            if(order.manufacturing_totals?.length){
+                const totals=element('ul');
+                for(const item of order.manufacturing_totals){
+                    const label=['studio_model','catalog_customized','catalog_variant','catalog_product'].includes(item.item)
+                        ?'Made-to-order item':item.item;
+                    totals.append(element('li',label+' · '+item.ordered_quantity+' ordered · '+item.allocated_quantity
+                        +' allocated · '+item.completed_quantity+' complete · '+item.delivered_quantity+' delivered'));
+                }
+                orderPane.append(element('h3','Manufacturing totals'),totals);
+            }
             if(order.manufacturing?.length){
                 const progress=element('ul');
                 for(const item of order.manufacturing){
@@ -241,7 +251,7 @@ import { stages as manufacturingStages } from '/manufacturing/stages.js';
                         ?' ? Estimated completion '+new Date(item.estimated_completion).toLocaleDateString():'';
                     const label=['studio_model','catalog_customized','catalog_variant','catalog_product'].includes(item.item)
                         ?'Made-to-order item':item.item;
-                    progress.append(element('li',label+' ? '+manufacturingStages[item.state]+estimate));
+                    progress.append(element('li',item.quantity+' × '+label+' ? '+manufacturingStages[item.state]+estimate));
                 }
                 orderPane.append(element('h3','Manufacturing progress'),progress);
             }
