@@ -159,20 +159,33 @@ fn validate(job: &Job, receipt: &TransactionResult) -> Result<(i64, i64, DateTim
     ))
 }
 
-async fn save(db: &PgPool, job: &Job, receipt: &TransactionResult) -> Result<()> {
+async fn save(
+    db: &PgPool,
+    job: &Job,
+    receipt: &TransactionResult,
+    actor: Option<Uuid>,
+) -> Result<()> {
     let (net, tax, posted) = validate(job, receipt)?;
     let mut tx = db.begin().await?;
+    sqlx::query(
+        "SELECT o.id FROM commerce_orders o JOIN stripe_tax_jobs j ON j.order_id=o.id
+         WHERE j.id=$1 FOR UPDATE OF o",
+    )
+    .bind(job.id)
+    .fetch_one(&mut *tx)
+    .await?;
     sqlx::query("SELECT id FROM stripe_tax_jobs WHERE id=$1 FOR UPDATE")
         .bind(job.id)
         .fetch_one(&mut *tx)
         .await?;
-    let existing: Option<String> =
-        sqlx::query_scalar("SELECT provider_id FROM stripe_tax_receipts WHERE job_id=$1")
-            .bind(job.id)
-            .fetch_optional(&mut *tx)
-            .await?;
-    if let Some(id) = existing {
-        return if id == receipt.id {
+    let existing: Option<(String, i64, i64, DateTime<Utc>)> = sqlx::query_as(
+        "SELECT provider_id,net_cents,tax_cents,posted_at FROM stripe_tax_receipts WHERE job_id=$1",
+    )
+    .bind(job.id)
+    .fetch_optional(&mut *tx)
+    .await?;
+    if let Some((id, saved_net, saved_tax, saved_date)) = existing {
+        return if id == receipt.id && (saved_net, saved_tax, saved_date) == (net, tax, posted) {
             Ok(())
         } else {
             Err(CONFLICT)
@@ -184,8 +197,8 @@ async fn save(db: &PgPool, job: &Job, receipt: &TransactionResult) -> Result<()>
              FROM stripe_tax_jobs j JOIN stripe_tax_receipts r ON r.job_id=j.id
              WHERE j.refund_id IS NOT NULL AND j.order_id=(SELECT order_id FROM stripe_tax_jobs WHERE id=$1)"
         ).bind(job.id).fetch_one(&mut *tx).await?;
-        let net_reversed = (prior_net + net).unsigned_abs();
-        let tax_reversed = (prior_tax + tax).unsigned_abs();
+        let net_reversed = prior_net.checked_add(net).ok_or(GATEWAY)?.unsigned_abs();
+        let tax_reversed = prior_tax.checked_add(tax).ok_or(GATEWAY)?.unsigned_abs();
         if net_reversed > (job.original_gross_cents - job.original_tax_cents) as u64
             || tax_reversed > job.original_tax_cents as u64
         {
@@ -201,6 +214,11 @@ async fn save(db: &PgPool, job: &Job, receipt: &TransactionResult) -> Result<()>
         .bind(job.id)
         .execute(&mut *tx)
         .await?;
+    if let Some(actor) = actor {
+        sqlx::query("INSERT INTO auth_audit_logs(user_id,event,details) VALUES($1,'commerce.stripe_tax.reconcile',
+           jsonb_build_object('job',$2::bigint,'tax_transaction',$3::text))")
+            .bind(actor).bind(job.id).bind(&receipt.id).execute(&mut *tx).await?;
+    }
     tx.commit().await?;
     Ok(())
 }
@@ -226,7 +244,7 @@ async fn run(db: &PgPool, gateway: &stripe::Stripe) -> Result<()> {
     for _ in 0..3 {
         let Some(job) = claim(db).await? else { break };
         let result = match submit(gateway, &job).await {
-            Ok(receipt) => save(db, &job, &receipt).await,
+            Ok(receipt) => save(db, &job, &receipt, None).await,
             Err(error) => Err(error),
         };
         if result.is_err() && job.attempts >= 6 {
@@ -294,10 +312,7 @@ async fn reconcile(
     if receipt.id != input.provider_id {
         return Err(GATEWAY);
     }
-    save(&db, &job, &receipt).await?;
-    sqlx::query("INSERT INTO auth_audit_logs(user_id,event,details) VALUES($1,'commerce.stripe_tax.reconcile',
-       jsonb_build_object('job',$2::bigint,'tax_transaction',$3::text))").bind(actor).bind(id)
-       .bind(input.provider_id).execute(&db).await?;
+    save(&db, &job, &receipt, Some(actor)).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -373,6 +388,45 @@ async fn paid_sale_and_partial_refunds_post_once_in_order(pool: PgPool) {
             .await
             .unwrap();
     assert_eq!(tax, vec![419, -12]);
+
+    let mut competing = Vec::new();
+    for provider_id in ["tax_CompetingA", "tax_CompetingB"] {
+        let refund = Uuid::new_v4();
+        let input = serde_json::from_value(json!({
+            "key":refund,"amount_cents":500,"reason":"Concurrent reconciliation fixture","manual_returned":true
+        })).unwrap();
+        refunds::prepare_refund(&pool, order, user, input)
+            .await
+            .unwrap();
+        let job: Job = sqlx::query_as(
+            "SELECT j.id,j.refund_id,j.calculation_id,j.reference,j.gross_cents,
+                j.original_gross_cents,j.original_tax_cents,j.attempts,'tax_FixtureSale' AS original_transaction
+             FROM stripe_tax_jobs j WHERE j.refund_id=$1",
+        ).bind(refund).fetch_one(&pool).await.unwrap();
+        let receipt: TransactionResult = serde_json::from_value(json!({
+            "id":provider_id,"object":"tax.transaction","currency":"cad","livemode":false,
+            "type":"reversal","reference":job.reference,"posted_at":Utc::now().timestamp(),
+            "reversal":{"original_transaction":"tax_FixtureSale"},"shipping_cost":null,
+            "line_items":{"has_more":false,"data":[{"amount":-100,"amount_tax":-400,"tax_behavior":"exclusive"}]}
+        })).unwrap();
+        competing.push((job, receipt));
+    }
+    let (a, b) = tokio::join!(
+        save(&pool, &competing[0].0, &competing[0].1, Some(user)),
+        save(&pool, &competing[1].0, &competing[1].1, Some(user))
+    );
+    assert_ne!(a.is_ok(), b.is_ok());
+    let posted = if a.is_ok() { 0 } else { 1 };
+    let (job, receipt) = &competing[posted];
+    save(&pool, job, receipt, Some(user)).await.unwrap();
+    let (receipts, audits): (i64, i64) = sqlx::query_as(
+        "SELECT (SELECT count(*) FROM stripe_tax_receipts),
+                (SELECT count(*) FROM auth_audit_logs WHERE event='commerce.stripe_tax.reconcile')",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!((receipts, audits), (3, 1));
     assert!(
         sqlx::query("UPDATE stripe_tax_receipts SET tax_cents=0")
             .execute(&pool)
