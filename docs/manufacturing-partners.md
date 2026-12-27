@@ -35,7 +35,7 @@ Partners can ask private questions, decline, or submit and revise CAD quotations
 
 Staff can preview and issue the customer quotation from the approved partner response. Configure the retail policy in Partner quotations to use either markup on cost or target profit margin, with pre-tax payment fee estimates, packaging, overhead and a minimum selling price. Quote staff enter any incremental AI, design, customization or other expenses they want to recover. Amounts are CAD cents. Membership discounts can lower the calculated price down to the cost-recovery or minimum-price floor, whichever is higher.
 
-Revising the policy after a preview requires staff to review a changed total. Issued quotes preserve the customer amount and the approved quantity, model and validity window. The separate staff-only pricing record preserves the estimate and profit assumptions. For a partner-priced paid order, partner assignments use the selected capability, destination and approved quote costs even if the partner changes its advertised rates. Service promotions remain tracked separately.
+Revising the policy after a preview requires staff to review a changed total. Issued quotes preserve the customer amount and the approved quantity, model and validity window. The separate staff-only pricing record preserves the estimate and profit assumptions. For a partner-priced paid order, partner assignments use the selected capability, destination and approved quote costs even if the partner changes its advertised rates. Eligible collection promotions preserve the accepted customer quote and cost recovery floor. See [Studio manufacturing promotions](checkout-payments.md#promotions-on-partner-priced-studio-manufacturing).
 
 ## Partner selection
 

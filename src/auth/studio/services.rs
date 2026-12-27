@@ -1,5 +1,5 @@
 use super::*;
-use axum::extract::Path;
+use axum::extract::{Path, Query};
 
 #[derive(Deserialize)]
 struct Service {
@@ -132,6 +132,7 @@ struct Payable {
     model: Uuid,
     amount: i64,
     snapshot: String,
+    partner_price: Option<String>,
     enabled: bool,
     revision: i64,
     location: String,
@@ -141,10 +142,11 @@ struct Payable {
 }
 async fn payable(tx: &mut Tx<'_>, id: Uuid, user: Uuid) -> Result<Payable> {
     sqlx::query_as(
-        "SELECT r.version_id AS model,q.amount_cents AS amount,q.snapshot::text,cp.enabled,cp.revision,
+        "SELECT r.version_id AS model,q.amount_cents AS amount,q.snapshot::text,mp.snapshot::text AS partner_price,cp.enabled,cp.revision,
            cp.location,cp.instructions,cp.tax_basis_points,cp.hold_hours
          FROM studio_quotes q JOIN studio_service_requests r ON r.id=q.request_id
          JOIN studio_projects p ON p.id=r.project_id JOIN studio_quote_decisions d ON d.quote_id=q.id
+         LEFT JOIN studio_manufacturing_prices mp ON mp.quote_id=q.id
          CROSS JOIN collection_policy cp
          WHERE q.id=$1 AND p.user_id=$2 AND r.state='accepted' AND d.decision='accepted'
          AND q.expires_at>now() AND r.kind='manufacturing' AND r.version_id IS NOT NULL
@@ -153,25 +155,62 @@ async fn payable(tx: &mut Tx<'_>, id: Uuid, user: Uuid) -> Result<Payable> {
     ).bind(id).bind(user).fetch_optional(&mut **tx).await?.ok_or(MISSING)
 }
 
-fn order_tax(price: &Payable) -> Result<(i64, i64)> {
+fn order_tax(price: &Payable, subtotal: i64) -> Result<(i64, i64)> {
     if !price.enabled {
         return Err(UNAVAILABLE);
     }
-    let tax = (price.amount * i64::from(price.tax_basis_points) + 5000) / 10000;
-    Ok((tax, price.amount + tax))
+    let tax = (subtotal * i64::from(price.tax_basis_points) + 5000) / 10000;
+    Ok((tax, subtotal + tax))
+}
+
+#[derive(Deserialize)]
+struct CollectionSelection {
+    promo_code: Option<String>,
+}
+
+async fn collection_promotion(
+    tx: &mut Tx<'_>,
+    user: Uuid,
+    payable: &Payable,
+    code: Option<&str>,
+    reserve: bool,
+) -> Result<Option<promotions::Applied>> {
+    let code = code.filter(|value| !value.trim().is_empty());
+    let Some(code) = code else {
+        return Ok(None);
+    };
+    let snapshot = payable.partner_price.as_deref().ok_or(Error(
+        StatusCode::CONFLICT,
+        "This promotion requires a partner-priced manufacturing quotation",
+    ))?;
+    let price = manufacturing::pricing::promotion_price(snapshot, payable.amount)?;
+    promotions::review_service_price(
+        tx,
+        user,
+        promotions::Service::Manufacturing,
+        Some(code),
+        price,
+        reserve,
+    )
+    .await
 }
 
 async fn payable_preview(
     State(db): State<PgPool>,
     h: HeaderMap,
     Path(id): Path<Uuid>,
+    Query(selection): Query<CollectionSelection>,
 ) -> Result<Response> {
     let user = owner(&db, &h).await?;
     let mut tx = db.begin().await?;
     let p = payable(&mut tx, id, user).await?;
-    let (tax, total) = order_tax(&p)?;
+    let promotion =
+        collection_promotion(&mut tx, user, &p, selection.promo_code.as_deref(), false).await?;
+    let subtotal = p.amount - promotion.as_ref().map_or(0, |promo| promo.discount_cents);
+    let (tax, total) = order_tax(&p, subtotal)?;
     Ok(private(
-        json!({"subtotal_cents":p.amount,"tax_cents":tax,"total_cents":total,
+        json!({"subtotal_cents":subtotal,"tax_cents":tax,"total_cents":total,
+        "promotion":promotion,"promotion_version":promotions::version(promotion.as_ref())?,
         "revision":p.revision,"location":p.location,"instructions":p.instructions,"currency":"CAD"}),
     ))
 }
@@ -179,6 +218,8 @@ async fn payable_preview(
 struct Confirm {
     revision: i64,
     total_cents: i64,
+    promo_code: Option<String>,
+    promotion_version: Option<String>,
 }
 async fn payable_confirm(
     State(db): State<PgPool>,
@@ -201,8 +242,14 @@ async fn payable_confirm(
         return Ok(private(json!({"id":existing})));
     }
     let price = payable(&mut tx, id, user).await?;
-    let (tax, total) = order_tax(&price)?;
-    if input.revision != price.revision || input.total_cents != total {
+    let promotion =
+        collection_promotion(&mut tx, user, &price, input.promo_code.as_deref(), true).await?;
+    let subtotal = price.amount - promotion.as_ref().map_or(0, |promo| promo.discount_cents);
+    let (tax, total) = order_tax(&price, subtotal)?;
+    if input.revision != price.revision
+        || input.total_cents != total
+        || input.promotion_version != promotions::version(promotion.as_ref())?
+    {
         return Err(CHANGED);
     }
     let order = Uuid::new_v4();
@@ -210,7 +257,7 @@ async fn payable_confirm(
         "INSERT INTO commerce_orders(id,user_id,checkout_key,studio_quote_id,payment_method,delivery_method,currency,
               subtotal_cents,tax_cents,total_cents,policy_revision,tax_basis_points,location,instructions,expires_at)
          VALUES($1,$2,$1,$3,'cash_on_collection','collection','CAD',$4,$5,$6,$7,$8,$9,$10,now()+make_interval(hours=>$11))",
-    ).bind(order).bind(user).bind(id).bind(price.amount).bind(tax).bind(total).bind(price.revision)
+    ).bind(order).bind(user).bind(id).bind(subtotal).bind(tax).bind(total).bind(price.revision)
         .bind(price.tax_basis_points).bind(price.location).bind(price.instructions).bind(price.hold_hours)
         .execute(&mut *tx).await?;
     let snapshot = parse(&price.snapshot)?;
@@ -220,7 +267,11 @@ async fn payable_confirm(
     sqlx::query(
         "INSERT INTO commerce_order_lines(id,order_id,studio_version_id,origin,quantity,unit_cents,stock_reserved,specification)
          VALUES($1,$2,$3,'studio_model',1,$4,false,$5::jsonb)",
-    ).bind(Uuid::new_v4()).bind(order).bind(price.model).bind(price.amount).bind(encode(&line)?).execute(&mut *tx).await?;
+    ).bind(Uuid::new_v4()).bind(order).bind(price.model).bind(subtotal).bind(encode(&line)?).execute(&mut *tx).await?;
+    promotions::record_redemption(&mut tx, user, order, promotion.as_ref()).await?;
+    if total == 0 {
+        orders::set_status(&mut tx, order, "paid", Some(user)).await?;
+    }
     tx.commit().await?;
     Ok(private(json!({"id":order})))
 }

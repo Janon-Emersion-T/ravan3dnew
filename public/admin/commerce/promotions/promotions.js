@@ -5,7 +5,7 @@ const form=$('rule-form');
 const select=$('rule');
 const types=[['Percentage off','percent'],['Fixed amount off','fixed'],['Free delivery','free_shipping'],['Bonus Studio credits','credits']];
 const scopes=[['Shop catalog','catalog'],['Generation credit packages','credits'],['Digital models','digital'],
-    ['Professional design fees','design'],['Customized catalog quotes','customized']];
+    ['Professional design fees','design'],['Customized catalog quotes','customized'],['Partner-priced Studio manufacturing','manufacturing']];
 const fields=[
     ['Code','code','text',true],['Enabled','enabled','checkbox'],['Offer type','kind','select',true],
     ['Amount (basis points, CAD cents, credits, or zero for free delivery)','amount','number',true],

@@ -143,7 +143,6 @@ async function chromium(customer, staff, project, partner, manufacturingOrder, o
         await waitFor("document.documentElement.scrollWidth <= 390");
         await cdp('Page.navigate', { url: app.origin + '/account/membership/' });
         await waitFor("document.getElementById('benefits')?.textContent.includes('Fixture member')");
-        await waitFor("document.documentElement.scrollWidth <= 390");
         await setSession(staff);
         await cdp('Emulation.clearDeviceMetricsOverride');
         await cdp('Page.navigate', { url: app.origin + '/admin/commerce/memberships/' });
@@ -156,9 +155,9 @@ async function chromium(customer, staff, project, partner, manufacturingOrder, o
         await waitFor("document.getElementById('offer')?.textContent.includes('FDM')");
         await cdp('Page.navigate', { url: app.origin + '/admin/commerce/manufacturing/?order=' + manufacturingOrder });
         await waitFor("document.getElementById('work')?.textContent.includes('Estimated partner charge')");
+        await waitFor("document.getElementById('work')?.textContent.includes('2 allocated')");
         await cdp('Page.navigate', { url: app.origin + '/admin/studio/' });
         await waitFor("Array.from(document.querySelectorAll('#queue button')).some(b => b.textContent === 'Desk tray smoke')");
-        await waitFor("document.getElementById('work')?.textContent.includes('2 allocated')");
         await evaluate("document.getElementById('configuration').open = true");
         await waitFor("document.getElementById('provider-forms')?.textContent.includes('OpenAI')");
         await cdp('Page.navigate',{url:app.origin+'/admin/commerce/partner-quotes/?service='+service});
@@ -359,12 +358,12 @@ async function partnerRetailSmoke(staff,service,approval,offer){
     await setPolicy({...policy,revision:policy.revision+1,packaging_cents:50});
     assert.equal((await preview()).amount_cents,3250);
     await issue(3200,409);
-    await setPolicy({...policy,revision:policy.revision+2});
-    const quote=(await issue(3200)).result;
+    await setPolicy({...policy,revision:policy.revision+2,rate_basis_points:1000});
+    const quote=(await issue(3520)).result;
     const frozen=sql("SELECT snapshot#>>'{partner_quote,total_cents}' FROM studio_manufacturing_prices WHERE quote_id='"+quote.id+"'");
     assert.equal(frozen,'1841');
     sql("UPDATE manufacturing_partner_offers SET unit_cents=unit_cents+500 WHERE id='"+offer+"'");
-    assert.equal(sql("SELECT amount_cents FROM studio_quotes WHERE id='"+quote.id+"'"),'3200');
+    assert.equal(sql("SELECT amount_cents FROM studio_quotes WHERE id='"+quote.id+"'"),'3520');
     console.log('Partner retail pricing smoke passed for exact costs, stale pricing rejection and frozen quote terms.');
     return quote;
 }
@@ -578,6 +577,9 @@ async function quotedReassignmentSmoke(customer,staff,previous,order,otherPartne
     await call(portal+previous.issued+'/file',{cookie:previous.operator.cookie,method:'POST',status:404});
     assert.equal((await issue({...replacement,replaces_assignment_id:null,reassignment_reason:null})).status,409);
     assert.equal((await issue({...replacement,destination:'collection'})).status,409);
+    assert.equal((await issue(replacement)).status,409);
+    await call(admin+'/assignments/'+previous.issued,{cookie:staff.cookie,method:'POST',status:204,
+        body:{state:'cancelled',note:'Partner confirmed the failed prototypes yielded no usable units',confirm_unproduced:true}});
     const alternateKey={...replacement,key:randomUUID()};
     const responses=await Promise.all([issue(replacement),issue(alternateKey)]);
     assert.deepEqual(responses.map(response=>response.status).sort(),[200,409]);
@@ -589,9 +591,6 @@ async function quotedReassignmentSmoke(customer,staff,previous,order,otherPartne
     assert.equal(current.replaces_assignment_id,previous.issued);
     assert.equal(current.reassignment_reason,replacement.reassignment_reason);
     assert.notEqual(current.cost.total_cents,1841);
-    assert.equal((await issue(replacement)).status,409);
-    await call(admin+'/assignments/'+previous.issued,{cookie:staff.cookie,method:'POST',status:204,
-        body:{state:'cancelled',note:'Partner confirmed the failed prototypes yielded no usable units',confirm_unproduced:true}});
     assert.equal(records.filter(row=>!['cancelled','rejected'].includes(row.state)).length,1);
     await call(portal+winner.key+'/file',{cookie:previous.operator.cookie,method:'POST',status:404});
     await call(portal+winner.key,{cookie:previous.outsider.cookie,method:'POST',status:204,body:{state:'accepted',note:''}});
@@ -747,51 +746,6 @@ async function splitShipmentSmoke(customer, staff, product, offer, partner, addr
     console.log('Partner shipment smoke passed for private direct delivery, quantity races and fulfillment.');
 }
 
-async function promotionSmoke(customer, stranger, staff, product) {
-    const promotion='/api/cart/promotion', admin='/api/admin/promotions', checkout='/api/checkout/collection';
-    const suffix=randomUUID().slice(0,8).toUpperCase();
-    const rule={id:randomUUID(),code:'FIXED-'+suffix,enabled:true,kind:'fixed',amount:100,
-        membership_stack:true,max_uses:1,max_per_customer:1};
-    const save=body=>call(admin,{cookie:staff.cookie,method:'POST',status:204,body});
-    const apply=(buyer,code,status=204)=>call(promotion,{cookie:buyer.cookie,method:'PUT',body:{code},status});
-    const cart=(buyer,quantity)=>call('/api/cart/items/'+product,{cookie:buyer.cookie,method:'PUT',status:204,body:{quantity}});
-    const review=async buyer=>(await call(checkout,{cookie:buyer.cookie})).result;
-    const orderBody=quote=>({key:randomUUID(),offer_version:quote.offer_version,total_cents:quote.total_cents,revision:quote.revision});
-    const place=(buyer,quote)=>fetch(new URL(checkout,app),{method:'POST',
-        headers:{Cookie:buyer.cookie,Origin:app.origin,'Content-Type':'application/json'},body:JSON.stringify(orderBody(quote))});
-    await call(admin,{cookie:customer.cookie,status:401});
-    await save(rule);
-    sql("UPDATE catalog_products SET made_to_order=false,stock=6 WHERE id='"+product+"'");
-    const secondProduct=randomUUID();
-    sql("INSERT INTO catalog_products(id,category_id,name,slug,description,sku,price_cents,stock,made_to_order,published,"
-        +"material,color,height_mm,width_mm,depth_mm,weight_g) SELECT '"+secondProduct+"',category_id,name,'"+secondProduct
-        +"',description,'PROMO-"+secondProduct+"',price_cents,6,false,true,material,color,height_mm,width_mm,depth_mm,weight_g"
-        +" FROM catalog_products WHERE id='"+product+"'");
-    const buyers=[customer,stranger], products=[product,secondProduct];
-    const quotes=await Promise.all(buyers.map(async (buyer,i)=>{
-        await call('/api/cart/items/'+products[i],{cookie:buyer.cookie,method:'PUT',status:204,body:{quantity:3}});
-        await apply(buyer,rule.code.toLowerCase());
-        const quote=await review(buyer);
-        assert.equal(quote.promotion.discount_cents,100);
-        assert.equal(quote.promotion.actor,undefined);
-        return quote;
-    }));
-    const outcomes=await Promise.all(buyers.map((buyer,i)=>place(buyer,quotes[i])));
-    assert.deepEqual(outcomes.map(r=>r.status).sort(),[200,409]);
-    const won=outcomes.findIndex(r=>r.ok), loser=1-won;
-    const order=(await outcomes[won].json()).id;
-    const detail=(await call('/api/orders/'+order,{cookie:buyers[won].cookie})).result;
-    assert.equal(detail.items.length,2);
-    assert.equal(detail.items.reduce((sum,line)=>sum+line.unit_cents*line.quantity,0),quotes[won].subtotal_cents);
-    assert.equal(sql("SELECT stock FROM catalog_products WHERE id='"+products[won]+"'"),'3');
-    await call('/api/orders/'+order+'/cancel',{cookie:buyers[won].cookie,method:'POST',status:204,body:{}});
-    assert.equal(sql("SELECT stock FROM catalog_products WHERE id='"+products[won]+"'"),'6');
-    assert.equal((await place(buyers[loser],await review(buyers[loser]))).status,200);
-
-    const restricted={...rule,id:randomUUID(),code:'BONUS-'+suffix,customer_id:customer.id,product_id:product,
-        kind:'credits',amount:4,max_uses:null};
-    await save(restricted);
-    await apply(stranger,restricted.code,409);
 async function multiPartnerAllocationSmoke(customer, staff, product, offer, otherPartner, address) {
     const base='/api/admin/manufacturing';
     const alternate=(await call(base+'/partners/'+otherPartner,{cookie:staff.cookie})).result.offers.find(row=>row.enabled);
@@ -845,6 +799,51 @@ async function multiPartnerAllocationSmoke(customer, staff, product, offer, othe
     console.log('Multi-partner allocation smoke passed for competing allocations, cancellation, replacement and consolidated delivery.');
 }
 
+async function promotionSmoke(customer, stranger, staff, product) {
+    const promotion='/api/cart/promotion', admin='/api/admin/promotions', checkout='/api/checkout/collection';
+    const suffix=randomUUID().slice(0,8).toUpperCase();
+    const rule={id:randomUUID(),code:'FIXED-'+suffix,enabled:true,kind:'fixed',amount:100,
+        membership_stack:true,max_uses:1,max_per_customer:1};
+    const save=body=>call(admin,{cookie:staff.cookie,method:'POST',status:204,body});
+    const apply=(buyer,code,status=204)=>call(promotion,{cookie:buyer.cookie,method:'PUT',body:{code},status});
+    const cart=(buyer,quantity)=>call('/api/cart/items/'+product,{cookie:buyer.cookie,method:'PUT',status:204,body:{quantity}});
+    const review=async buyer=>(await call(checkout,{cookie:buyer.cookie})).result;
+    const orderBody=quote=>({key:randomUUID(),offer_version:quote.offer_version,total_cents:quote.total_cents,revision:quote.revision});
+    const place=(buyer,quote)=>fetch(new URL(checkout,app),{method:'POST',
+        headers:{Cookie:buyer.cookie,Origin:app.origin,'Content-Type':'application/json'},body:JSON.stringify(orderBody(quote))});
+    await call(admin,{cookie:customer.cookie,status:401});
+    await save(rule);
+    sql("UPDATE catalog_products SET made_to_order=false,stock=6 WHERE id='"+product+"'");
+    const secondProduct=randomUUID();
+    sql("INSERT INTO catalog_products(id,category_id,name,slug,description,sku,price_cents,stock,made_to_order,published,"
+        +"material,color,height_mm,width_mm,depth_mm,weight_g) SELECT '"+secondProduct+"',category_id,name,'"+secondProduct
+        +"',description,'PROMO-"+secondProduct+"',price_cents,6,false,true,material,color,height_mm,width_mm,depth_mm,weight_g"
+        +" FROM catalog_products WHERE id='"+product+"'");
+    const buyers=[customer,stranger], products=[product,secondProduct];
+    const quotes=await Promise.all(buyers.map(async (buyer,i)=>{
+        await call('/api/cart/items/'+products[i],{cookie:buyer.cookie,method:'PUT',status:204,body:{quantity:3}});
+        await apply(buyer,rule.code.toLowerCase());
+        const quote=await review(buyer);
+        assert.equal(quote.promotion.discount_cents,100);
+        assert.equal(quote.promotion.actor,undefined);
+        return quote;
+    }));
+    const outcomes=await Promise.all(buyers.map((buyer,i)=>place(buyer,quotes[i])));
+    assert.deepEqual(outcomes.map(r=>r.status).sort(),[200,409]);
+    const won=outcomes.findIndex(r=>r.ok), loser=1-won;
+    const order=(await outcomes[won].json()).id;
+    const detail=(await call('/api/orders/'+order,{cookie:buyers[won].cookie})).result;
+    assert.equal(detail.items.length,2);
+    assert.equal(detail.items.reduce((sum,line)=>sum+line.unit_cents*line.quantity,0),quotes[won].subtotal_cents);
+    assert.equal(sql("SELECT stock FROM catalog_products WHERE id='"+products[won]+"'"),'3');
+    await call('/api/orders/'+order+'/cancel',{cookie:buyers[won].cookie,method:'POST',status:204,body:{}});
+    assert.equal(sql("SELECT stock FROM catalog_products WHERE id='"+products[won]+"'"),'6');
+    assert.equal((await place(buyers[loser],await review(buyers[loser]))).status,200);
+
+    const restricted={...rule,id:randomUUID(),code:'BONUS-'+suffix,customer_id:customer.id,product_id:product,
+        kind:'credits',amount:4,max_uses:null};
+    await save(restricted);
+    await apply(stranger,restricted.code,409);
     await cart(customer,1);
     await apply(customer,restricted.code);
     const bonusQuote=await review(customer);
@@ -1350,17 +1349,38 @@ async function main() {
         enabled: true, tax_basis_points: 500, location: 'Test collection location', instructions: 'Test only', hold_hours: 24,
     } });
     const checkout = '/api/studio/quotes/' + quote.id + '/collection';
-    const { result: receipt } = await call(checkout, { cookie });
-    assert.equal(receipt.total_cents, 3360);
+    const {result: retail}=await call(checkout,{cookie});
+    assert.equal(retail.total_cents,3696);
+    const promo={id:randomUUID(),code:'PRINT-'+randomUUID().slice(0,8),enabled:true,kind:'fixed',amount:900,
+        scopes:['manufacturing'],max_per_customer:1,max_uses:1,membership_stack:false};
+    const configure=body=>call('/api/admin/promotions',{cookie:admin,method:'POST',status:204,body});
+    await configure(promo);
+    const review=async()=>(await call(checkout+'?'+new URLSearchParams({promo_code:promo.code}),{cookie})).result;
+    const capped=await review();
+    assert.equal(capped.promotion.discount_cents,320);
+    assert.equal(capped.subtotal_cents,3200);
+    await configure({...promo,amount:101});
+    const receipt=await review();
+    assert.equal(receipt.promotion.discount_cents,101);
+    assert.equal(receipt.subtotal_cents,3419);
+    assert.equal(receipt.tax_cents,171);
+    assert.equal(receipt.total_cents,3590);
+    await call(checkout,{cookie,method:'POST',status:409,body:{revision:receipt.revision,
+        total_cents:receipt.total_cents,promo_code:promo.code,promotion_version:capped.promotion_version}});
     const visibleQuote=(await call(path,{cookie})).result.requests.find(row=>row.id===request.id).quote;
     assert.equal(visibleQuote.quantity,2);
     assert.equal(visibleQuote.partner_quote,undefined);
-    const body = { revision: receipt.revision, total_cents: receipt.total_cents };
+    const body = { revision: receipt.revision, total_cents: receipt.total_cents,
+        promo_code:promo.code,promotion_version:receipt.promotion_version };
     const { result: order } = await call(checkout, { cookie, method: 'POST', body });
     const { result: retry } = await call(checkout, { cookie, method: 'POST', body });
     assert.equal(order.id, retry.id);
     const { result: existing } = await call('/api/orders/' + order.id, { cookie });
     assert.equal(existing.items[0].origin, 'studio_model');
+    assert.equal(existing.items[0].unit_cents,3419);
+    assert.equal(sql("SELECT amount_cents FROM studio_quotes WHERE id='"+quote.id+"'"),'3520');
+    assert.equal(sql("SELECT count(*) FROM commerce_promotion_redemptions WHERE order_id='"+order.id+"'"),'1');
+    console.log('Studio manufacturing promotion smoke passed for the frozen floor, exact tax, stale reviews and one redemption.');
     await stripeWebhookSmoke(customer,stranger,staff,order.id);
     await call('/api/orders/' + order.id, { cookie: stranger.cookie, status: 404 });
     const { result: ledger } = await call('/api/studio', { cookie });
@@ -1428,6 +1448,7 @@ async function main() {
     await promotionSmoke(customer,stranger,staff,product);
     const manufacturingOrder=await manufacturingSmoke(customer,staff,product,offer);
     await splitShipmentSmoke(customer,staff,product,offer,partner,shippingAddress);
+    await multiPartnerAllocationSmoke(customer,staff,product,offer,otherPartner,shippingAddress);
     const portalRun=process.env.RAVAN_STRIPE_WEBHOOK_SECRET
         ? await portalSmoke(customer,stranger,staff,partner,otherPartner,order.id,created.id,upload.id,offer)
         : null;
@@ -1441,4 +1462,3 @@ async function main() {
     console.log('Studio HTTP smoke passed with local fixtures. Project ' + created.id);
 }
 main().catch(error => { console.error(error.message); process.exitCode = 1; });
-    await multiPartnerAllocationSmoke(customer,staff,product,offer,otherPartner,shippingAddress);

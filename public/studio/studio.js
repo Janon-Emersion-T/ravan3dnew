@@ -320,13 +320,24 @@ function services(project){
         if(quote.decision==='accepted'&&request.kind==='professional'&&quote.amount_cents>0){
             record.append(link('Review design payment','/studio/design-payment/?quote='+encodeURIComponent(quote.id)));
         }
-        if(quote.decision==='accepted'&&request.kind==='manufacturing')record.append(button('Review collection order',async()=>{
-            const checkout=root+'/quotes/'+quote.id+'/collection';
-            const price=await api(checkout);
-            if(!confirm('Pay '+money(price.total_cents)+' on collection at '+price.location+'?'))return;
-            const order=await api(checkout,{method:'POST',body:{revision:price.revision,total_cents:price.total_cents}});
-            location.assign('/shop/?order='+order.id);
-        }));
+        if(quote.decision==='accepted'&&request.kind==='manufacturing'){
+            const [label,code]=input('Promotion code (optional)','text',{maxLength:32,autocomplete:'off'});
+            if(quote.promotion_eligible)record.append(label);
+            record.append(button('Review collection order',async()=>{
+                const checkout=root+'/quotes/'+quote.id+'/collection';
+                const promoCode=code.value.trim();
+                const query=promoCode?'?'+new URLSearchParams({promo_code:promoCode}):'';
+                const price=await api(checkout+query);
+                const discount=price.promotion?.discount_cents
+                    ?'Promotion savings '+money(price.promotion.discount_cents)+'. ':'';
+                if(!confirm(discount+'Pay '+money(price.total_cents)+' on collection at '+price.location+'?'))return;
+                const order=await api(checkout,{method:'POST',body:{
+                    revision:price.revision,total_cents:price.total_cents,promo_code:promoCode||null,
+                    promotion_version:price.promotion_version,
+                }});
+                location.assign('/shop/?order='+order.id);
+            }));
+        }
         return record;
     });
     $('requests').replaceChildren(...rows);

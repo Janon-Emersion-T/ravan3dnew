@@ -61,3 +61,9 @@ Cancellation or expiry releases pending reservations. Staff may configure a code
 Eligible promotions can be applied when reviewing a customized catalog collection quote or a professional design full payment or balance. The accepted source quotation retains its original price. The order records the accepted payable amount and the applied promotion independently.
 
 Professional design deposits use the original quoted amount. When a customer applies a promotion to the final balance, the tax calculation uses the discounted total and deducts the tax already collected on the deposit.
+
+## Promotions on partner-priced Studio manufacturing
+
+In Commerce → Promotions, select **Partner-priced Studio manufacturing** on a fixed or percentage discount or bonus credit rule. A customer can enter the code when reviewing collection payment for an accepted, partner-priced manufacturing quotation. The order captures the applied promotion independently of the accepted quotation and supplier costs.
+
+A discount stops at the cost recovery floor captured by the accepted quotation, including the originally configured fees and minimum selling price. If the quote already includes a membership discount, enable **Stack with membership discounts** on an eligible rule. The discounted subtotal determines collection tax. Redemptions and bonus credit use the shared order promotion ledger.

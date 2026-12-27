@@ -37,6 +37,7 @@ struct ActiveRule {
     kind: String,
     amount: i32,
     actor: Uuid,
+    membership_stack: bool,
     product_id: Option<Uuid>,
     max_uses: Option<i32>,
     max_per_customer: i32,
@@ -68,6 +69,7 @@ pub(super) enum Service {
     Digital,
     Design,
     Customized,
+    Manufacturing,
 }
 
 impl Service {
@@ -77,6 +79,7 @@ impl Service {
             Self::Digital => "digital",
             Self::Design => "design",
             Self::Customized => "customized",
+            Self::Manufacturing => "manufacturing",
         }
     }
 }
@@ -167,7 +170,7 @@ async fn save_rule(
         || input.scopes.iter().any(|scope| {
             !matches!(
                 scope.as_str(),
-                "catalog" | "credits" | "digital" | "design" | "customized"
+                "catalog" | "credits" | "digital" | "design" | "customized" | "manufacturing"
             )
         })
         || ((input.product_id.is_some() || input.kind == "free_shipping")
@@ -272,7 +275,7 @@ async fn active_rule(
             .await?;
     }
     let row: ActiveRule = sqlx::query_as(
-        "SELECT p.id,p.code,p.kind,p.amount,p.actor,p.product_id,p.max_uses,p.max_per_customer,p.refund_restores_use FROM promotion_codes p
+        "SELECT p.id,p.code,p.kind,p.amount,p.actor,p.membership_stack,p.product_id,p.max_uses,p.max_per_customer,p.refund_restores_use FROM promotion_codes p
          LEFT JOIN effective_membership($2) m ON true
          WHERE p.id=$1 AND p.enabled AND $3=ANY(p.scopes) AND (p.customer_id IS NULL OR p.customer_id=$2)
            AND (p.tier_id IS NULL OR p.tier_id=m.id)
@@ -342,6 +345,35 @@ pub(super) async fn review_service(
     subtotal: i64,
     reserve: bool,
 ) -> Result<Option<Applied>> {
+    review_service_price(
+        tx,
+        user,
+        service,
+        code,
+        ServicePrice {
+            subtotal,
+            floor: 0,
+            membership_discount: false,
+        },
+        reserve,
+    )
+    .await
+}
+
+pub(super) struct ServicePrice {
+    pub(super) subtotal: i64,
+    pub(super) floor: i64,
+    pub(super) membership_discount: bool,
+}
+
+pub(super) async fn review_service_price(
+    tx: &mut Tx<'_>,
+    user: Uuid,
+    service: Service,
+    code: Option<&str>,
+    price: ServicePrice,
+    reserve: bool,
+) -> Result<Option<Applied>> {
     let Some(code) = code.filter(|code| !code.trim().is_empty()) else {
         return Ok(None);
     };
@@ -351,10 +383,22 @@ pub(super) async fn review_service(
         .await?
         .ok_or(INVALID)?;
     let rule = active_rule(tx, user, id, service.scope(), reserve).await?;
-    if rule.kind == "free_shipping" || rule.product_id.is_some() {
+    if rule.kind == "free_shipping"
+        || rule.product_id.is_some()
+        || (price.membership_discount && !rule.membership_stack)
+    {
         return Err(INVALID);
     }
-    Ok(Some(apply(rule, [subtotal])))
+    let mut applied = apply(rule, [price.subtotal]);
+    let cap = (price.subtotal - price.floor).max(0);
+    if applied.discount_cents > cap {
+        applied.line_discounts[0] = cap;
+        applied.discount_cents = cap;
+    }
+    if applied.discount_cents == 0 && applied.credits == 0 && price.floor > 0 {
+        return Err(INVALID);
+    }
+    Ok(Some(applied))
 }
 
 pub(super) fn version(applied: Option<&Applied>) -> Result<Option<String>> {

@@ -186,6 +186,7 @@ pub(super) async fn detail(
                        (SELECT jsonb_build_object(
                     'id',q.id,'amount_cents',q.amount_cents,'note',q.note,'expires_at',q.expires_at,
                     'deposit_cents',q.deposit_cents,'fees',q.snapshot->'fees',
+                    'promotion_eligible',EXISTS (SELECT 1 FROM studio_manufacturing_prices p WHERE p.quote_id=q.id),
                     'quantity',coalesce(q.snapshot->'quantity','1'::jsonb),
                     'decision',(SELECT decision FROM studio_quote_decisions WHERE quote_id=q.id))
                     FROM studio_quotes q WHERE q.request_id=s.id ORDER BY q.created_at DESC LIMIT 1) quote

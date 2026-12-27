@@ -86,6 +86,38 @@ fn div_up(n: i64, d: i64) -> i64 {
     (n + d - 1) / d
 }
 
+fn discount_floor(policy: &Policy, direct_cents: i64) -> i64 {
+    div_up(
+        (direct_cents + i64::from(policy.payment_fixed_cents)) * 10000,
+        10000 - i64::from(policy.payment_basis_points),
+    )
+    .max(i64::from(policy.minimum_cents))
+}
+
+pub(in crate::auth) fn promotion_price(
+    snapshot: &str,
+    subtotal: i64,
+) -> Result<promotions::ServicePrice> {
+    let snapshot: Value = delivery::decode(snapshot)?;
+    let policy: Policy = serde_json::from_value(snapshot["policy"].clone()).map_err(|_| bad())?;
+    policy.validate()?;
+    let direct = snapshot["direct_cost_cents"]
+        .as_i64()
+        .filter(|cost| (0..=100_000_000).contains(cost))
+        .ok_or_else(bad)?;
+    let floor = discount_floor(&policy, direct);
+    if floor > subtotal || snapshot["amounts"]["amount_cents"].as_i64() != Some(subtotal) {
+        return Err(bad());
+    }
+    Ok(promotions::ServicePrice {
+        subtotal,
+        floor,
+        membership_discount: snapshot["amounts"]["discount_cents"]
+            .as_i64()
+            .is_some_and(|n| n > 0),
+    })
+}
+
 fn amounts(policy: &Policy, direct: i64, membership_bps: i32) -> Result<Amounts> {
     policy.validate()?;
     if !(0..=100000000).contains(&direct) || !(0..=5000).contains(&membership_bps) {
@@ -105,7 +137,7 @@ fn amounts(policy: &Policy, direct: i64, membership_bps: i32) -> Result<Amounts>
             div_up(basis * rate, bp)
         }
     };
-    let floor = div_up(basis * bp, bp - pct).max(i64::from(policy.minimum_cents));
+    let floor = discount_floor(policy, direct);
     let mut undiscounted = if margin {
         div_up(basis * bp, bp - pct - rate)
     } else {
