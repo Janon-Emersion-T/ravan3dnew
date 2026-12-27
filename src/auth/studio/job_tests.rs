@@ -98,6 +98,7 @@ fn request(id: Uuid, prompt: &str) -> Generate {
         references: vec![],
         confirmed: true,
         repeat: false,
+        authorized_units: None,
         automatic: false,
     }
 }
@@ -367,4 +368,52 @@ async fn retention_uses_a_timestamp_instead_of_the_customer_title(pool: PgPool) 
     .unwrap();
     assert_eq!((purged, files), (true, 0));
     files::cleanup(&pool).await.unwrap();
+}
+
+#[sqlx::test(migrations = "./migrations")]
+#[ignore = "requires disposable PostgreSQL and a test Studio master key"]
+async fn operation_prices_reserve_multiple_grants_and_preserve_exact_balances(pool: PgPool) {
+    let (user, project) = provision(&pool).await;
+    sqlx::query("UPDATE studio_settings SET free_allowance=0")
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE studio_generation_prices SET credit_units=4 WHERE operation='text' AND user_id IS NULL")
+        .execute(&pool).await.unwrap();
+    sqlx::query(
+        "INSERT INTO studio_generation_prices(user_id,operation,credit_units) VALUES($1,'text',3)",
+    )
+    .bind(user)
+    .execute(&pool)
+    .await
+    .unwrap();
+    for amount in [1, 2] {
+        sqlx::query("INSERT INTO studio_credit_grants(id,user_id,actor,amount,reason) VALUES($1,$2,$2,$3,'Fixture')")
+            .bind(Uuid::new_v4()).bind(user).bind(amount).execute(&pool).await.unwrap();
+    }
+    assert!(matches!(
+        enqueue(&pool, user, project, request(Uuid::new_v4(), "Text design")).await,
+        Err(Error(StatusCode::CONFLICT, _))
+    ));
+    let build = || {
+        let mut input = request(Uuid::new_v4(), "Text design");
+        input.authorized_units = Some(3);
+        input
+    };
+    let (one, two) = tokio::join!(
+        enqueue(&pool, user, project, build()),
+        enqueue(&pool, user, project, build())
+    );
+    let id = one.unwrap();
+    assert_eq!(id, two.unwrap());
+    let allocations:Vec<i32>=sqlx::query_scalar("SELECT credit_units FROM studio_job_credit_allocations WHERE job_id=$1 ORDER BY credit_units")
+        .bind(id).fetch_all(&pool).await.unwrap();
+    assert_eq!(allocations, vec![1, 2]);
+    let mut tx = pool.begin().await.unwrap();
+    assert_eq!(cost::allowance(&mut tx, user).await.unwrap(), (0, 0));
+    cost::credit(&mut tx, id, "release", None, None)
+        .await
+        .unwrap();
+    assert_eq!(cost::allowance(&mut tx, user).await.unwrap(), (0, 3));
+    tx.commit().await.unwrap();
 }

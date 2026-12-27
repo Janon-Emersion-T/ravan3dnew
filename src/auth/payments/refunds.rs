@@ -94,6 +94,8 @@ pub(super) async fn prepare_refund(
         }
         "initiating"
     };
+    studio::design_payments::check_deposit_refund(&mut tx, order, input.amount_cents).await?;
+    studio::digital_sales::hold_for_refund(&mut tx, order, input.amount_cents).await?;
     studio::credit_sales::hold_for_refund(&mut tx, order, input.amount_cents).await?;
     let record = sqlx::query_as(
         "INSERT INTO commerce_refunds(id,order_id,actor,amount_cents,reason,method,status)
@@ -108,6 +110,9 @@ pub(super) async fn prepare_refund(
     .bind(status)
     .fetch_one(&mut *tx)
     .await?;
+    if status == "succeeded" {
+        tax_ledger::queue_refund(&mut tx, input.key).await?;
+    }
     sqlx::query("INSERT INTO auth_audit_logs(user_id,event,details) VALUES($1,'commerce.refund.recorded',
         jsonb_build_object('order',$2::uuid,'refund',$3::uuid,'amount_cents',$4::bigint,'status',$5::text))")
         .bind(actor).bind(order).bind(input.key).bind(input.amount_cents).bind(status).execute(&mut *tx).await?;
@@ -180,6 +185,7 @@ pub(super) async fn apply_refund(
     if !matches!(record.status.as_str(), "succeeded" | "failed" | "canceled") {
         if matches!(remote.status.as_str(), "failed" | "canceled") {
             studio::credit_sales::release_refund_hold(&mut tx, order).await?;
+            studio::digital_sales::release_refund_hold(&mut tx, order).await?;
         }
         sqlx::query(
             "UPDATE commerce_refunds SET stripe_refund=$2,status=$3,updated_at=now() WHERE id=$1",
@@ -189,6 +195,9 @@ pub(super) async fn apply_refund(
         .bind(&remote.status)
         .execute(&mut *tx)
         .await?;
+        if remote.status == "succeeded" {
+            tax_ledger::queue_refund(&mut tx, id).await?;
+        }
     }
     tx.commit().await?;
     Ok(())

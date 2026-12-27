@@ -1,0 +1,77 @@
+import { $, api, button, formAction, link, money, node, show } from '/studio/ui.js';
+
+const version = new URLSearchParams(location.search).get('version');
+const form = $('license-review');
+const panel = $('purchase-review');
+const billing = $('billing');
+const root = '/api/studio/digital/downloads';
+let attempt;
+
+async function saveDownload(order){
+    const response=await fetch(root+'/'+order,{method:'POST',cache:'no-store'});
+    if(!response.ok)throw new Error((await response.json().catch(()=>({}))).error??'This download is unavailable.');
+    const url=URL.createObjectURL(await response.blob());
+    try{
+        const anchor=link('Save model',url);
+        anchor.download='model.glb';
+        document.body.append(anchor);
+        anchor.click();
+        anchor.remove();
+    }finally{
+        setTimeout(()=>URL.revokeObjectURL(url),1000);
+    }
+    await loadDownloads();
+}
+
+async function loadDownloads(){
+    const rows=await api(root);
+    const container=$('downloads');
+    container.replaceChildren();
+    if(!rows.length){
+        container.append(node('p','No licensed purchases yet.'));
+        return;
+    }
+    for(const row of rows){
+        const card=node('section');
+        const available=row.status==='paid'&&!row.revoked&&new Date(row.expires_at)>new Date()&&row.downloads<row.max_downloads;
+        card.append(node('h2',row.name),node('p',row.license+' license · '+row.downloads+' of '+row.max_downloads+' downloads used'));
+        if(row.license_terms)card.append(node('p',row.license_terms));
+        if(row.expires_at)card.append(node('p','Expires '+new Date(row.expires_at).toLocaleDateString()));
+        if(available)card.append(button('Download licensed file',()=>saveDownload(row.id)));
+        else card.append(node('p',row.revoked?'Access suspended':row.status==='paid'?'Download entitlement exhausted or expired':row.status.replaceAll('_',' ')));
+        card.append(link('View order','/shop/?order='+row.id));
+        container.append(card);
+    }
+}
+
+async function load(){
+    await loadDownloads();
+    if(!version)return;
+    const addresses=await api('/api/account/addresses');
+    for(const a of addresses)billing.add(new Option([a.label,a.line1,a.province].join(', '),a.id));
+    form.hidden=false;
+    form.querySelector('button').disabled=!addresses.length;
+    if(!addresses.length)show('Add a Canadian billing address before reviewing the license.');
+}
+
+form.addEventListener('change',()=>panel.replaceChildren());
+formAction(form,async()=>{
+    const address=billing.value;
+    const endpoint='/api/studio/versions/'+encodeURIComponent(version)+'/digital';
+    panel.replaceChildren();
+    const reviewed=await api(endpoint+'?'+new URLSearchParams({billing:address}));
+    if(address!==billing.value)return;
+    if(attempt?.quote_version!==reviewed.quote_version){
+        attempt={key:crypto.randomUUID(),billing:address,quote_version:reviewed.quote_version};
+    }
+    const input=attempt;
+    const {quote}=reviewed;
+    panel.replaceChildren(node('h2',quote.offer.title),
+        node('p',quote.offer.license+' license · '+quote.offer.max_downloads+' downloads within '+quote.offer.entitlement_days+' days of payment'),
+        node('p',quote.offer.license_terms),node('p','Tax '+money(quote.tax_cents)),node('p','Total '+money(quote.total_cents)),
+        button('Accept license and place order',async()=>{
+            const placed=await api(endpoint,{method:'POST',body:input});
+            location.assign('/shop/?order='+placed.id);
+        }));
+});
+load().catch(error=>show(error.message,true));

@@ -118,11 +118,21 @@ async function openProject(item){
         const digital=node('details');
         digital.append(node('summary','Digital eligibility'),quickForm([
             ['enabled','checkbox'],['price_cents','number'],controls('license',['personal','commercial']),
-            ['max_downloads','number'],['entitlement_days','number'],
+            ['max_downloads','number'],['entitlement_days','number'],['license_terms','textarea'],
         ],async body=>{
             await api(root+'/versions/'+version.id+'/digital',{method:'POST',body});
             show('Digital eligibility saved.');
-        },'Save digital policy',{enabled:false,price_cents:0,max_downloads:1,entitlement_days:30}));
+        },'Save digital policy',version.digital_configuration??{enabled:false,price_cents:0,max_downloads:1,entitlement_days:30}));
+        const uploadDeliverable=node('form');
+        const [deliverableLabel,deliverable]=input('Private licensed GLB','file',{accept:'.glb',required:true});
+        const deliverableSubmit=node('button','Upload licensed deliverable');
+        deliverableSubmit.type='submit';
+        uploadDeliverable.append(deliverableLabel,deliverableSubmit);
+        formAction(uploadDeliverable,async()=>{
+            await api(root+'/versions/'+version.id+'/digital-deliverable',{method:'PUT',file:deliverable.files[0]});
+            show('Private licensed deliverable saved.');
+        });
+        digital.append(uploadDeliverable);
         card.append(digital);area.append(card);
     }
     for(const req of project.requests){
@@ -132,7 +142,21 @@ async function openProject(item){
             ['staff_id','text'],['note','textarea'],
         ],async body=>{await api(root+'/services/'+req.id+'/assign',{method:'POST',body});await refreshProject();},
         'Assign designer and save internal note',{staff_id:req.assigned_to,note:req.private_note}));
-        if(['requested','assigned','changes','quoted'].includes(req.state)){
+        if(['requested','assigned','changes','quoted'].includes(req.state)&&req.kind==='professional'){
+            block.append(quickForm([
+                ['consultation','checkbox'],['fixed','checkbox'],['hours','number'],['revisions','number'],
+                ['deposit_cents','number'],['note','textarea'],['days','number'],
+            ],async data=>{
+                await api(root+'/services/'+req.id+'/quote',{method:'POST',body:{
+                    cents:0,note:data.note,days:data.days,fees:{
+                        consultation:data.consultation,fixed:data.fixed,hours:data.hours??0,
+                        revisions:data.revisions??0,deposit_cents:data.deposit_cents??0,
+                    },
+                }});
+                await refreshProject();
+            },'Issue professional design quote',{days:14,hours:0,revisions:0,deposit_cents:0}));
+        }
+        if(['requested','assigned','changes','quoted'].includes(req.state)&&req.kind!=='professional'){
             block.append(quickForm([['cents','number'],['note','textarea'],['days','number'],['version','text']],
                 async body=>{await api(root+'/services/'+req.id+'/quote',{method:'POST',body});await refreshProject();},
                 'Issue quotation',{days:14,version:req.version_id??project.active_version}));

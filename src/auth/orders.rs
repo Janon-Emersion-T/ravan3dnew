@@ -49,7 +49,7 @@ pub(super) async fn order_detail(
             'id', o.id, 'status', o.status, 'currency', o.currency, 'payment_method', o.payment_method,
             'delivery_method', o.delivery_method, 'subtotal_cents', o.subtotal_cents,
             'tax_cents', o.tax_cents, 'total_cents', o.total_cents, 'location', o.location,
-            'shipping_cents',o.shipping_cents,'delivery',o.delivery_snapshot,
+            'shipping_cents',o.shipping_cents,'delivery',o.delivery_snapshot,'design_stage',o.design_stage,
             'shipment',(SELECT to_jsonb(s)-'order_id' FROM commerce_shipments s WHERE s.order_id=o.id),
             'instructions', CASE WHEN o.payment_method='stripe' AND o.delivery_method<>'collection' THEN '' ELSE o.instructions END, 'expires_at', o.expires_at, 'created_at', o.created_at,
             'items', coalesce((
@@ -250,6 +250,8 @@ pub(super) async fn set_status(
     }
     if status == "paid" {
         studio::credit_sales::account_paid_order(tx, id).await?;
+        studio::digital_sales::account_paid_order(tx, id).await?;
+        payments::tax_ledger::queue_sale(tx, id).await?;
     }
     sqlx::query("UPDATE commerce_orders SET status = $2, updated_at = now() WHERE id = $1")
         .bind(id)
@@ -317,6 +319,9 @@ pub(crate) async fn worker(db: PgPool) {
         timer.tick().await;
         if delivery::clear_expired_checks(&db).await.is_err() {
             eprintln!("Expired delivery tax verification cleanup failed");
+        }
+        if payments::tax_ledger::process_due(&db).await.is_err() {
+            eprintln!("Stripe Tax queue processing failed");
         }
         if payments::reconcile_due(&db).await.is_err() {
             eprintln!("Stripe payment reconciliation failed");

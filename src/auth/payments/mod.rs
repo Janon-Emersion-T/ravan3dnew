@@ -10,6 +10,7 @@ use sqlx::{FromRow, Postgres, Transaction};
 pub(super) mod refunds;
 mod stripe;
 pub(super) mod tax;
+pub(super) mod tax_ledger;
 
 const GATEWAY: Error = Error(
     StatusCode::BAD_GATEWAY,
@@ -477,6 +478,7 @@ pub(super) fn routes() -> Router<PgPool> {
             get(inspect).post(reconcile),
         )
         .merge(refunds::routes())
+        .merge(tax_ledger::routes())
 }
 
 #[cfg(test)]

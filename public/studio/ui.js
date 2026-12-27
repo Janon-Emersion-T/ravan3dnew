@@ -51,7 +51,9 @@ export async function api(path, {method='GET', body, file, signal} = {}) {
     }
     if (!response.ok) {
         const result = await response.json().catch(() => ({}));
-        throw new Error(result.error ?? ('Studio request failed (' + response.status + ').'));
+        const error=new Error(result.error ?? ('Studio request failed (' + response.status + ').'));
+        error.status=response.status;
+        throw error;
     }
     return response.status === 204 ? null : response.json();
 }

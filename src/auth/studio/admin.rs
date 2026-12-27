@@ -530,6 +530,7 @@ struct Quote {
     note: String,
     days: i32,
     version: Option<Uuid>,
+    fees: Option<design_payments::Fees>,
 }
 async fn quote(
     State(db): State<PgPool>,
@@ -566,20 +567,29 @@ async fn quote(
         }
         None
     };
+    let (amount, deposit, fees) = if let Some(fees) = input.fees {
+        if kind != "professional" {
+            return Err(bad());
+        }
+        design_payments::charges(&mut tx, fees).await?
+    } else {
+        (input.cents, 0, Value::Null)
+    };
     let record = json!({"title":title,"project":project,"kind":kind,"version":version,"specification":parse(&snapshot)?,
-        "geometry":geometry.as_deref().map(parse).transpose()?,"amount_cents":input.cents,"currency":"CAD"});
+        "geometry":geometry.as_deref().map(parse).transpose()?,"amount_cents":amount,"currency":"CAD","fees":fees});
     let quote = Uuid::new_v4();
     sqlx::query(
-        "INSERT INTO studio_quotes(id,request_id,actor,snapshot,amount_cents,note,expires_at)
-         VALUES($1,$2,$3,$4::jsonb,$5,$6,now()+make_interval(days=>$7))",
+        "INSERT INTO studio_quotes(id,request_id,actor,snapshot,amount_cents,note,expires_at,deposit_cents)
+         VALUES($1,$2,$3,$4::jsonb,$5,$6,now()+make_interval(days=>$7),$8)",
     )
     .bind(quote)
     .bind(id)
     .bind(actor)
     .bind(encode(&record)?)
-    .bind(input.cents)
+    .bind(amount)
     .bind(note)
     .bind(input.days)
+    .bind(deposit)
     .execute(&mut *tx)
     .await?;
     sqlx::query("UPDATE studio_service_requests SET state='quoted',version_id=$2 WHERE id=$1")
@@ -600,7 +610,7 @@ async fn quote(
         &mut tx,
         actor,
         "studio.quotation",
-        json!({"request":id,"quote":quote,"amount_cents":input.cents}),
+        json!({"request":id,"quote":quote,"amount_cents":amount,"deposit_cents":deposit}),
     )
     .await?;
     tx.commit().await?;
@@ -715,6 +725,8 @@ struct Digital {
     enabled: bool,
     price_cents: i64,
     license: String,
+    #[serde(default)]
+    license_terms: String,
     max_downloads: i32,
     entitlement_days: i32,
 }
@@ -735,14 +747,15 @@ async fn digital(
     .fetch_optional(&mut *tx)
     .await?
     .ok_or(MISSING)?;
+    let terms = clean(&input.license_terms, 4000, !input.enabled)?;
     let inserted=sqlx::query(
-        "INSERT INTO studio_digital_policies(version_id,enabled,price_cents,license,max_downloads,entitlement_days)
-         SELECT id,$2,$3,$4,$5,$6 FROM studio_versions WHERE id=$1
+        "INSERT INTO studio_digital_policies(version_id,enabled,price_cents,license,max_downloads,entitlement_days,license_terms)
+         SELECT id,$2,$3,$4,$5,$6,$7 FROM studio_versions WHERE id=$1
           AND (NOT $2 OR (SELECT decision FROM studio_reviews WHERE version_id=$1 ORDER BY id DESC LIMIT 1)='approved')
          ON CONFLICT(version_id) DO UPDATE SET enabled=EXCLUDED.enabled,price_cents=EXCLUDED.price_cents,
-            license=EXCLUDED.license,max_downloads=EXCLUDED.max_downloads,entitlement_days=EXCLUDED.entitlement_days",
+            license=EXCLUDED.license,max_downloads=EXCLUDED.max_downloads,entitlement_days=EXCLUDED.entitlement_days,license_terms=EXCLUDED.license_terms",
     ).bind(version).bind(input.enabled).bind(input.price_cents).bind(input.license)
-        .bind(input.max_downloads).bind(input.entitlement_days).execute(&mut *tx).await.map_err(admin_input)?;
+        .bind(input.max_downloads).bind(input.entitlement_days).bind(terms).execute(&mut *tx).await.map_err(admin_input)?;
     if inserted.rows_affected() != 1 {
         return Err(CHANGED);
     }

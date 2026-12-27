@@ -57,8 +57,8 @@ async fn quote(tx: &mut Tx<'_>, user: Uuid, choice: Selection) -> Result<Quote> 
     .ok_or(MISSING)?;
     let billing = addresses::address(tx, user, choice.billing).await?;
     let tax_basis_points: i32 = sqlx::query_scalar(
-        "SELECT basis_points FROM studio_credit_tax_rules
-        WHERE province=$1::ca_province FOR SHARE",
+        "SELECT basis_points FROM studio_service_tax_rules
+        WHERE service='credits' AND province=$1::ca_province FOR SHARE",
     )
     .bind(&billing.province)
     .fetch_optional(&mut **tx)
@@ -225,7 +225,8 @@ pub(in crate::auth) async fn hold_for_refund(
         return Ok(());
     };
     cost::policy_lock(tx).await?;
-    let available:bool=sqlx::query_scalar("SELECT NOT EXISTS(SELECT 1 FROM studio_jobs WHERE grant_id=$1 AND credit_state<>'released')")
+    let available:bool=sqlx::query_scalar("SELECT NOT EXISTS(SELECT 1 FROM studio_job_credit_allocations a JOIN studio_jobs j ON j.id=a.job_id
+        WHERE a.grant_id=$1 AND j.credit_state<>'released')")
         .bind(grant).fetch_one(&mut **tx).await?;
     if !available || amount != total {
         return Err(Error(
@@ -261,7 +262,7 @@ async fn admin_listing(State(db): State<PgPool>, h: HeaderMap) -> Result<Respons
     staff::permission(&db, &h, "studio.sell_credits").await?;
     let raw:String=sqlx::query_scalar("SELECT jsonb_build_object(
         'packages',(SELECT coalesce(jsonb_agg(to_jsonb(p)-'configured_by' ORDER BY name,id),'[]') FROM studio_credit_packages p),
-        'tax_rules',(SELECT coalesce(jsonb_agg(to_jsonb(t) ORDER BY province),'[]') FROM studio_credit_tax_rules t)
+        'tax_rules',(SELECT coalesce(jsonb_agg(to_jsonb(t)-'service' ORDER BY province),'[]') FROM studio_service_tax_rules t WHERE service='credits')
         )::text").fetch_one(&db).await?;
     Ok(private(parse(&raw)?))
 }
@@ -318,8 +319,8 @@ async fn save_tax(
     }
     let mut tx = db.begin().await?;
     sqlx::query(
-        "INSERT INTO studio_credit_tax_rules(province,basis_points) VALUES($1::ca_province,$2)
-        ON CONFLICT(province) DO UPDATE SET basis_points=excluded.basis_points",
+        "INSERT INTO studio_service_tax_rules(service,province,basis_points) VALUES('credits',$1::ca_province,$2)
+        ON CONFLICT(service,province) DO UPDATE SET basis_points=excluded.basis_points",
     )
     .bind(&rule.province)
     .bind(rule.basis_points)
@@ -388,7 +389,7 @@ async fn paid_credits_issue_once_and_refund_hold_prevents_spending(pool: PgPool)
     let mut tx = pool.begin().await.unwrap();
     assert!(quote(&mut tx, user, choice()).await.is_err());
     tx.rollback().await.unwrap();
-    sqlx::query("INSERT INTO studio_credit_tax_rules VALUES('ON',1300)")
+    sqlx::query("INSERT INTO studio_service_tax_rules(province,basis_points) VALUES('ON',1300)")
         .execute(&pool)
         .await
         .unwrap();

@@ -225,6 +225,11 @@
                 orderPane.append(element('h3','Delivery address'),element('p',
                     [address.recipient,address.line1,address.line2,address.city,address.province,address.postal_code].filter(Boolean).join(', ')));
             }
+            if(order.delivery_method==='studio_digital'){
+                const downloads=element('a','Open licensed downloads');
+                downloads.href='/studio/digital/';
+                orderPane.append(downloads);
+            }
             if(order.shipment){
                 orderPane.append(element('p',order.shipment.carrier+' · '+order.shipment.tracking_number));
                 if(order.shipment.tracking_url){

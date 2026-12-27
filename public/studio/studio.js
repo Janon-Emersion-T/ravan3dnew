@@ -4,6 +4,7 @@ const root = '/api/studio';
 const path = (id,sub='') => root + '/projects/' + id + sub;
 let config, current, page=1, selecting, viewing, poll, search, editDirty=false;
 let generateKey = crypto.randomUUID();
+let generationAttempt;
 let conversationKey = crypto.randomUUID();
 const units = { metric:1, imperial:25.4 };
 const mainFields = [
@@ -115,6 +116,7 @@ async function select(id,userAction=false){
             $('conversation').reset();
             $('generate').reset();
             generateKey=crypto.randomUUID();
+            generationAttempt=undefined;
         }
         current=project;
         if(userAction){
@@ -242,6 +244,8 @@ function versions(project){
             const geo=version.geometry;
             entry.append(node('p',geo.triangles+' triangles · '+geo.dimensions.map(n=>Number(n.toFixed(2))).join(' × ')+' '+geo.coordinate_units));
         }
+        if(version.digital)entry.append(link('Review digital license · '+money(version.digital.price_cents),
+            '/studio/digital/?version='+encodeURIComponent(version.id)));
         if(version.review?.note) entry.append(node('p',version.review.note));
         if(version.can_preview) entry.append(button('Preview',async()=>{
             await preview(path(project.id,'/files/'+version.file_id),
@@ -303,6 +307,21 @@ function services(project){
                 }));
             }
         }
+        if(quote.fees){
+            const items=node('ul');
+            for(const [amount,label] of [
+                [quote.fees.consultation_cents,'Consultation'],
+                [quote.fees.fixed_cents,'Fixed design fee'],
+                [quote.fees.hourly_total_cents,quote.fees.hours+' design hours'],
+                [quote.fees.revision_total_cents,quote.fees.revisions+' revisions'],
+                [quote.fees.minimum_adjustment_cents,'Minimum fee adjustment'],
+            ])if(amount>0)items.append(node('li',label+' '+money(amount)));
+            record.append(items);
+        }
+        if(quote.deposit_cents>0)record.append(node('p','Deposit '+money(quote.deposit_cents)));
+        if(quote.decision==='accepted'&&request.kind==='professional'&&quote.amount_cents>0){
+            record.append(link('Review design payment','/studio/design-payment/?quote='+encodeURIComponent(quote.id)));
+        }
         if(quote.decision==='accepted'&&request.kind==='manufacturing')record.append(button('Review collection order',async()=>{
             const checkout=root+'/quotes/'+quote.id+'/collection';
             const price=await api(checkout);
@@ -362,7 +381,7 @@ $('project-filter').onchange=()=>{page=1;list().catch(e=>show(e.message));};
 $('project-search').oninput=()=>{clearTimeout(search);search=setTimeout(()=>{page=1;list().catch(e=>show(e.message));},240);};
 $('specification').oninput=()=>{editDirty=true;};
 $('generation-method').onchange=()=>buildViews(current);
-$('generate').oninput=()=>{generateKey=crypto.randomUUID();};
+$('generate').oninput=()=>{generateKey=crypto.randomUUID();generationAttempt=undefined;};
 $('conversation').oninput=()=>{conversationKey=crypto.randomUUID();};
 
 const launch=new URLSearchParams(location.search);
@@ -400,11 +419,28 @@ formAction($('generate'),async form=>{
     if(editDirty)throw new Error('Save the specification before generating.');
     const operation=form.elements.operation.value;
     const references=[...$('views').querySelectorAll('select')].filter(s=>s.value).map(s=>({id:s.value,view:s.name==='reference'?'front':s.name}));
-    await api(path(current.id,'/generate'),{method:'POST',body:{
-        id:generateKey,revision:current.revision,operation,prompt:form.elements.generation_prompt.value,
-        references,confirmed:form.elements.confirmed.checked,repeat:form.elements.repeat.checked
-    }});
+    const project=current.id;
+    const revision=current.revision;
+    const key=generateKey;
+    if(generationAttempt?.id!==key||generationAttempt.revision!==revision){
+        const prices=await api(root+'/generation-prices');
+        if(current?.id!==project||current.revision!==revision||generateKey!==key)return;
+        const repeat=form.elements.repeat.checked;
+        const authorizedUnits=prices.free>0?0:prices.prices[repeat?'regeneration':operation];
+        if(authorizedUnits>prices.granted)throw new Error('You do not have enough generation credits for this operation.');
+        if(authorizedUnits>0&&!confirm('Use '+authorizedUnits+' generation credits?'))return;
+        generationAttempt={id:key,revision,operation,prompt:form.elements.generation_prompt.value,
+            references,confirmed:form.elements.confirmed.checked,repeat,authorized_units:authorizedUnits};
+    }
+    try{
+        await api(path(project,'/generate'),{method:'POST',body:generationAttempt});
+    }catch(error){
+        if(generationAttempt?.id===key&&error.status>=400&&error.status<500)generationAttempt=undefined;
+        throw error;
+    }
+    if(current?.id!==project||generateKey!==key)return;
     form.elements.confirmed.checked=false;form.elements.repeat.checked=false;generateKey=crypto.randomUUID();
+    generationAttempt=undefined;
     await refresh();show('Generation queued.');
 });
 formAction($('notification-preferences'),async form=>{

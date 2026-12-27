@@ -133,6 +133,9 @@ async function chromium(customer, staff, project) {
         await cdp('Page.navigate', { url: app.origin + '/studio/credits/' });
         await waitFor("document.getElementById('package')?.textContent.includes('Five test generations')");
         await waitFor("document.documentElement.scrollWidth <= 390");
+        await cdp('Page.navigate', { url: app.origin + '/studio/digital/' });
+        await waitFor("document.getElementById('downloads')?.textContent.includes('Access suspended')");
+        await waitFor("document.documentElement.scrollWidth <= 390");
         await setSession(staff);
         await cdp('Emulation.clearDeviceMetricsOverride');
         await cdp('Page.navigate', { url: app.origin + '/admin/studio/' });
@@ -262,6 +265,77 @@ async function paidCredits(customer,stranger,staff){
     console.log('Credit sale smoke passed for verified issuance, duplicate payment and refund revocation.');
 }
 
+async function studioServiceSales(customer,stranger,staff,request,project,version,file){
+    const cookie=customer.cookie;
+    const admin=staff.cookie;
+    const billing=(await call('/api/account/addresses',{cookie})).result[0].id;
+    const config=(await call('/api/admin/studio/configuration',{cookie:admin})).result;
+    await call('/api/admin/studio/professional-policy',{cookie:admin,method:'POST',status:204,body:{
+        ...config.professional_policy,consultation_cents:1000,hourly_cents:1500,revision_cents:500,minimum_cents:0
+    }});
+    for(const mode of ['', '?scope=digital']){
+        await call('/api/admin/studio/design-taxes'+mode,{cookie:admin,method:'POST',status:204,body:{province:'ON',basis_points:1300}});
+    }
+    const quoted=(await call('/api/admin/studio/services/'+request+'/quote',{cookie:admin,method:'POST',body:{
+        cents:0,days:14,note:'Fixture professional fee schedule',
+        fees:{consultation:true,fixed:false,hours:2,revisions:1,deposit_cents:1001}
+    }})).result;
+    const quotePath='/api/studio/quotes/'+quoted.id;
+    await call(quotePath+'/decision',{cookie,method:'POST',status:204,body:{decision:'accepted'}});
+    const review=(await call(quotePath+'/design?billing='+billing,{cookie})).result;
+    assert.equal(review.terms.subtotal_cents,1001);
+    assert.equal(review.terms.total_cents,1131);
+    await call(quotePath+'/design?billing='+billing,{cookie:stranger.cookie,status:404});
+    const deposit=(await call(quotePath+'/design',{cookie,method:'POST',body:{
+        key:randomUUID(),billing,quote_version:review.quote_version
+    }})).result.id;
+    const waiting=(await call(quotePath+'/design',{cookie})).result;
+    assert.equal(waiting.order_id,deposit);
+    await call('/api/admin/orders/'+deposit,{cookie:admin,method:'POST',status:204,body:'confirm_payment'});
+    const after=(await call(quotePath+'/design',{cookie})).result;
+    assert.equal(after.terms.stage,'balance');
+    assert.equal(after.terms.tax_cents,455);
+    const payment=(await call(quotePath+'/design',{cookie,method:'POST',body:{
+        key:randomUUID(),billing:null,quote_version:after.quote_version
+    }})).result.id;
+    await call('/api/admin/orders/'+deposit+'/refunds',{cookie:admin,method:'POST',status:409,body:{
+        key:randomUUID(),amount_cents:1131,reason:'Fixture blocked deposit refund',manual_returned:true
+    }});
+    await call('/api/admin/orders/'+payment,{cookie:admin,method:'POST',status:204,body:'confirm_payment'});
+    console.log('Professional design smoke passed for itemized fees and deposit-to-balance conversion.');
+
+    const op='/api/admin/studio/versions/'+version;
+    await call(op+'/digital',{cookie:admin,method:'POST',status:204,body:{
+        enabled:true,price_cents:2000,license:'personal',max_downloads:1,entitlement_days:30,license_terms:'Fixture personal-use license.'
+    }});
+    const content=Buffer.from(sql("SELECT encode(contents,'hex') FROM studio_files WHERE id='"+file+"'"),'hex');
+    const artifact=(await call(op+'/digital-deliverable',{cookie:admin,method:'PUT',file:{name:'fixture.glb',bytes:content}})).result;
+    assert.equal(artifact.saved,true);
+    const artifactId=sql("SELECT artifact_id FROM studio_digital_policies WHERE version_id='"+version+"'");
+    await call('/api/studio/projects/'+project+'/files/'+artifactId,{cookie,status:404});
+    const digital='/api/studio/versions/'+version+'/digital';
+    await call(digital+'?billing='+billing,{cookie:stranger.cookie,status:404});
+    const digitalReview=(await call(digital+'?billing='+billing,{cookie})).result;
+    assert.equal(digitalReview.quote.offer.artifact_id,undefined);
+    assert.equal(digitalReview.quote.offer.license_terms,'Fixture personal-use license.');
+    const digitalOrder=(await call(digital,{cookie,method:'POST',body:{key:randomUUID(),billing,quote_version:digitalReview.quote_version}})).result.id;
+    const download='/api/studio/digital/downloads/'+digitalOrder;
+    await call(download,{cookie,method:'POST',status:404,body:{}});
+    await call('/api/admin/orders/'+digitalOrder,{cookie:admin,method:'POST',status:204,body:'confirm_payment'});
+    await call(download,{cookie:stranger.cookie,method:'POST',status:404,body:{}});
+    const fetchDownload=()=>fetch(new URL(download,app),{method:'POST',headers:{Origin:app.origin,Cookie:cookie}});
+    const responses=await Promise.all([fetchDownload(),fetchDownload()]);
+    assert.deepEqual(responses.map(r=>r.status).sort(),[200,404]);
+    const delivered=responses.find(r=>r.ok);
+    assert.deepEqual(Buffer.from(await delivered.arrayBuffer()),content);
+    await call('/api/admin/orders/'+digitalOrder+'/refunds',{cookie:admin,method:'POST',status:204,body:{
+        key:randomUUID(),amount_cents:2260,reason:'Fixture digital refund',manual_returned:true
+    }});
+    const history=(await call('/api/studio/digital/downloads',{cookie})).result;
+    assert.equal(history.find(row=>row.id===digitalOrder).revoked,true);
+    console.log('Digital sales smoke passed for payment gating, ownership, concurrent download cap and refund revocation.');
+}
+
 async function recoveryAccount(user) {
     await call('/api/auth/forgot', { method: 'POST', body: { email: user.email }, status: 202 });
     const message = sql("SELECT body FROM email_outbox WHERE recipient='" + user.email
@@ -349,7 +423,7 @@ async function main() {
     const { result: upload } = await call(path + '/files', { cookie, method: 'PUT', file: { name: 'tray.obj', bytes: mesh } });
     await call(path + '/files/' + upload.id, { cookie: stranger.cookie, status: 404 });
     await call(path + '/files/' + upload.id, { cookie });
-    await call(path + '/services', { cookie, method: 'POST', body: { kind: 'professional' } });
+    const {result:professional}=await call(path + '/services', { cookie, method: 'POST', body: { kind: 'professional' } });
     await call(path + '/message', { cookie, method: 'POST', status: 204, body: { body: 'Can a designer check the fit?' } });
     await call('/api/admin/studio/projects/' + created.id + '/message', { cookie: admin, method: 'POST', status: 204,
         body: { body: 'We can check the fit before printing.' } });
@@ -445,6 +519,7 @@ async function main() {
     assert.equal((await call('/api/studio',{cookie})).result.free,25);
     await canadianDelivery(customer,stranger,staff,product);
     await paidCredits(customer,stranger,staff);
+    await studioServiceSales(customer,stranger,staff,professional.id,created.id,upload.version,upload.id);
     const { result: disposable } = await call('/api/studio/projects', { cookie, method: 'POST', body: { title: 'Disposable', method: 'text' } });
     await call('/api/studio/projects/' + disposable.id + '/state', { cookie, method: 'PATCH', status: 204, body: { state: 'deleted' } });
     await call('/api/studio/projects/' + disposable.id, { cookie, status: 404 });

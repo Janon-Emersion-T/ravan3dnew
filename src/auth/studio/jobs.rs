@@ -19,6 +19,7 @@ struct Generate {
     confirmed: bool,
     #[serde(default)]
     repeat: bool,
+    authorized_units: Option<i32>,
     #[serde(skip)]
     automatic: bool,
 }
@@ -111,6 +112,7 @@ pub(super) async fn auto_enqueue(
             references: Vec::new(),
             confirmed: true,
             repeat: false,
+            authorized_units: Some(0),
             automatic: true,
         },
     )
@@ -203,13 +205,37 @@ async fn enqueue(db: &PgPool, user: Uuid, project: Uuid, input: Generate) -> Res
             "The Studio queue, project or account limit was reached",
         ));
     }
-    let grant = cost::choose_credit(&mut tx, user).await?;
-    if input.automatic && grant.is_some() {
+    let (free, available) = cost::allowance(&mut tx, user).await?;
+    let price_operation = if input.repeat {
+        "regeneration"
+    } else {
+        input.operation.as_str()
+    };
+    let charge = if free > 0 {
+        0
+    } else {
+        generation_prices::units(&mut tx, user, price_operation).await?
+    };
+    if input.automatic && charge > 0 {
         return Err(Error(
             StatusCode::PAYMENT_REQUIRED,
             "Automatic generation requires a free allowance",
         ));
     }
+    if i64::from(charge) > available {
+        return Err(Error(
+            StatusCode::PAYMENT_REQUIRED,
+            "You do not have enough generation credits for this operation",
+        ));
+    }
+    if input.authorized_units.unwrap_or(0) != charge {
+        return Err(Error(
+            StatusCode::CONFLICT,
+            "The generation credit charge changed. Review the price and confirm again",
+        ));
+    }
+    let allocations = cost::allocate(&mut tx, user, charge).await?;
+    let grant = allocations.first().map(|(id, _)| *id);
     let usage = Uuid::new_v4();
     let safety = Uuid::new_v4();
     cost::reserve(
@@ -242,6 +268,10 @@ async fn enqueue(db: &PgPool, user: Uuid, project: Uuid, input: Generate) -> Res
     .bind(encode(&snapshot)?)
     .execute(&mut *tx)
     .await?;
+    for (grant, units) in allocations {
+        sqlx::query("INSERT INTO studio_job_credit_allocations(job_id,grant_id,credit_units) VALUES($1,$2,$3)")
+            .bind(input.id).bind(grant).bind(units).execute(&mut *tx).await?;
+    }
     cost::credit(&mut tx, input.id, "reserve", None, None).await?;
     notify(
         &mut tx,

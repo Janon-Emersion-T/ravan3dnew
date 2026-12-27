@@ -86,7 +86,9 @@ async function showOrder(id) {
             element('h3', order.id),
             element('p', statuses[order.status] + ' · ' + money(order.total_cents)),
             element('p', order.delivery_method==='shipping'?'Delivery '+money(order.shipping_cents):
-                order.delivery_method==='studio_credits'?'Generation credit purchase':'Collection '+order.location),
+                order.delivery_method==='studio_credits'?'Generation credit purchase':
+                order.delivery_method==='studio_design'?'Professional design '+order.design_stage:
+                order.delivery_method==='studio_digital'?'Digital model purchase':'Collection '+order.location),
             items,
         );
         const actions = order.status === 'awaiting_payment'
@@ -112,6 +114,7 @@ async function showOrder(id) {
         detail.hidden = false;
         if (order.delivery) showShipment(order,detail);
         if (order.payment_method === 'stripe' && order.can_reconcile) await showStripe(id, detail);
+        if (order.delivery?.stripe_tax_calculation && order.can_reconcile) await showStripeTax(id,detail);
         showRefunds(order, detail);
     } catch (error) {
         $('orders-status').textContent = error.message;
@@ -234,7 +237,7 @@ function showRefunds(order, detail) {
     const amountLabel = element('label', 'Refund amount in CAD');
     const amount = element('input');
     Object.assign(amount, {type:'number', required:true, min:'0.01', max:(remaining/100).toFixed(2), step:'0.01', value:(remaining/100).toFixed(2)});
-    if(order.delivery_method==='studio_credits')amount.readOnly=true;
+    if(['studio_credits','studio_digital'].includes(order.delivery_method)||order.design_stage==='deposit')amount.readOnly=true;
     amountLabel.append(amount);
     const reasonLabel = element('label', 'Reason');
     const reason = element('input');
@@ -268,6 +271,44 @@ function showRefunds(order, detail) {
         } finally { button.disabled = false; }
     });
     section.append(form);
+}
+
+async function showStripeTax(id,detail){
+    const section=element('section');
+    section.append(element('h4','Stripe Tax ledger'));
+    detail.append(section);
+    const endpoint='/orders/'+id+'/stripe-tax';
+    try{
+        const records=await api(endpoint);
+        if(!records.length)section.append(element('p','The tax record is queued after payment confirmation.'));
+        for(const record of records){
+            section.append(element('p',(record.refund_id?'Refund reversal':'Sale')+' · '
+                +money(record.gross_cents)+' · '+record.state));
+            if(record.provider_id) {
+                section.append(element('p',record.provider_id+' · Tax '+money(record.tax_cents)));
+                continue;
+            }
+            const form=element('form');
+            const label=element('label','Verified Stripe Tax transaction ID');
+            const field=element('input');
+            field.required=true;
+            field.pattern='tax_[A-Za-z0-9]+';
+            field.maxLength=184;
+            label.append(field);
+            const submit=element('button','Reconcile tax record');
+            form.append(label,submit);
+            section.append(form);
+            form.addEventListener('submit',async event=>{
+                event.preventDefault();
+                submit.disabled=true;
+                try{
+                    await api(endpoint+'/'+record.id,{provider_id:field.value.trim()});
+                    await showOrder(id);
+                }catch(error){$('orders-status').textContent=error.message;}
+                finally{submit.disabled=false;}
+            });
+        }
+    }catch(error){section.append(element('p',error.message));}
 }
 
 async function showStripe(id, detail) {

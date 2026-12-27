@@ -135,8 +135,9 @@ pub(super) async fn allowance(tx: &mut Tx<'_>, user: Uuid) -> Result<(i64, i64)>
                 (SELECT count(*) FROM studio_jobs j WHERE j.user_id=$1 AND j.grant_id IS NULL
                    AND j.credit_state<>'released' AND (s.recurrence='once'
                       OR j.created_at>=date_trunc(nullif(s.recurrence,'once'),now(),'UTC')))),
-                coalesce((SELECT sum(greatest(g.amount-(SELECT count(*) FROM studio_jobs j
-                    WHERE j.grant_id=g.id AND j.credit_state<>'released'),0))::bigint
+                coalesce((SELECT sum(greatest(g.amount-(SELECT coalesce(sum(a.credit_units),0)
+                    FROM studio_job_credit_allocations a JOIN studio_jobs j ON j.id=a.job_id
+                    WHERE a.grant_id=g.id AND j.credit_state<>'released'),0))::bigint
                     FROM studio_credit_grants g WHERE g.user_id=$1 AND g.revoked_at IS NULL
                     AND (g.expires_at IS NULL OR g.expires_at>now())),0)
          FROM studio_settings s LEFT JOIN studio_customer_overrides c ON c.user_id=$1",
@@ -146,24 +147,36 @@ pub(super) async fn allowance(tx: &mut Tx<'_>, user: Uuid) -> Result<(i64, i64)>
     .await?)
 }
 
-pub(super) async fn choose_credit(tx: &mut Tx<'_>, user: Uuid) -> Result<Option<Uuid>> {
-    let (free, granted) = allowance(tx, user).await?;
-    if free > 0 {
-        return Ok(None);
+pub(super) async fn allocate(
+    tx: &mut Tx<'_>,
+    user: Uuid,
+    charged: i32,
+) -> Result<Vec<(Uuid, i32)>> {
+    if charged == 0 {
+        return Ok(Vec::new());
     }
-    if granted == 0 {
-        return Err(Error(
-            StatusCode::PAYMENT_REQUIRED,
-            "No generations remain. Request professional assistance or contact Ravan3D.",
-        ));
+    let grants:Vec<(Uuid,i64)>=sqlx::query_as(
+        "SELECT g.id,g.amount-(SELECT coalesce(sum(a.credit_units),0) FROM studio_job_credit_allocations a
+          JOIN studio_jobs j ON j.id=a.job_id WHERE a.grant_id=g.id AND j.credit_state<>'released')
+         FROM studio_credit_grants g WHERE g.user_id=$1 AND g.revoked_at IS NULL AND (g.expires_at IS NULL OR g.expires_at>now())
+         ORDER BY g.expires_at NULLS LAST,g.created_at,g.id"
+    ).bind(user).fetch_all(&mut **tx).await?;
+    let mut remaining = i64::from(charged);
+    let mut entries = Vec::new();
+    for (id, available) in grants {
+        let take = available.max(0).min(remaining);
+        if take > 0 {
+            entries.push((id, take as i32));
+            remaining -= take;
+        }
+        if remaining == 0 {
+            return Ok(entries);
+        }
     }
-    let grant: Uuid = sqlx::query_scalar(
-        "SELECT g.id FROM studio_credit_grants g WHERE g.user_id=$1 AND g.revoked_at IS NULL
-         AND (g.expires_at IS NULL OR g.expires_at>now())
-         AND g.amount>(SELECT count(*) FROM studio_jobs j WHERE j.grant_id=g.id AND j.credit_state<>'released')
-         ORDER BY g.expires_at NULLS LAST,g.created_at,g.id LIMIT 1",
-    ).bind(user).fetch_one(&mut **tx).await?;
-    Ok(Some(grant))
+    Err(Error(
+        StatusCode::PAYMENT_REQUIRED,
+        "You do not have enough generation credits for this operation",
+    ))
 }
 
 pub(super) async fn credit(

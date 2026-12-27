@@ -22,8 +22,8 @@ This matrix tracks the numbered consolidated brief. A partially delivered sectio
 | 10. Model version management | Incomplete | Model list, restore, dimension comparison and eligible deletion exist. Branching and richer comparisons remain open. |
 | 11. Generation allowance system | Incomplete | Free allowances and grants are reserved transactionally. Additional expiration and policy rules remain open. |
 | 12. Individual customer configuration | Incomplete | Individual free allowances, daily spending cap, grants and suspension exist. Service-specific prices and limits remain open. |
-| 13. Paid generation and credit purchases | Incomplete | Migration 0020 sells configurable credit packages through the shared orders. Verified payment grants credits once and unused full refunds revoke them. Public and customer-specific packages support independent prices. Per-operation prices remain open. |
-| 14. Unified payable architecture | Incomplete | The shared order and payable system covers catalog collection, shipping, Studio quotes, approved catalog customization quotes and paid credit packages. Standalone design fees, digital licenses and subscription billing remain open. |
+| 13. Paid generation and credit purchases | Incomplete | Migration 0020 sells configurable credit packages through the shared orders. Verified payment grants credits once and unused full refunds revoke them. Public and customer-specific packages support independent prices. Supported text, image, multiview and regeneration credit charges and customer overrides are implemented. Prices for additional provider operations still depend on those operations. |
+| 14. Unified payable architecture | Incomplete | The shared order and payable system covers catalog collection, shipping, Studio quotes, approved catalog customization quotes and paid credit packages. Professional design fees and project-owner digital licenses now use those same payments. Subscription billing remains open. |
 | 15. Payment gateway architecture | Incomplete | Hosted Stripe sandbox and cash on collection integrate with the existing order system. Other manual methods and method restrictions remain open. |
 | 16. Stripe integration | Incomplete | Signed Checkout events, idempotency, expiry, reconciliation and amount-based sandbox refunds are implemented. Live verification, disputes, subscriptions and other order types remain open. |
 | 17. Payment provider administration | Incomplete | Test toggle, connection check, per-order payment events and reconciliation use Commerce administration. Secrets are deployment-managed. In-app credential rotation and additional settings remain open. |
@@ -34,12 +34,12 @@ This matrix tracks the numbered consolidated brief. A partially delivered sectio
 | 22. Canadian address management | Incomplete | Canadian address book, default address and immutable shipping and billing snapshots are implemented. External street deliverability validation remains open. |
 | 23. Shipping configuration | Incomplete | Province and postal-prefix zones, manual carrier rates, weight-based rates and free-shipping thresholds are implemented. Carrier rating adapters and local delivery remain open. |
 | 24. Packaging and shipping weight | Incomplete | Configured outer dimensions, gross and dimensional weight, maximum loaded weight and multiple per-unit parcels are implemented. Package consolidation and product-specific packaging remain open. |
-| 25. Canadian tax calculation | Incomplete | Destination GST/HST/PST/QST rules, freight applicability and snapshots are implemented for physical catalog delivery. Optional Stripe sandbox Tax comparison is verified with a mock. Transaction posting, registrations and exemptions remain open. |
+| 25. Canadian tax calculation | Incomplete | Destination GST/HST/PST/QST rules, freight applicability and snapshots are implemented for physical catalog delivery. Optional Stripe sandbox Tax comparison is verified with a mock. Stripe sandbox posting and reversals now have an immutable local ledger and reconciliation. External sandbox verification, registration management and exemptions remain open. |
 | 26. Shipment management | Incomplete | Staff dispatch and mark paid orders delivered. Customers can see the carrier and tracking. Split shipments and carrier callbacks remain open. |
-| 27. Refund management | Incomplete | Migration 0016 adds cash and Stripe sandbox refund records, caps, history and reconciliation. Line-item and shipping amounts, tax adjustments, customer requests and approval chains remain open. |
+| 27. Refund management | Incomplete | Migration 0016 adds cash and Stripe sandbox refund records, caps, history and reconciliation. Successful Stripe-Tax-checked orders queue tax reversals, including partial adjustments. Line-item-specific refunds, customer requests and approval chains remain open. |
 | 28. Financial documents | Incomplete | Downloadable invoices, receipts, PDFs, numbering, branding and credit notes remain open. |
-| 29. Digital product configuration | Incomplete | Private Studio versions support digital eligibility policy. Digital listings and selling remain open. |
-| 30. Digital entitlements | Incomplete | Digital access entitlements, retention, licenses and controlled download accounting remain open. |
+| 29. Digital product configuration | Incomplete | Reviewed private versions can sell a configured digital license to the project owner. A public digital catalog remains open. |
+| 30. Digital entitlements | Incomplete | Owner-scoped entitlements use paid activation, immutable license terms, expiration, atomic download limits and refund suspension. Broader digital distribution remains open. |
 | 31. Dynamic membership tiers | Incomplete | Configurable membership tiers and benefits remain open. |
 | 32. Membership assignment | Incomplete | Membership assignment and override precedence remain open. |
 | 33. Stripe subscriptions | Incomplete | Stripe subscriptions and subscription webhooks remain open. |
@@ -91,7 +91,7 @@ This matrix tracks the numbered consolidated brief. A partially delivered sectio
 | 79. Dynamic service controls | Incomplete | Database-backed Studio availability and isolated Stripe availability exist. Cross-platform controls remain open. |
 | 80. Background job reliability | Incomplete | Persistent Studio generation, expiry and known Stripe Session reconciliation exist. Generalized job control remains open. |
 | 81. Storage management | Incomplete | Private project files, version deletion and retention exist. Expanded storage administration remains open. |
-| 82. Database migrations | Incomplete | Migrations 0014–0020 tested locally. Migrations for remaining domain features remain open. |
+| 82. Database migrations | Incomplete | Migrations 0014–0024 tested locally. Migrations for remaining domain features remain open. |
 | 83. Backend organization | Incomplete | Payments, Stripe adapter and refunds are separate modules. Remaining platform modules remain open. |
 | 84. Future mobile compatibility | Incomplete | Existing JSON interfaces and responsive frontend are preserved. Formal mobile API versioning remains open. |
 | 85. Performance optimization | Incomplete | Existing pagination and lazy preview rendering retained. Comprehensive performance profiling remains open. |
@@ -116,8 +116,9 @@ This matrix tracks the numbered consolidated brief. A partially delivered sectio
 
 ## Resume order
 
-- Finish Stripe Tax transaction posting and reversals, service tax configuration, carrier and packaging extensions.
-- Continue the unified payable work with professional design fees and digital entitlements. Add operation-specific regeneration pricing and customer overrides to the existing credit ledger before moving to subscriptions and promotions.
+- Start membership tiers and assignment, then Stripe subscription lifecycle and recurring allowance grants in the existing credit ledger.
+- Continue with promotion redemption and manufacturing configuration. Complete public digital product listings and add pricing for additional Tripo operations as their processing workflow is implemented.
+- Verify the Stripe Tax journal and reversals against a configured external sandbox. External sandbox verification is independent of remaining application work.
 
 ## End-to-end acceptance
 
@@ -126,9 +127,9 @@ This matrix tracks the numbered consolidated brief. A partially delivered sectio
 | 1. Standard physical product | Catalog cart and cash-on-collection regressions pass. Hosted Stripe Checkout is covered by a loopback provider. External Stripe sandbox confirmation remains open. |
 | 2. Customized catalog product | Deterministic estimate and accepted catalog quote-to-collection conversion pass with local fixtures. Immediate purchase before staff review and delivery remain open. |
 | 3. AI-generated product | Mocked provider generation, free allowances and budgets pass. Studio quotation and collection order conversion pass with locally uploaded geometry. Live generation remains unverified. |
-| 4. Paid regeneration | Credit packages and verified one-time grant issuance pass on local fixtures. Customer-specific packages are available. Per-operation regeneration charges remain open. |
+| 4. Paid regeneration | Credit packages and verified one-time grant issuance pass on local fixtures. Customer-specific operation charges and regeneration pricing are implemented. Additional processing operations remain open. |
 | 5. Advanced modification | Existing Shop preview and professional intake pass. Advanced Tripo model processing remains open. |
-| 6. Digital purchase | Digital checkout and entitlements remain open. |
+| 6. Digital purchase | Private project-owner digital purchase and verified download entitlements pass local fixtures. Public product listings remain open. |
 | 7. Membership | Tier management and subscription checkout remain open. |
 | 8. Returning customer benefits | Studio individual free allowances and grants pass. Membership and promotional benefits remain open. |
 | 9. Manufacturing | Geometry and material estimates pass. Production, slicing and quality control remain open. |

@@ -168,6 +168,11 @@ pub(super) async fn detail(
             'versions',coalesce((SELECT jsonb_agg(v ORDER BY v.created_at DESC) FROM (
                 SELECT x.id,x.parent_id,x.file_id,x.snapshot,x.geometry,x.created_at,
                        EXISTS(SELECT 1 FROM studio_removable_versions d WHERE d.id=x.id) AS can_delete,
+                       (SELECT jsonb_build_object('price_cents',d.price_cents,'license',d.license)
+                        FROM studio_digital_policies d WHERE d.version_id=x.id AND d.enabled AND d.artifact_id IS NOT NULL AND btrim(d.license_terms)<>''
+                          AND (SELECT decision FROM studio_reviews WHERE version_id=x.id ORDER BY id DESC LIMIT 1)='approved') AS digital,
+                       CASE WHEN $2::uuid IS NULL THEN (SELECT to_jsonb(d)-'artifact_id'
+                          FROM studio_digital_policies d WHERE d.version_id=x.id) END AS digital_configuration,
                        (SELECT jsonb_build_object('decision',r.decision,'note',r.note) FROM studio_reviews r
                         WHERE r.version_id=x.id ORDER BY r.id DESC LIMIT 1) AS review,
                        (f.kind='uploaded' OR $2::uuid IS NULL OR EXISTS(
@@ -180,6 +185,7 @@ pub(super) async fn detail(
                        CASE WHEN $2::uuid IS NULL THEN s.private_note END AS private_note,
                        (SELECT jsonb_build_object(
                     'id',q.id,'amount_cents',q.amount_cents,'note',q.note,'expires_at',q.expires_at,
+                    'deposit_cents',q.deposit_cents,'fees',q.snapshot->'fees',
                     'decision',(SELECT decision FROM studio_quote_decisions WHERE quote_id=q.id))
                     FROM studio_quotes q WHERE q.request_id=s.id ORDER BY q.created_at DESC LIMIT 1) quote
                 FROM studio_service_requests s WHERE s.project_id=p.id ORDER BY s.created_at DESC LIMIT 30) r),'[]')

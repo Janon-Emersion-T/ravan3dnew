@@ -38,8 +38,13 @@ function editor(container,items,names,defaults,fields,endpoint){
                 ?(field.value===''?null:Number(field.value)):(field.value||null);
         }
         await api(endpoint,{method:'POST',body});
-        await load();
-        status.textContent='Saved.';
+        if(endpoint.startsWith('/api/admin/studio/design-taxes')){
+            await loadDesignTaxes();
+            $('design-tax-status').textContent='Saved.';
+        }else{
+            await load();
+            status.textContent='Saved.';
+        }
     });
 }
 
@@ -59,3 +64,43 @@ async function load(){
     }catch(error){status.textContent=error.message;}
 }
 section.addEventListener('toggle',()=>{if(section.open)load();});
+const designTax=$('design-tax-settings');
+async function loadDesignTaxes(){
+    const endpoint='/api/admin/studio/design-taxes';
+    try{
+        for(const [holder,path] of [['design-taxes',endpoint],['digital-taxes',endpoint+'?scope=digital']]){
+            const rules=await api(path);
+            editor($(holder),rules,item=>item.province,()=>({province:'ON',basis_points:0}),[
+                ['Billing province or territory','province','select',true],
+                ['Reviewed tax rate (basis points)','basis_points','number',true]
+            ],path);
+        }
+    }catch(error){$('design-tax-status').textContent=error.message;}
+}
+designTax.addEventListener('toggle',()=>{if(designTax.open)loadDesignTaxes();});
+
+const generationForm=$('generation-price-form');
+const generationStatus=$('generation-price-status');
+const generationRoot='/api/admin/studio/generation-prices';
+const generationSection=$('generation-pricing');
+
+async function generationPrices(){
+    const user=generationForm.elements.user_id.value.trim();
+    const selected=generationForm.elements.operation.value;
+    try{
+        const result=await api(generationRoot+(user?'?'+new URLSearchParams({user}):''));
+        generationForm.elements.credit_units.value=result[selected]??'';
+        generationStatus.textContent='Prices loaded.';
+    }catch(error){generationStatus.textContent=error.message;}
+}
+$('generation-price-load').addEventListener('click',generationPrices);
+generationSection.addEventListener('toggle',()=>{if(generationSection.open)generationPrices();});
+generationForm.elements.operation.addEventListener('change',generationPrices);
+formAction(generationForm,async()=>{
+    const fields=generationForm.elements;
+    try{
+        await api(generationRoot,{method:'POST',body:{user_id:fields.user_id.value.trim()||null,operation:fields.operation.value,
+            credit_units:fields.credit_units.value?Number(fields.credit_units.value):null}});
+        generationStatus.textContent='Credit price saved.';
+    }catch(error){generationStatus.textContent=error.message;}
+});

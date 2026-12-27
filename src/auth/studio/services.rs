@@ -191,7 +191,7 @@ async fn payable_confirm(
     let mut tx = db.begin().await?;
     cart::lock_account(&mut tx, user).await?;
     if let Some((existing,)) = sqlx::query_as::<_, (Uuid,)>(
-        "SELECT id FROM commerce_orders WHERE user_id=$1 AND studio_quote_id=$2",
+        "SELECT id FROM commerce_orders WHERE user_id=$1 AND studio_quote_id=$2 AND delivery_method='collection'",
     )
     .bind(user)
     .bind(id)
