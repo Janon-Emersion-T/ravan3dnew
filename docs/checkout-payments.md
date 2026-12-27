@@ -53,3 +53,10 @@ Select eligible purchases when configuring a promotion in Commerce. Generation c
 The customer enters the code before reviewing the purchase. The promotion reduces the taxable service amount and is verified again when the order is created. A zero-total service order activates the purchased entitlement without collecting a payment. A bonus credit grant uses the existing verified-payment ledger.
 
 Cancellation or expiry releases pending reservations. Staff may configure a code to restore its redemption after a full refund. A redemption remains counted when its bonus credits were used or reserved. Full refunds revoke any unused balance of a bonus grant. Partial refunds leave eligibility and bonus credit behavior unchanged.
+
+
+## Promotions on accepted service quotes
+
+Eligible promotions can be applied when reviewing a customized catalog collection quote or a professional design full payment or balance. The accepted source quotation retains its original price. The order records the accepted payable amount and the applied promotion independently.
+
+Professional design deposits use the original quoted amount. When a customer applies a promotion to the final balance, the tax calculation uses the discounted total and deducts the tax already collected on the deposit.

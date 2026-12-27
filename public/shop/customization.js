@@ -203,29 +203,40 @@
                     entry.append(node('p','Quote valid until '+new Date(item.quote_expires_at).toLocaleString()));
                     const review=node('button','Review collection order');
                     const payment=node('div');
+                    const codeLabel=node('label','Promotion code (optional)');
+                    const promoCode=node('input');
+                    promoCode.maxLength=32;
+                    promoCode.autocomplete='off';
+                    promoCode.addEventListener('input',()=>payment.replaceChildren());
+                    codeLabel.append(promoCode);
                     const endpoint='/api/customization/requests/'+item.id+'/collection';
                     review.addEventListener('click',async()=>{
                         review.disabled=true;
                         try{
-                            const totals=await api(endpoint);
-                            if(!totals)return;
+                            const code=promoCode.value.trim();
+                            const totals=await api(endpoint+(code?'?'+new URLSearchParams({promo_code:code}):''));
+                            if(!totals||code!==promoCode.value.trim())return;
                             const place=node('button','Accept quote and place order');
                             place.addEventListener('click',async()=>{
                                 place.disabled=true;
                                 try{
                                     const order=await api(endpoint,{method:'POST',headers:{'Content-Type':'application/json'},
-                                        body:JSON.stringify({revision:totals.revision,quote_version:totals.quote_version,total_cents:totals.total_cents})});
+                                        body:JSON.stringify({revision:totals.revision,quote_version:totals.quote_version,total_cents:totals.total_cents,
+                                            promo_code:code||null,promotion_version:totals.promotion_version})});
                                     if(order)location.assign('/shop/?order='+order.id);
                                 }catch(error){status.textContent=error.message;}
                                 finally{place.disabled=false;}
                             });
                             payment.replaceChildren(node('p',totals.location),node('p',totals.instructions),
+                                ...(totals.promotion?[node('p',totals.promotion.code+(totals.promotion.discount_cents
+                                    ?' ? '+format.format(totals.promotion.discount_cents/100)+' off':'')
+                                    +(totals.promotion.credits?' ? '+totals.promotion.credits+' bonus credits':''))]:[]),
                                 node('p','Tax '+format.format(totals.tax_cents/100)),
                                 node('p','Total '+format.format(totals.total_cents/100)),place);
                         }catch(error){status.textContent=error.message;}
                         finally{review.disabled=false;}
                     });
-                    entry.append(review,payment);
+                    entry.append(codeLabel,review,payment);
                 } else if(item.status==='quoted'){
                     entry.append(node('p','This quote requires staff renewal.'));
                 }

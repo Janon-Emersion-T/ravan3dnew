@@ -71,18 +71,22 @@ struct Accepted {
 #[derive(Deserialize)]
 struct Selection {
     billing: Option<Uuid>,
+    promo_code: Option<String>,
 }
 
 #[derive(Deserialize)]
 struct Confirm {
     key: Uuid,
-    billing: Option<Uuid>,
+    #[serde(flatten)]
+    choice: Selection,
     quote_version: String,
 }
 
 #[derive(Serialize)]
 struct Terms {
     stage: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    promotion: Option<promotions::Applied>,
     title: String,
     quote_cents: i64,
     subtotal_cents: i64,
@@ -107,7 +111,13 @@ enum Review {
     Terms(Terms),
 }
 
-async fn review(tx: &mut Tx<'_>, user: Uuid, quote: Uuid, billing: Option<Uuid>) -> Result<Review> {
+async fn review(
+    tx: &mut Tx<'_>,
+    user: Uuid,
+    quote: Uuid,
+    choice: Selection,
+    reserve: bool,
+) -> Result<Review> {
     let accepted:Accepted=sqlx::query_as("SELECT p.title,q.amount_cents,q.deposit_cents,q.expires_at>now() AS active
         FROM studio_quotes q JOIN studio_service_requests r ON r.id=q.request_id
         JOIN studio_projects p ON p.id=r.project_id JOIN studio_quote_decisions d ON d.quote_id=q.id
@@ -127,62 +137,63 @@ async fn review(tx: &mut Tx<'_>, user: Uuid, quote: Uuid, billing: Option<Uuid>)
     let deposit:Option<Deposit>=sqlx::query_as("SELECT id,status,tax_cents,design_snapshot::text AS snapshot FROM commerce_orders
         WHERE studio_quote_id=$1 AND design_stage='deposit' AND status NOT IN ('cancelled','expired') FOR SHARE")
         .bind(quote).fetch_optional(&mut **tx).await?;
-    let (stage, subtotal, tax, basis, full_tax, billing_snapshot) = if let Some(deposit) = deposit {
-        if deposit.status != "paid" {
-            return Ok(Review::Existing(deposit.id));
-        }
-        let reversed: bool = sqlx::query_scalar(
-            "SELECT EXISTS(SELECT 1 FROM commerce_refunds WHERE order_id=$1
+    let (stage, mut subtotal, mut tax, basis, mut full_tax, billing_snapshot) =
+        if let Some(deposit) = deposit {
+            if deposit.status != "paid" {
+                return Ok(Review::Existing(deposit.id));
+            }
+            let reversed: bool = sqlx::query_scalar(
+                "SELECT EXISTS(SELECT 1 FROM commerce_refunds WHERE order_id=$1
             AND status NOT IN ('failed','canceled'))",
-        )
-        .bind(deposit.id)
-        .fetch_one(&mut **tx)
-        .await?;
-        if reversed {
-            return Err(CHANGED);
-        }
-        let snap = parse(&deposit.snapshot)?;
-        let full = snap["quote_tax_cents"].as_i64().ok_or(CHANGED)?;
-        let basis = snap["tax_basis_points"].as_i64().ok_or(CHANGED)? as i32;
-        (
-            "balance",
-            accepted.amount_cents - accepted.deposit_cents,
-            full - deposit.tax_cents,
-            basis,
-            full,
-            snap["billing"].clone(),
-        )
-    } else {
-        if !accepted.active {
-            return Err(CHANGED);
-        }
-        let addr = addresses::address(tx, user, billing.ok_or_else(bad)?).await?;
-        let basis: i32 = sqlx::query_scalar(
-            "SELECT basis_points FROM studio_service_tax_rules
-            WHERE service='design' AND province=$1::ca_province FOR SHARE",
-        )
-        .bind(&addr.province)
-        .fetch_optional(&mut **tx)
-        .await?
-        .ok_or(Error(
-            StatusCode::CONFLICT,
-            "Professional design tax has not been reviewed for this billing province",
-        ))?;
-        let full = (accepted.amount_cents * i64::from(basis) + 5000) / 10000;
-        let (stage, subtotal) = if accepted.deposit_cents > 0 {
-            ("deposit", accepted.deposit_cents)
+            )
+            .bind(deposit.id)
+            .fetch_one(&mut **tx)
+            .await?;
+            if reversed {
+                return Err(CHANGED);
+            }
+            let snap = parse(&deposit.snapshot)?;
+            let full = snap["quote_tax_cents"].as_i64().ok_or(CHANGED)?;
+            let basis = snap["tax_basis_points"].as_i64().ok_or(CHANGED)? as i32;
+            (
+                "balance",
+                accepted.amount_cents - accepted.deposit_cents,
+                full - deposit.tax_cents,
+                basis,
+                full,
+                snap["billing"].clone(),
+            )
         } else {
-            ("full", accepted.amount_cents)
+            if !accepted.active {
+                return Err(CHANGED);
+            }
+            let addr = addresses::address(tx, user, choice.billing.ok_or_else(bad)?).await?;
+            let basis: i32 = sqlx::query_scalar(
+                "SELECT basis_points FROM studio_service_tax_rules
+            WHERE service='design' AND province=$1::ca_province FOR SHARE",
+            )
+            .bind(&addr.province)
+            .fetch_optional(&mut **tx)
+            .await?
+            .ok_or(Error(
+                StatusCode::CONFLICT,
+                "Professional design tax has not been reviewed for this billing province",
+            ))?;
+            let full = (accepted.amount_cents * i64::from(basis) + 5000) / 10000;
+            let (stage, subtotal) = if accepted.deposit_cents > 0 {
+                ("deposit", accepted.deposit_cents)
+            } else {
+                ("full", accepted.amount_cents)
+            };
+            (
+                stage,
+                subtotal,
+                (subtotal * i64::from(basis) + 5000) / 10000,
+                basis,
+                full,
+                json!(addr),
+            )
         };
-        (
-            stage,
-            subtotal,
-            (subtotal * i64::from(basis) + 5000) / 10000,
-            basis,
-            full,
-            json!(addr),
-        )
-    };
     let (instructions, hold_hours): (String, i32) =
         sqlx::query_as("SELECT transfer_instructions,hold_hours FROM delivery_policy FOR SHARE")
             .fetch_one(&mut **tx)
@@ -190,8 +201,36 @@ async fn review(tx: &mut Tx<'_>, user: Uuid, quote: Uuid, billing: Option<Uuid>)
     if instructions.trim().is_empty() {
         return Err(UNAVAILABLE);
     }
+    if stage == "deposit"
+        && choice
+            .promo_code
+            .as_deref()
+            .is_some_and(|code| !code.trim().is_empty())
+    {
+        return Err(Error(
+            StatusCode::CONFLICT,
+            "Apply a design promotion when reviewing the final payment",
+        ));
+    }
+    let promotion = promotions::review_service(
+        tx,
+        user,
+        promotions::Service::Design,
+        choice.promo_code.as_deref(),
+        subtotal,
+        reserve,
+    )
+    .await?;
+    if let Some(value) = promotion.as_ref() {
+        let deposit_tax = full_tax - tax;
+        subtotal -= value.discount_cents;
+        full_tax =
+            ((accepted.amount_cents - value.discount_cents) * i64::from(basis) + 5000) / 10000;
+        tax = full_tax - deposit_tax;
+    }
     Ok(Review::Terms(Terms {
         stage,
+        promotion,
         title: accepted.title,
         quote_cents: accepted.amount_cents,
         subtotal_cents: subtotal,
@@ -220,7 +259,7 @@ async fn preview(
 ) -> Result<Response> {
     let user = owner(&db, &h).await?;
     let mut tx = db.begin().await?;
-    match review(&mut tx, user, id, choice.billing).await? {
+    match review(&mut tx, user, id, choice, false).await? {
         Review::Existing(id) => Ok(private(json!({"order_id":id}))),
         Review::Terms(terms) => Ok(private(
             json!({"terms":terms,"quote_version":version(&terms)?,"currency":"CAD"}),
@@ -246,7 +285,7 @@ async fn place(db: &PgPool, user: Uuid, quote: Uuid, input: Confirm) -> Result<U
             Err(CHANGED)
         };
     }
-    let terms = match review(&mut tx, user, quote, input.billing).await? {
+    let terms = match review(&mut tx, user, quote, input.choice, true).await? {
         Review::Existing(id) => return Ok(id),
         Review::Terms(terms) => terms,
     };
@@ -264,6 +303,10 @@ async fn place(db: &PgPool, user: Uuid, quote: Uuid, input: Confirm) -> Result<U
     sqlx::query("INSERT INTO commerce_order_lines(id,order_id,origin,quantity,unit_cents,stock_reserved,specification)
         VALUES($1,$2,'studio_design',1,$3,false,$4::jsonb)")
         .bind(Uuid::new_v4()).bind(id).bind(terms.subtotal_cents).bind(encode(&line)?).execute(&mut *tx).await?;
+    promotions::record_redemption(&mut tx, user, id, terms.promotion.as_ref()).await?;
+    if terms.total_cents == 0 {
+        orders::set_status(&mut tx, id, "paid", Some(user)).await?;
+    }
     tx.commit().await?;
     Ok(id)
 }

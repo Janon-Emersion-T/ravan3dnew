@@ -1101,14 +1101,22 @@ async function studioServiceSales(customer,stranger,staff,request,project,versio
     const after=(await call(quotePath+'/design',{cookie})).result;
     assert.equal(after.terms.stage,'balance');
     assert.equal(after.terms.tax_cents,455);
+    const designPromo={id:randomUUID(),code:'DESIGN-'+randomUUID().slice(0,8),enabled:true,kind:'fixed',amount:101,
+        scopes:['design'],max_per_customer:1,membership_stack:false};
+    await call('/api/admin/promotions',{cookie:admin,method:'POST',body:designPromo,status:204});
+    const balance=(await call(quotePath+'/design?'+new URLSearchParams({promo_code:designPromo.code}),{cookie})).result;
+    assert.equal(balance.terms.quote_cents,4500);
+    assert.equal(balance.terms.subtotal_cents,3398);
+    assert.equal(balance.terms.tax_cents,442);
+    assert.equal(balance.terms.total_cents,3840);
     const payment=(await call(quotePath+'/design',{cookie,method:'POST',body:{
-        key:randomUUID(),billing:null,quote_version:after.quote_version
+        key:randomUUID(),billing:null,promo_code:designPromo.code,quote_version:balance.quote_version
     }})).result.id;
     await call('/api/admin/orders/'+deposit+'/refunds',{cookie:admin,method:'POST',status:409,body:{
         key:randomUUID(),amount_cents:1131,reason:'Fixture blocked deposit refund',manual_returned:true
     }});
     await call('/api/admin/orders/'+payment,{cookie:admin,method:'POST',status:204,body:'confirm_payment'});
-    console.log('Professional design smoke passed for itemized fees and deposit-to-balance conversion.');
+    console.log('Professional design smoke passed for itemized fees, deposits, discounted balances and frozen accepted quotes.');
 
     const op='/api/admin/studio/versions/'+version;
     await call(op+'/digital',{cookie:admin,method:'POST',status:204,body:{
@@ -1337,12 +1345,21 @@ async function main() {
     const catalogQuote='/api/customization/requests/'+customizationId+'/collection';
     await call(catalogQuote,{cookie:stranger.cookie,status:404});
     const catalogReview=(await call(catalogQuote,{cookie})).result;
-    const acceptance={revision:catalogReview.revision,quote_version:catalogReview.quote_version,total_cents:catalogReview.total_cents};
+    assert.equal(catalogReview.total_cents,1050);
+    const customCode={id:randomUUID(),code:'CUSTOM-'+randomUUID().slice(0,8),enabled:true,kind:'fixed',amount:101,
+        scopes:['customized'],max_per_customer:1,membership_stack:false};
+    await call('/api/admin/promotions',{cookie:admin,method:'POST',body:customCode,status:204});
+    const discounted=(await call(catalogQuote+'?'+new URLSearchParams({promo_code:customCode.code}),{cookie})).result;
+    assert.equal(discounted.subtotal_cents,899);
+    assert.equal(discounted.tax_cents,45);
+    const acceptance={revision:discounted.revision,quote_version:discounted.quote_version,total_cents:discounted.total_cents,
+        promo_code:customCode.code,promotion_version:discounted.promotion_version};
+    await call(catalogQuote,{cookie,method:'POST',body:{...acceptance,promotion_version:null},status:409});
     const customOrder=(await call(catalogQuote,{cookie,method:'POST',body:acceptance})).result;
     assert.equal((await call(catalogQuote,{cookie,method:'POST',body:acceptance})).result.id,customOrder.id);
     const ordered=(await call('/api/orders/'+customOrder.id,{cookie})).result;
-    assert.equal(ordered.total_cents,1050);
-    assert.equal(ordered.items.reduce((sum,row)=>sum+row.quantity*row.unit_cents,0),1000);
+    assert.equal(ordered.total_cents,944);
+    assert.equal(ordered.items.reduce((sum,row)=>sum+row.quantity*row.unit_cents,0),899);
     assert.equal(ordered.items[0].origin,'catalog_customized');
     assert.equal((await call('/api/studio',{cookie})).result.free,25);
     const shippingAddress=await canadianDelivery(customer,stranger,staff,product);

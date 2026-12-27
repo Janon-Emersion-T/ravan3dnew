@@ -1,4 +1,5 @@
 use super::*;
+use axum::extract::Query;
 use chrono::{DateTime, Utc};
 use sqlx::{Postgres, Transaction};
 
@@ -39,18 +40,44 @@ struct Confirm {
     revision: i64,
     quote_version: DateTime<Utc>,
     total_cents: i64,
+    promo_code: Option<String>,
+    promotion_version: Option<String>,
 }
 
-async fn preview(State(db): State<PgPool>, h: HeaderMap, Path(id): Path<Uuid>) -> Result<Response> {
+#[derive(Deserialize)]
+struct Selection {
+    promo_code: Option<String>,
+}
+
+async fn preview(
+    State(db): State<PgPool>,
+    h: HeaderMap,
+    Path(id): Path<Uuid>,
+    Query(selection): Query<Selection>,
+) -> Result<Response> {
     let user = customer(&db, &h).await?.0;
     let mut tx = db.begin().await?;
     let quote = terms(&mut tx, user, id).await?;
     let policy = checkout::collection_policy(&mut tx).await?;
-    let (tax, total) = checkout::collection_tax(quote.quoted_cents, &policy)?;
+    let promotion = promotions::review_service(
+        &mut tx,
+        user,
+        promotions::Service::Customized,
+        selection.promo_code.as_deref(),
+        quote.quoted_cents,
+        false,
+    )
+    .await?;
+    let subtotal = quote.quoted_cents
+        - promotion
+            .as_ref()
+            .map_or(0, |promotion| promotion.discount_cents);
+    let (tax, total) = checkout::collection_tax(subtotal, &policy)?;
     Ok(delivery::private(
-        json!({"subtotal_cents":quote.quoted_cents,"tax_cents":tax,"total_cents":total,
+        json!({"subtotal_cents":subtotal,"tax_cents":tax,"total_cents":total,
         "location":policy.location,"instructions":policy.instructions,"revision":policy.revision,
-        "quote_version":quote.reviewed_at,"expires_at":quote.quote_expires_at,"currency":"CAD"}),
+        "quote_version":quote.reviewed_at,"expires_at":quote.quote_expires_at,"currency":"CAD",
+        "promotion":promotion,"promotion_version":promotions::version(promotion.as_ref())?}),
     ))
 }
 
@@ -69,8 +96,22 @@ async fn place(db: &PgPool, user: Uuid, id: Uuid, request: Confirm) -> Result<Uu
     }
     let quote = terms(&mut tx, user, id).await?;
     let policy = checkout::collection_policy(&mut tx).await?;
-    let (tax, total) = checkout::collection_tax(quote.quoted_cents, &policy)?;
-    if request.revision != policy.revision
+    let promotion = promotions::review_service(
+        &mut tx,
+        user,
+        promotions::Service::Customized,
+        request.promo_code.as_deref(),
+        quote.quoted_cents,
+        true,
+    )
+    .await?;
+    let subtotal = quote.quoted_cents
+        - promotion
+            .as_ref()
+            .map_or(0, |promotion| promotion.discount_cents);
+    let (tax, total) = checkout::collection_tax(subtotal, &policy)?;
+    if request.promotion_version != promotions::version(promotion.as_ref())?
+        || request.revision != policy.revision
         || request.quote_version != quote.reviewed_at
         || request.total_cents != total
     {
@@ -85,11 +126,11 @@ async fn place(db: &PgPool, user: Uuid, id: Uuid, request: Confirm) -> Result<Uu
     sqlx::query("INSERT INTO commerce_orders(id,user_id,checkout_key,catalog_request_id,payment_method,delivery_method,currency,
         subtotal_cents,tax_cents,total_cents,policy_revision,tax_basis_points,location,instructions,expires_at)
         VALUES($1,$2,$1,$3,'cash_on_collection','collection','CAD',$4,$5,$6,$7,$8,$9,$10,now()+make_interval(hours=>$11))")
-        .bind(order).bind(user).bind(id).bind(quote.quoted_cents).bind(tax).bind(total)
+        .bind(order).bind(user).bind(id).bind(subtotal).bind(tax).bind(total)
         .bind(policy.revision).bind(policy.tax_basis_points).bind(policy.location)
         .bind(policy.instructions).bind(policy.hold_hours).execute(&mut *tx).await?;
-    let unit = quote.quoted_cents / quantity;
-    let remainder = quote.quoted_cents % quantity;
+    let unit = subtotal / quantity;
+    let remainder = subtotal % quantity;
     let line = json!({"name":spec["product"],"sku":spec["sku"],"variant_name":null,"made_to_order":true,
         "customization_request":id,"quote_version":quote.reviewed_at,"requested":spec});
     for (count, price) in [(quantity - remainder, unit), (remainder, unit + 1)] {
@@ -100,6 +141,10 @@ async fn place(db: &PgPool, user: Uuid, id: Uuid, request: Confirm) -> Result<Uu
             VALUES($1,$2,$3,$4,'catalog_customized',$5,$6,false,$7::jsonb)")
             .bind(Uuid::new_v4()).bind(order).bind(quote.product_id).bind(quote.variant_id)
             .bind(count as i32).bind(price).bind(line.to_string()).execute(&mut *tx).await?;
+    }
+    promotions::record_redemption(&mut tx, user, order, promotion.as_ref()).await?;
+    if total == 0 {
+        orders::set_status(&mut tx, order, "paid", Some(user)).await?;
     }
     tx.commit().await?;
     Ok(order)
@@ -161,6 +206,8 @@ async fn quoted_custom_order_uses_the_existing_order_and_preserves_cents(pool: P
         revision: 1,
         quote_version: version,
         total_cents: 1050,
+        promo_code: None,
+        promotion_version: None,
     };
     assert!(
         place(&pool, stranger, request, confirmation())

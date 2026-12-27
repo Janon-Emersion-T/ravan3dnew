@@ -66,6 +66,8 @@ fn catalog_scope() -> Vec<String> {
 pub(super) enum Service {
     Credits,
     Digital,
+    Design,
+    Customized,
 }
 
 impl Service {
@@ -73,6 +75,8 @@ impl Service {
         match self {
             Self::Credits => "credits",
             Self::Digital => "digital",
+            Self::Design => "design",
+            Self::Customized => "customized",
         }
     }
 }
@@ -160,10 +164,12 @@ async fn save_rule(
     input.scopes.sort_unstable();
     input.scopes.dedup();
     if input.scopes.is_empty()
-        || input
-            .scopes
-            .iter()
-            .any(|scope| !matches!(scope.as_str(), "catalog" | "credits" | "digital"))
+        || input.scopes.iter().any(|scope| {
+            !matches!(
+                scope.as_str(),
+                "catalog" | "credits" | "digital" | "design" | "customized"
+            )
+        })
         || ((input.product_id.is_some() || input.kind == "free_shipping")
             && input.scopes != catalog_scope())
     {
@@ -349,6 +355,18 @@ pub(super) async fn review_service(
         return Err(INVALID);
     }
     Ok(Some(apply(rule, [subtotal])))
+}
+
+pub(super) fn version(applied: Option<&Applied>) -> Result<Option<String>> {
+    applied
+        .map(|value| {
+            let snapshot = serde_json::to_string(value).map_err(|_| bad())?;
+            Ok(digest(&snapshot)
+                .iter()
+                .map(|byte| format!("{byte:02x}"))
+                .collect())
+        })
+        .transpose()
 }
 
 pub(super) async fn record_redemption(
