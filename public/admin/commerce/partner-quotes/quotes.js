@@ -135,6 +135,34 @@ async function pricingPolicy(){
     });
 }
 
+async function selectionPolicy(){
+    const path=base+'/selection-policy';
+    const policy=await api(path);
+    const form=$('selection-policy');
+    $('selection-panel').hidden=false;
+    const weights=[['Manufacturing cost','manufacturing_weight'],['Shipping cost','shipping_weight'],
+        ['Turnaround','time_weight'],['Quality history','quality_weight'],['Reliability','reliability_weight'],
+        ['Partner priority','priority_weight']];
+    const [label,mode]=input('Selection mode','select',{name:'mode'});
+    mode.append(new Option('Manual','manual'),new Option('Hybrid · recommend on request','hybrid'),
+        new Option('Automatic · refresh recommendation with responses','automatic'));
+    mode.value=policy.mode;
+    form.append(label);
+    for(const [title,key] of weights){
+        const [wrapper,field]=input(title+' weight','number',{name:key,min:0,max:100,step:1,required:true});
+        field.value=policy[key];
+        form.append(wrapper);
+    }
+    form.append(node('button','Save selection policy'));
+    formAction(form,async()=>{
+        const data={revision:policy.revision,mode:mode.value};
+        for(const [,key] of weights)data[key]=Number(form.elements[key].value);
+        await api(path,{method:'POST',body:data});
+        policy.revision=(await api(path)).revision;
+        show('Selection policy saved.');
+    });
+}
+
 function invitationCard(batch,invite){
     const group=node('section');
     group.append(node('h3',invite.partner));
@@ -149,8 +177,10 @@ function invitationCard(batch,invite){
             node('p','Expires '+new Date(terms.expires_at).toLocaleString()));
         if(terms.restrictions)item.append(node('p',terms.restrictions));
         if(batch.state==='open'&&!invite.declined&&!quote.rejected&&!quote.expired&&index===0){
-            item.append(button('Approve partner quotation',async()=>{
-                await api(base+'/invitations/'+invite.id+'/approve',{method:'POST',body:{response:quote.id}});
+            const [override,reason]=input('Override reason, if selecting a different quote','text',{maxLength:1000});
+            item.append(override,button('Approve partner quotation',async()=>{
+                await api(base+'/invitations/'+invite.id+'/approve',{method:'POST',
+                    body:{response:quote.id,override_reason:reason.value.trim()}});
                 await load();show('Partner cost snapshot approved.');
             }),button('Reject quotation',async()=>{
                 await api(base+'/invitations/'+invite.id+'/quotes/'+quote.id+'/reject',{method:'POST'});
@@ -185,6 +215,16 @@ async function load(){
         card.append(node('h2',batch.specification.quantity+' × '+batch.specification.material),
             node('p',batch.state+' · '+new Date(batch.created_at).toLocaleDateString()));
         if(batch.approval)card.append(node('p','Approved partner cost '+money(batch.approval.total_cents)),retailForm(batch));
+        if(batch.recommendation?.ranking.length){
+            const ordered=node('ol');
+            ordered.append(...batch.recommendation.ranking.map(row=>node('li',row.name+' · '+(row.score/100).toFixed(2)+' / 100')));
+            card.append(node('h3','Last partner comparison'),ordered);
+        }
+        if(batch.state==='open')card.append(button('Compare eligible quotations',async()=>{
+            const result=await api(base+'/quotes/'+batch.id+'/recommend',{method:'POST'});
+            await load();
+            show(result.ranking.length?'Comparison updated. Staff approval is required.':'No eligible current quotations.');
+        }));
         if(batch.state==='open')card.append(button('Close quotation request',async()=>{
             await api(base+'/quotes/'+batch.id+'/cancel',{method:'POST'});
             await load();show('Quotation request closed.');
@@ -196,3 +236,4 @@ async function load(){
 }
 load().catch(error=>show(error.message,true));
 pricingPolicy().catch(error=>{if(error.status!==401&&error.status!==403)show(error.message,true);});
+selectionPolicy().catch(error=>{if(error.status!==401&&error.status!==403)show(error.message,true);});

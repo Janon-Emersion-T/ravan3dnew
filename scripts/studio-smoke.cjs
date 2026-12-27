@@ -263,6 +263,9 @@ async function partnerQuoteSmoke(customer,staff,partner,other,offer,service,vers
     const setup={version,specification:spec,offers:[offer,betaOffer],share_model:true,validity_days:10};
     await send(servicePath,{...setup,specification:{...spec,height_mm:2000}},409);
     const created=(await send(servicePath,setup,200)).result.id;
+    const initialPolicy=(await call(admin+'/selection-policy',{cookie:staff.cookie})).result;
+    await send(admin+'/selection-policy',{...initialPolicy,mode:'automatic',manufacturing_weight:100,
+        shipping_weight:0,time_weight:0,quality_weight:0,reliability_weight:0,priority_weight:0});
     await send(servicePath,setup,409);
     async function own(account){
         const invitations=(await call(partnerRoot,{cookie:account.cookie})).result;
@@ -295,8 +298,15 @@ async function partnerQuoteSmoke(customer,staff,partner,other,offer,service,vers
     await respond(beta,b,competing,{...terms,setup_cents:0});
     await send(admin+'/invitations/'+a+'/approve',{response:first},409);
     assert.equal((await own(beta)).quotes.length,1);
-    await Promise.all([send(admin+'/invitations/'+a+'/approve',{response:third}),
-        send(admin+'/invitations/'+a+'/approve',{response:third})]);
+    const automaticallyRecorded=(await call(servicePath,{cookie:staff.cookie})).result[0].recommendation;
+    assert.equal(automaticallyRecorded.response,competing);
+    const ranked=(await send(admin+'/quotes/'+created+'/recommend',undefined,200)).result.ranking;
+    assert.equal(ranked[0].response,competing);
+    assert.equal(ranked[1].response,third);
+    await send(admin+'/invitations/'+a+'/approve',{response:third},409);
+    const override={response:third,override_reason:'Fixture operator verified earlier packing slot'};
+    await Promise.all([send(admin+'/invitations/'+a+'/approve',override),
+        send(admin+'/invitations/'+a+'/approve',override)]);
     await send(admin+'/invitations/'+b+'/approve',{response:competing},409);
     assert.equal((await own(beta)).state,'closed');
     assert.equal((await own(alpha)).state,'approved');
@@ -304,9 +314,13 @@ async function partnerQuoteSmoke(customer,staff,partner,other,offer,service,vers
     const result=(await call(servicePath,{cookie:staff.cookie})).result[0];
     assert.equal(result.id,created);
     assert.equal(result.approval.snapshot.terms.unit_cents,640);
+    assert.equal(result.approval.snapshot.selection.rank,2);
+    assert.equal(result.approval.snapshot.selection.recommended,competing);
+    assert.equal(result.approval.snapshot.selection.override_reason,'Fixture operator verified earlier packing slot');
+    await send(admin+'/selection-policy',{...initialPolicy,revision:initialPolicy.revision+1});
     assert.equal(result.approval.total_cents,1841);
     assert.equal(result.invitations.find(invitation=>invitation.id===a).quotes.length,3);
-    console.log('Partner quotation smoke passed for matching, private clarification, GLB isolation, revisions and atomic approval.');
+    console.log('Partner quotation smoke passed for private clarification, GLB isolation, revisions, automatic ranking and audited approval.');
     return created;
 }
 

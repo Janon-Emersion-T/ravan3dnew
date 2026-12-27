@@ -68,6 +68,7 @@ async fn submit(
     if result.rows_affected() != 1 {
         return Err(CLOSED);
     }
+    selection::refresh_automatic(&mut tx, invite.request_id, actor).await?;
     tx.commit().await?;
     Ok(StatusCode::NO_CONTENT)
 }
@@ -92,6 +93,7 @@ async fn decline(
         .bind(id)
         .execute(&mut *tx)
         .await?;
+    selection::refresh_automatic(&mut tx, invite.request_id, actor).await?;
     tx.commit().await?;
     Ok(StatusCode::NO_CONTENT)
 }

@@ -4,6 +4,7 @@ use serde_json::Value;
 use sqlx::{FromRow, Postgres, Transaction};
 
 mod partner;
+mod selection;
 mod staff_api;
 
 const MANAGE_QUOTES: &str = "manufacturing.quotes.manage";
@@ -107,7 +108,7 @@ async fn invitation(tx: &mut Tx<'_>, id: Uuid, partner: Option<Uuid>) -> Result<
     sqlx::query_as("SELECT r.id AS request_id,r.state,r.expires_at,i.declined_at IS NOT NULL AS declined,
         (r.specification->>'quantity')::bigint AS quantity
         FROM manufacturing_quote_invitations i JOIN manufacturing_quote_requests r ON r.id=i.request_id
-        WHERE i.id=$1 AND ($2::uuid IS NULL OR i.partner_id=$2) FOR UPDATE OF r")
+        WHERE i.id=$1 AND ($2::uuid IS NULL OR i.partner_id=$2) FOR UPDATE OF r,i")
         .bind(id).bind(partner).fetch_optional(&mut **tx).await?.ok_or(MISSING)
 }
 
@@ -133,4 +134,5 @@ pub(super) fn routes() -> Router<PgPool> {
     Router::new()
         .merge(staff_api::routes())
         .merge(partner::routes())
+        .merge(selection::routes())
 }

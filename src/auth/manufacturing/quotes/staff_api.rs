@@ -11,6 +11,7 @@ struct Create {
 #[derive(Deserialize)]
 struct Approval {
     response: Uuid,
+    override_reason: Option<String>,
 }
 
 const CANDIDATES: &str = "SELECT to_jsonb(t)::text FROM (SELECT o.id,o.partner_id,p.company,l.label AS location,p.priority,
@@ -28,7 +29,7 @@ const CANDIDATES: &str = "SELECT to_jsonb(t)::text FROM (SELECT o.id,o.partner_i
       AND ($11::uuid[] IS NULL OR o.id=ANY($11))
     ORDER BY p.priority DESC,expected_cents,p.company,o.id LIMIT 100 FOR SHARE OF o,p,l) t";
 
-async fn matched(
+pub(super) async fn matched(
     tx: &mut Tx<'_>,
     spec: &Specification,
     ids: Option<&[Uuid]>,
@@ -144,6 +145,8 @@ async fn list(
           CASE WHEN r.state='open' AND r.expires_at<=now() THEN 'expired' ELSE r.state END AS state,
           (SELECT jsonb_build_object('id',a.response_id,'total_cents',a.total_cents,'snapshot',a.snapshot)
             FROM manufacturing_approved_quotes a WHERE a.request_id=r.id) AS approval,
+          (SELECT jsonb_build_object('at',s.created_at,'response',s.response_id,'ranking',s.snapshot->'ranking')
+            FROM manufacturing_selection_recommendations s WHERE s.request_id=r.id ORDER BY s.id DESC LIMIT 1) AS recommendation,
           (SELECT jsonb_agg(jsonb_build_object('id',i.id,'partner',i.capability_snapshot->>'company',
              'offer_id',i.offer_id,'declined',i.declined_at IS NOT NULL,
              'quotes',(SELECT coalesce(jsonb_agg(jsonb_build_object('id',q.id,'revision',q.revision,'terms',q.terms,
@@ -165,29 +168,53 @@ async fn approve(
 ) -> Result<StatusCode> {
     origin(&h)?;
     let actor = super::super::staff::permission(&db, &h, MANAGE_QUOTES).await?;
+    let reason = input
+        .override_reason
+        .as_deref()
+        .map(|reason| note_text(reason, 1000, true))
+        .transpose()?
+        .filter(|reason| !reason.is_empty());
+    if reason.is_some() {
+        super::super::staff::permission(&db, &h, selection::OVERRIDE).await?;
+    }
     let mut tx = db.begin().await?;
     let invite = invitation(&mut tx, id, None).await?;
     let approved: Option<Uuid> = sqlx::query_scalar(
-        "SELECT response_id FROM manufacturing_approved_quotes WHERE request_id=$1",
+        "SELECT response_id FROM manufacturing_approved_quotes WHERE request_id=$1 AND invitation_id=$2",
     )
     .bind(invite.request_id)
+    .bind(id)
     .fetch_optional(&mut *tx)
     .await?;
     if approved == Some(input.response) {
         return Ok(StatusCode::NO_CONTENT);
     }
     invite.require_open()?;
+    let policy = selection::policy(&mut tx).await?;
+    let rank = selection::ranked(&mut tx, invite.request_id, &policy).await?;
+    let chosen = rank
+        .iter()
+        .position(|row| row.response == input.response)
+        .ok_or(CLOSED)?;
+    if policy.mode != "manual" && chosen != 0 && reason.is_none() {
+        return Err(Error(
+            StatusCode::CONFLICT,
+            "Choose the recommended quotation or record an authorized override reason",
+        ));
+    }
+    let evidence = json!({"mode":policy.mode,"policy_revision":policy.revision,"rank":chosen+1,
+        "recommended":rank.first().map(|row|row.response),"override_reason":reason});
     let inserted=sqlx::query("INSERT INTO manufacturing_approved_quotes(request_id,invitation_id,response_id,actor,total_cents,snapshot)
         SELECT r.id,i.id,q.id,$4,q.total_cents,jsonb_build_object('currency','CAD','terms',q.terms,'total_cents',q.total_cents,
             'capability',i.capability_snapshot,'specification',r.specification,'version',r.version_id,
-            'partner_id',i.partner_id,'expires_at',q.expires_at,'revision',q.revision)
+            'partner_id',i.partner_id,'expires_at',q.expires_at,'revision',q.revision,'selection',$5::jsonb)
         FROM manufacturing_quote_responses q JOIN manufacturing_quote_invitations i ON i.id=q.invitation_id
         JOIN manufacturing_quote_requests r ON r.id=i.request_id JOIN studio_versions v ON v.id=r.version_id
         JOIN studio_projects p ON p.id=v.project_id
         WHERE q.id=$1 AND r.id=$2 AND i.id=$3 AND q.expires_at>now() AND q.rejected_at IS NULL AND p.state<>'deleted'
         AND (SELECT decision FROM studio_reviews WHERE version_id=v.id ORDER BY id DESC LIMIT 1)='approved'
         AND q.revision=(SELECT max(x.revision) FROM manufacturing_quote_responses x WHERE x.invitation_id=i.id)")
-        .bind(input.response).bind(invite.request_id).bind(id).bind(actor).execute(&mut *tx).await?;
+        .bind(input.response).bind(invite.request_id).bind(id).bind(actor).bind(evidence.to_string()).execute(&mut *tx).await?;
     if inserted.rows_affected() != 1 {
         return Err(CLOSED);
     }
@@ -266,6 +293,7 @@ async fn reject(
         return Err(MISSING);
     }
     audit(&mut tx, actor, request.request_id, "quotation_rejected", id).await?;
+    selection::refresh_automatic(&mut tx, request.request_id, actor).await?;
     tx.commit().await?;
     Ok(StatusCode::NO_CONTENT)
 }
