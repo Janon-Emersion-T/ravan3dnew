@@ -118,17 +118,18 @@ This matrix tracks the numbered consolidated brief. A partially delivered sectio
 
 | Requirement | Status | Scope |
 | --- | --- | --- |
-| 104. Partner directory and adapters | Incomplete | Configurable company, regions, contacts, capabilities, prices, terms, priority and availability. Manual and partner portal adapters. Add external API adapters only against documented provider contracts. |
+| 104. Partner directory and adapters | Incomplete | Staff can manage companies, contacts, Canadian service regions, locations, print capabilities, CAD prices, availability, payment terms and performance observations. Manual and portal assignment adapters remain open. Add external API adapters against documented provider contracts. |
 | 105. Partner selection and quoting | Incomplete | Manual, automatic and staff-approved selection, weighted eligibility, scoped quote requests, comparison, approved partner costs and assignment deduplication. |
 | 106. Partner portal and file access | Incomplete | Scoped partner accounts, assigned request and file access, quotes, fulfillment, inspection, tracking, invoices and staff communication. |
 | 107. Partner fulfillment | Incomplete | Configurable production stages, partner-to-Ravan3D or direct customer delivery, collection, split shipments, reassignment and rework. |
 | 108. Partner finance | Incomplete | Partner invoices, manual payment and balance ledgers, credit notes, disputes, reporting and reconciled estimated versus actual partner costs. |
-| 109. Partner verification | Incomplete | Partner authorization, file isolation, assignment concurrency, fulfillment and finance regression tests. |
+| 109. Partner verification | Incomplete | Local HTTP and browser fixtures cover staff directory access, scoped location and offer writes, validation and performance history. Portal authorization, file isolation, assignment concurrency, fulfillment and finance tests remain open. |
 
 ## Resume order
 
 - Finish subscription refund handling and staff billing history. Handle partial and full subscription invoice refunds without double-counting spend or revoking unrelated credits. External Stripe sandbox verification remains open.
-- Extend transactional promotions to approved service quotes and model sales. Add configurable compatibility for multiple codes. Continue with manufacturing partner onboarding, selection, quotations, portal and fulfillment alongside retained geometry, slicing and finished-product inventory workflows.
+- Next in outsourced manufacturing, add an order-line manufacturing request with a manual adapter, staff assignment and a single active assignment per request. Then add partner accounts with record-scoped access, quote requests and approved-file delivery before automated selection and fulfillment.
+- Extend transactional promotions to approved service quotes and model sales. Add configurable compatibility for multiple codes.
 - Verify the Stripe Tax journal and reversals against a configured external sandbox. External sandbox verification is independent of remaining application work.
 
 ## End-to-end acceptance
@@ -143,7 +144,7 @@ This matrix tracks the numbered consolidated brief. A partially delivered sectio
 | 6. Digital purchase | Private project-owner digital purchase and verified download entitlements pass local fixtures. Public product listings remain open. |
 | 7. Membership | Staff tier management, customer tier display, catalog discounts and signed subscription activation, paid plan changes, failed-payment handling, renewal and cancellation pass local fixtures. External sandbox checkout and subscription refunds remain open. |
 | 8. Returning customer benefits | Studio individual allowances and one monthly membership grant pass local fixtures. Paid subscription and order bonus credits share the same ledger. Catalog promotions support exact discounts and free delivery. Service promotions remain open. |
-| 9. Manufacturing | Geometry and material estimates pass. Partner management, outsourced production, optional slicing and quality control remain open. |
+| 9. Manufacturing | Geometry and material estimates pass. The staff partner directory is available. Partner requests, portal, outsourced production, optional slicing and quality control remain open. |
 | 10. Canadian shipping | Canadian catalog delivery now supports posted zone rates, destination taxes and manual shipment tracking. Live carrier rates, split shipments and external Stripe Tax sandbox verification remain open. |
 | 11. Refund | Order-wide cash and Stripe refund accounting passes with fixtures. A Stripe sandbox refund remains externally unverified. |
 | 12. Profitability | Actual margin, manufacturing attribution and financial documents remain open. |

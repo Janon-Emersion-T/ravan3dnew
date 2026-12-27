@@ -68,7 +68,7 @@ const mesh = Buffer.from([
 ].join('\n'));
 
 
-async function chromium(customer, staff, project) {
+async function chromium(customer, staff, project, partner) {
     const debug = new URL(process.env.STUDIO_SMOKE_BROWSER);
     assert.equal(debug.hostname, '127.0.0.1');
     const targets = await (await fetch(new URL('/json/list', debug))).json();
@@ -145,6 +145,10 @@ async function chromium(customer, staff, project) {
         await waitFor("document.getElementById('tier')?.textContent.includes('Fixture member')");
         await cdp('Page.navigate', { url: app.origin + '/admin/commerce/promotions/' });
         await waitFor("document.getElementById('rule')?.textContent.includes('BONUS-')");
+        await cdp('Page.navigate', { url: app.origin + '/admin/commerce/partners/' });
+        await waitFor("Array.from(document.getElementById('partner')?.options??[]).some(option=>option.value==="+JSON.stringify(partner)+")");
+        await evaluate("(()=>{ const field=document.getElementById('partner'); field.value="+JSON.stringify(partner)+"; field.dispatchEvent(new Event('change')); })()");
+        await waitFor("document.getElementById('offer')?.textContent.includes('FDM')");
         await cdp('Page.navigate', { url: app.origin + '/admin/studio/' });
         await waitFor("Array.from(document.querySelectorAll('#queue button')).some(b => b.textContent === 'Desk tray smoke')");
         await evaluate("document.getElementById('configuration').open = true");
@@ -186,6 +190,42 @@ async function membershipSmoke(customer, stranger, staff, product) {
     await assign(member.id);
     assert.equal((await call('/api/studio',{cookie:customer.cookie})).result.granted,before+4);
     await call(tiers,{cookie:staff.cookie,method:'POST',body:{...spending,enabled:false},status:204});
+}
+
+async function partnerSmoke(customer, staff) {
+    const root='/api/admin/manufacturing/partners';
+    const company={id:randomUUID(),company:'Fixture printing partner '+randomUUID(),contact:'Partner operator',
+        email:'planning@example.test',phone:'',enabled:true,priority:25,payment_terms_days:30,
+        quality_standard:'Record dimensions before packing',availability_note:''};
+    const other={...company,id:randomUUID(),company:'Other fixture supplier',enabled:false};
+    const put=(path,body,status=204)=>call(path,{cookie:staff.cookie,method:'POST',body,status});
+    await call(root,{cookie:customer.cookie,status:401});
+    await put(root,company);
+    await put(root,other);
+    const base=root+'/'+company.id;
+    const location={id:randomUUID(),label:'Fixture Ontario shop',address:'100 Fixture St, Toronto',
+        regions:['QC','ON','ON'],enabled:true,ships_to_ravan:true,ships_direct:true,allows_collection:false,shipping_note:''};
+    await put(base+'/locations',{...location,regions:['invalid']},400);
+    await put(base+'/locations',location);
+    await put(root+'/'+other.id+'/locations',location,404);
+    const offer={id:randomUUID(),location_id:location.id,technology:'FDM',material:'PLA',color:'Blue',finish:'Matte',
+        width_mm:200,depth_mm:220,height_mm:180,unit_cents:1200,setup_cents:450,shipping_cents:990,
+        min_quantity:2,turnaround_days:4,restrictions:'Requires neutral packaging',enabled:true};
+    await put(base+'/offers',{...offer,width_mm:0},400);
+    await put(root+'/'+other.id+'/offers',offer,404);
+    await put(base+'/offers',offer);
+    await put(base+'/performance',{category:'quality',note:'Fixture inspection observation'});
+    await call(base,{cookie:customer.cookie,status:401});
+    const detail=(await call(base,{cookie:staff.cookie})).result;
+    assert.equal(detail.partner.email,company.email);
+    assert.equal(detail.partner.updated_by,undefined);
+    assert.deepEqual(detail.locations[0].regions,['ON','QC']);
+    assert.equal(detail.offers[0].unit_cents,1200);
+    assert.equal(detail.performance[0].actor,undefined);
+    assert.equal(detail.performance[0].note,'Fixture inspection observation');
+    assert.equal((await call(root+'/'+other.id,{cookie:staff.cookie})).result.offers.length,0);
+    console.log('Partner directory smoke passed for private configuration, locations, offers and scoped updates.');
+    return company.id;
 }
 
 async function promotionSmoke(customer, stranger, staff, product) {
@@ -724,11 +764,12 @@ async function main() {
     await membershipSmoke(customer,stranger,staff,product);
     await subscriptionSmoke(stranger,staff);
     await promotionSmoke(customer,stranger,staff,product);
+    const partner=await partnerSmoke(customer,staff);
     const { result: disposable } = await call('/api/studio/projects', { cookie, method: 'POST', body: { title: 'Disposable', method: 'text' } });
     await call('/api/studio/projects/' + disposable.id + '/state', { cookie, method: 'PATCH', status: 204, body: { state: 'deleted' } });
     await call('/api/studio/projects/' + disposable.id, { cookie, status: 404 });
     await call('/api/studio/notifications', { cookie });
-    if (process.env.STUDIO_SMOKE_BROWSER) await chromium(customer, staff, created.id);
+    if (process.env.STUDIO_SMOKE_BROWSER) await chromium(customer, staff, created.id, partner);
     console.log('Studio HTTP smoke passed with local fixtures. Project ' + created.id);
 }
 main().catch(error => { console.error(error.message); process.exitCode = 1; });

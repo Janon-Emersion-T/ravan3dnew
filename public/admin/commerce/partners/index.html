@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Manufacturing partners | Ravan3D</title><link rel="stylesheet" href="/admin/dashboard.css">
+<link rel="stylesheet" href="/shop/catalog.css"><link rel="stylesheet" href="/admin/catalog/layout.css">
+<script defer src="/auth/admin.js"></script>
+<script type="module" src="/admin/commerce/partners/partners.js"></script>
+</head>
+<body class="rv-catalog-admin">
+<aside><img src="/images/branding/logo.png" alt="Ravan3D"><nav aria-label="Administration">
+<a href="/admin/">Dashboard</a><a href="/admin/commerce/">Commerce</a><a aria-current="page" href="/admin/commerce/partners/">Printing partners</a>
+</nav></aside>
+<div class="workspace"><header><span id="profile">Checking session…</span><button id="logout">Sign out</button></header>
+<main class="catalog"><h1>Printing partners</h1><p id="studio-status" role="status" tabindex="-1"></p>
+<section id="directory" hidden>
+<label>Partner <select id="partner"></select></label><form id="company"></form>
+<div id="details" hidden>
+<h2>Locations and shipping</h2><label>Location <select id="location"></select></label><form id="location-form"></form>
+<section id="capabilities"><h2>Printing capabilities and pricing</h2>
+<label>Capability <select id="offer"></select></label><form id="offer-form"></form></section>
+<h2>Performance history</h2>
+<ul id="history"></ul><form id="performance"></form>
+</div></section>
+</main></div></body></html>
