@@ -21,10 +21,16 @@ function assignmentForm(line,offers){
         new Option('Collection at partner location','collection'));
     const [guidance,instruction]=input('Manufacturing instructions','textarea',{name:'instruction',maxLength:1000});
     const key=crypto.randomUUID();
-    form.append(capability,destination,guidance,node('button','Record assignment'));
+    const [channel,method]=input('Assignment channel','select',{name:'channel'});
+    method.replaceChildren(new Option('Manual record','manual'),new Option('Send to partner portal','portal'));
+    const [file,share]=input('Share approved Studio model after acceptance','checkbox',{name:'file'});
+    file.hidden=true;
+    method.addEventListener('change',()=>{file.hidden=method.value!=='portal';if(file.hidden)share.checked=false;});
+    form.append(capability,destination,channel,file,guidance,node('button','Record assignment'));
     formAction(form,async()=>{
         await api(endpoint+'/orders/'+order+'/lines/'+line.id,{method:'POST',
-            body:{key,offer_id:select.value,destination:direction.value,instruction:instruction.value}});
+            body:{key,offer_id:select.value,destination:direction.value,instruction:instruction.value,
+                channel:method.value,share_approved_file:share.checked}});
         await load();
         show('Manual assignment recorded.');
     });

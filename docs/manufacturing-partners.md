@@ -13,4 +13,12 @@ Availability can be switched off at the company, location or capability level. P
 
 Staff with `manufacturing.assign` can open a paid order in Commerce and follow the Manufacturing assignments link. Only lines requiring production are eligible. Select an available capability and a delivery destination, then record the assignment. The order keeps its existing retail price and inventory records. Staff assignment records retain the partner's estimated charge at issuance.
 
-Record confirmations and progress received from the partner through acceptance, printing, quality review, readiness and completion. Record a reason for rejection or cancellation to release the line for reassignment. Recording an assignment creates a staff work record. A future portal will let partners receive and respond to requests and access approved files. External provider integrations require a documented provider contract.
+Record confirmations and progress received from the partner through acceptance, printing, quality review, readiness and completion. Record a reason for rejection or cancellation to release the line for reassignment. Recording an assignment creates a staff work record.
+
+## Partner portal
+
+Under Printing partners, staff with `manufacturing.portal.manage` grant portal access to an existing verified account by email. Each account belongs to one printing partner. Disable its portal access to revoke visibility and downloads.
+
+Staff can choose the portal channel when assigning a paid order line. The partner signs in at `/manufacturing/partner/` to accept or reject its own assignment. Staff may explicitly share a reviewed Studio GLB, when available. The download opens after partner acceptance and closes if the job is cancelled, the order is fully refunded, or the file loses approval. Retail prices, customer projects and unrelated partner records stay outside the portal.
+
+Partner quotations, shipment tracking and invoices remain open. External provider integrations require a documented provider contract.

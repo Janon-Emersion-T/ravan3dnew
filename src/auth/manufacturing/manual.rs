@@ -15,6 +15,9 @@ struct Issue {
     offer_id: Uuid,
     destination: String,
     instruction: String,
+    channel: Option<String>,
+    #[serde(default)]
+    share_approved_file: bool,
 }
 
 #[derive(Deserialize)]
@@ -30,6 +33,7 @@ struct Line {
     specification: String,
     delivery_method: String,
     province: Option<String>,
+    shareable: bool,
 }
 
 #[derive(FromRow)]
@@ -58,7 +62,7 @@ async fn lines(
     let data:String=sqlx::query_scalar("SELECT jsonb_build_object('status',o.status,
         'items',(SELECT coalesce(jsonb_agg(jsonb_build_object('id',l.id,'quantity',l.quantity,
          'name',coalesce(l.specification->>'name',l.origin),'assignments',
-            (SELECT coalesce(jsonb_agg(jsonb_build_object('id',a.id,'state',a.state,'cost',a.cost_snapshot,
+            (SELECT coalesce(jsonb_agg(jsonb_build_object('id',a.id,'state',a.state,'channel',a.channel,'cost',a.cost_snapshot,
                 'destination',a.destination,'events',
                 (SELECT coalesce(jsonb_agg(jsonb_build_object('state',e.state,'note',e.note,'at',e.recorded_at)
                     ORDER BY e.id),'[]') FROM manufacturing_assignment_events e WHERE e.assignment_id=a.id))
@@ -94,7 +98,12 @@ async fn order_line(tx: &mut Tx<'_>, order: Uuid, line: Uuid) -> Result<Line> {
         return Err(CONFLICT);
     }
     sqlx::query_as("SELECT l.order_id,l.quantity,l.specification::text,o.delivery_method,
-        o.delivery_snapshot#>>'{shipping_address,province}' AS province
+        o.delivery_snapshot#>>'{shipping_address,province}' AS province,
+        (l.origin='studio_model' AND EXISTS(SELECT 1 FROM studio_versions v JOIN studio_projects p ON p.id=v.project_id
+          JOIN studio_files f ON f.id=v.file_id AND f.project_id=p.id
+          WHERE v.id=l.studio_version_id AND p.state<>'deleted' AND f.kind IN ('uploaded','generated','design')
+            AND f.mime='model/gltf-binary' AND (SELECT decision FROM studio_reviews WHERE version_id=v.id
+                ORDER BY id DESC LIMIT 1)='approved')) AS shareable
         FROM commerce_order_lines l JOIN commerce_orders o ON o.id=l.order_id WHERE l.id=$1 AND l.order_id=$2
         AND (l.origin IN ('catalog_customized','studio_model') OR (l.origin IN ('catalog_product','catalog_variant') AND l.specification->>'made_to_order'='true'))")
         .bind(line).bind(order).fetch_optional(&mut **tx).await?.ok_or(MISSING)
@@ -148,14 +157,22 @@ async fn issue(
     }
     let mut tx = db.begin().await?;
     let work = order_line(&mut tx, order, line).await?;
-    let previous:Option<(Uuid,Uuid,String,String)>=sqlx::query_as("SELECT r.order_line_id,a.offer_id,a.destination,a.instruction
+    let channel = input.channel.as_deref().unwrap_or("manual");
+    if !matches!(channel, "manual" | "portal")
+        || (input.share_approved_file && (channel != "portal" || !work.shareable))
+    {
+        return Err(CONFLICT);
+    }
+    let previous:Option<(Uuid,Uuid,String,String,String,bool)>=sqlx::query_as("SELECT r.order_line_id,a.offer_id,a.destination,a.instruction,a.channel,a.share_approved_file
         FROM manufacturing_assignments a JOIN manufacturing_requests r ON r.id=a.request_id WHERE a.id=$1")
         .bind(input.key).fetch_optional(&mut *tx).await?;
-    if let Some((prior_line, offer, destination, note)) = previous {
+    if let Some((prior_line, offer, destination, note, prior_channel, shared)) = previous {
         if prior_line != line
             || offer != input.offer_id
             || destination != input.destination
             || note != instruction
+            || prior_channel != channel
+            || shared != input.share_approved_file
         {
             return Err(CONFLICT);
         }
@@ -166,11 +183,12 @@ async fn issue(
         FROM manufacturing_partner_offers o JOIN manufacturing_partners p ON p.id=o.partner_id
         JOIN manufacturing_partner_locations l ON l.id=o.location_id
         WHERE o.id=$1 AND o.enabled AND p.enabled AND l.enabled AND o.min_quantity<=$2
+        AND ($6='manual' OR EXISTS(SELECT 1 FROM manufacturing_partner_accounts a WHERE a.partner_id=p.id AND a.enabled))
         AND CASE $3 WHEN 'direct' THEN l.ships_direct AND $4='shipping' AND $5::text=ANY(l.regions::text[])
             WHEN 'collection' THEN l.allows_collection AND $4='collection' ELSE l.ships_to_ravan END
         FOR SHARE OF o,p,l")
         .bind(input.offer_id).bind(work.quantity).bind(&input.destination)
-        .bind(&work.delivery_method).bind(&work.province).fetch_optional(&mut *tx).await?.ok_or(CONFLICT)?;
+        .bind(&work.delivery_method).bind(&work.province).bind(channel).fetch_optional(&mut *tx).await?.ok_or(CONFLICT)?;
     let spec: Value = delivery::decode(&work.specification)?;
     if !fits(&spec, &offer) {
         return Err(CONFLICT);
@@ -185,7 +203,7 @@ async fn issue(
         "total_cents":offer.unit_cents*i64::from(work.quantity)+offer.setup_cents+offer.shipping_cents});
     let inserted = sqlx::query(
         "INSERT INTO manufacturing_assignments(id,request_id,offer_id,channel,destination,state,
-        cost_snapshot,instruction,issued_by) VALUES($1,$2,$3,'manual',$4,'issued',$5::jsonb,$6,$7)
+        cost_snapshot,instruction,issued_by,share_approved_file) VALUES($1,$2,$3,$8,$4,'issued',$5::jsonb,$6,$7,$9)
         ON CONFLICT DO NOTHING",
     )
     .bind(input.key)
@@ -195,6 +213,8 @@ async fn issue(
     .bind(cost.to_string())
     .bind(&instruction)
     .bind(actor)
+    .bind(channel)
+    .bind(input.share_approved_file)
     .execute(&mut *tx)
     .await?;
     if inserted.rows_affected() != 1 {
@@ -245,7 +265,13 @@ async fn advance(
     Ok(StatusCode::NO_CONTENT)
 }
 
-async fn add_event(tx: &mut Tx<'_>, id: Uuid, state: &str, note: &str, actor: Uuid) -> Result<()> {
+pub(super) async fn add_event(
+    tx: &mut Tx<'_>,
+    id: Uuid,
+    state: &str,
+    note: &str,
+    actor: Uuid,
+) -> Result<()> {
     sqlx::query("INSERT INTO manufacturing_assignment_events(assignment_id,state,note,actor) VALUES($1,$2,$3,$4)")
         .bind(id).bind(state).bind(note).bind(actor).execute(&mut **tx).await?;
     Ok(())

@@ -85,6 +85,13 @@ async function load(selected=chooser.value){
     $('capabilities').hidden=state.locations.length===0;
     drawLocation();drawOffer();
     fields(performance,notes,{},'Record observation',{category:categories});
+    const response=await fetch(root+'/'+chooser.value+'/accounts',{cache:'no-store'});
+    $('portal-access').hidden=!response.ok;
+    if(response.ok){
+        const accounts=await response.json();
+        $('portal-accounts').replaceChildren(...accounts.map(account=>
+            node('li',account.email+' · '+(account.enabled?'Enabled':'Disabled'))));
+    }
     $('history').replaceChildren(...state.performance.map(row=>{
         const title=categories.find(([,key])=>key===row.category)?.[0]??row.category;
         return node('li',new Date(row.created_at).toLocaleDateString('en-CA')+' · '+title+' · '+row.note);
@@ -113,5 +120,12 @@ formAction(offerForm,async()=>{
 formAction(performance,async()=>{
     await api(root+'/'+chooser.value+'/performance',{method:'POST',body:payload(performance,notes)});
     await load();show('Observation recorded.');
+});
+formAction($('portal-account'),async form=>{
+    await api(root+'/'+chooser.value+'/accounts',{method:'POST',body:{
+        email:form.elements.email.value.trim(),enabled:form.elements.enabled.checked,
+    }});
+    form.reset();
+    await load();show('Portal access saved.');
 });
 load().catch(error=>show(error.message,true));

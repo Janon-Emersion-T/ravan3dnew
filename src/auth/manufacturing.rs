@@ -3,6 +3,7 @@ use axum::extract::Path;
 use serde::Serialize;
 
 mod manual;
+mod portal;
 
 const MANAGE: &str = "manufacturing.partners.manage";
 
@@ -284,4 +285,5 @@ pub(super) fn routes() -> Router<PgPool> {
             post(note),
         )
         .merge(manual::routes())
+        .merge(portal::routes())
 }
