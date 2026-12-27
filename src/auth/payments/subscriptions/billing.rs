@@ -236,6 +236,7 @@ async fn settle(
         sqlx::query("UPDATE studio_credit_grants g SET revoked_at=now()
             FROM membership_monthly_grants mg WHERE mg.stripe_invoice=$1 AND mg.grant_id=g.id AND g.revoked_at IS NULL")
             .bind(invoice).execute(&mut **tx).await?;
+        promotions::membership_refunded(tx, invoice).await?;
     }
     sqlx::query("INSERT INTO auth_audit_logs(user_id,event,details)
         VALUES($1,'membership.refunds.reconciled',jsonb_build_object('invoice',$2::text,'refunded_cents',$3::int))")

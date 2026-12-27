@@ -6,7 +6,7 @@ const select=$('rule');
 const types=[['Percentage off','percent'],['Fixed amount off','fixed'],['Free delivery','free_shipping'],['Bonus Studio credits','credits']];
 const scopes=[['Shop catalog','catalog'],['Generation credit packages','credits'],['Digital models','digital'],
     ['Professional design fees','design'],['Customized catalog quotes','customized'],['Partner-priced Studio manufacturing','manufacturing'],
-    ['AI generation credit price','generation'],['Regeneration credit price','regeneration']];
+    ['AI generation credit price','generation'],['Regeneration credit price','regeneration'],['Membership first invoice','membership']];
 const fields=[
     ['Code','code','text',true],['Enabled','enabled','checkbox'],['Offer type','kind','select',true],
     ['Amount (basis points, CAD cents, generation credits, or zero for free delivery)','amount','number',true],

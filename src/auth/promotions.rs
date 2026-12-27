@@ -82,6 +82,7 @@ pub(super) enum Service {
     Manufacturing,
     Generation,
     Regeneration,
+    Membership,
 }
 
 impl Service {
@@ -94,6 +95,7 @@ impl Service {
             Self::Manufacturing => "manufacturing",
             Self::Generation => "generation",
             Self::Regeneration => "regeneration",
+            Self::Membership => "membership",
         }
     }
 }
@@ -229,6 +231,7 @@ async fn save_rule(
                     | "manufacturing"
                     | "generation"
                     | "regeneration"
+                    | "membership"
             )
         })
         || ((input.product_id.is_some() || input.kind == "free_shipping")
@@ -387,8 +390,20 @@ async fn active_rule(tx: &mut Tx<'_>, user: Uuid, id: Uuid, scope: &str) -> Resu
          FROM commerce_promotion_redemptions r
          LEFT JOIN commerce_orders o ON o.id=r.order_id
          LEFT JOIN studio_jobs j ON j.id=r.studio_job_id
+         LEFT JOIN membership_subscriptions s ON s.id=r.membership_subscription_id
+         LEFT JOIN membership_subscription_invoices invoice ON invoice.invoice_id=s.purchase_promotion_invoice
          WHERE r.promotion_id=$1 AND (
              j.credit_state<>'released'
+             OR (s.id IS NOT NULL AND (
+                 (invoice.invoice_id IS NULL AND s.ended_at IS NULL
+                       AND (s.checkout_attempted OR s.checkout_expires_at>now()))
+                 OR (invoice.invoice_id IS NOT NULL AND NOT (
+                     coalesce((r.snapshot->>'refund_restores_use')::boolean,false)
+                     AND invoice.paid_cents>0 AND invoice.refunded_cents=invoice.paid_cents
+                     AND NOT EXISTS (SELECT 1 FROM studio_job_credit_allocations a JOIN studio_jobs job ON job.id=a.job_id
+                                     WHERE a.grant_id=r.grant_id AND job.credit_state<>'released')
+                 ))
+             ))
              OR (o.status NOT IN ('cancelled','expired')
                  AND NOT (coalesce((r.snapshot->>'refund_restores_use')::boolean,false) AND o.total_cents>0
                    AND NOT EXISTS (SELECT 1 FROM studio_job_credit_allocations allocation
@@ -589,7 +604,7 @@ pub(super) async fn record_redemption(
     order: Uuid,
     applied: Option<&Applied>,
 ) -> Result<()> {
-    record_application(tx, user, Some(order), None, applied).await
+    record_application(tx, user, Some(order), None, None, applied).await
 }
 
 pub(super) async fn record_generation(
@@ -598,7 +613,16 @@ pub(super) async fn record_generation(
     job: Uuid,
     applied: Option<&Applied>,
 ) -> Result<()> {
-    record_application(tx, user, None, Some(job), applied).await
+    record_application(tx, user, None, Some(job), None, applied).await
+}
+
+pub(super) async fn record_membership(
+    tx: &mut Tx<'_>,
+    user: Uuid,
+    subscription: Uuid,
+    applied: Option<&Applied>,
+) -> Result<()> {
+    record_application(tx, user, None, None, Some(subscription), applied).await
 }
 
 async fn record_application(
@@ -606,6 +630,7 @@ async fn record_application(
     user: Uuid,
     order: Option<Uuid>,
     job: Option<Uuid>,
+    subscription: Option<Uuid>,
     applied: Option<&Applied>,
 ) -> Result<()> {
     let entries = match applied {
@@ -615,11 +640,12 @@ async fn record_application(
     };
     for promo in entries {
         sqlx::query(
-            "INSERT INTO commerce_promotion_redemptions(order_id,studio_job_id,promotion_id,user_id,snapshot)
-            VALUES($1,$2,$3,$4,$5::jsonb)",
+            "INSERT INTO commerce_promotion_redemptions(order_id,studio_job_id,membership_subscription_id,promotion_id,user_id,snapshot)
+            VALUES($1,$2,$3,$4,$5,$6::jsonb)",
         )
         .bind(order)
         .bind(job)
+        .bind(subscription)
         .bind(promo.id)
         .bind(user)
         .bind({
@@ -674,33 +700,56 @@ pub(super) fn priced_lines(
 }
 
 pub(super) async fn paid(tx: &mut Tx<'_>, order: Uuid) -> Result<()> {
+    award_credits(tx, Some(order), None).await
+}
+
+pub(super) async fn membership_paid(tx: &mut Tx<'_>, subscription: Uuid) -> Result<()> {
+    award_credits(tx, None, Some(subscription)).await
+}
+
+async fn award_credits(
+    tx: &mut Tx<'_>,
+    order: Option<Uuid>,
+    subscription: Option<Uuid>,
+) -> Result<()> {
     let awards: Vec<(Uuid, Uuid, Uuid, i32)> = sqlx::query_as(
-        "SELECT promotion_id,user_id,(snapshot->>'actor')::uuid,
+        "SELECT id,user_id,(snapshot->>'actor')::uuid,
         (snapshot->>'credits')::integer FROM commerce_promotion_redemptions
-        WHERE order_id=$1 AND grant_id IS NULL AND (snapshot->>'credits')::integer>0
+        WHERE (order_id=$1 OR membership_subscription_id=$2)
+            AND grant_id IS NULL AND (snapshot->>'credits')::integer>0
         ORDER BY promotion_id",
     )
     .bind(order)
+    .bind(subscription)
     .fetch_all(&mut **tx)
     .await?;
     if awards.is_empty() {
         return Ok(());
     }
     studio::cost::policy_lock(tx).await?;
-    for (promotion, user, actor, amount) in awards {
+    let reason = if subscription.is_some() {
+        "Membership promotion"
+    } else {
+        "Order promotion"
+    };
+    for (redemption, user, actor, amount) in awards {
         let grant = Uuid::new_v4();
         sqlx::query(
             "INSERT INTO studio_credit_grants(id,user_id,actor,amount,reason,expires_at)
-            VALUES($1,$2,$3,$4,'Order promotion',now()+interval '30 days')",
+            VALUES($1,$2,$3,$4,$5,now()+interval '30 days')",
         )
         .bind(grant)
         .bind(user)
         .bind(actor)
         .bind(amount)
+        .bind(reason)
         .execute(&mut **tx)
         .await?;
-        sqlx::query("UPDATE commerce_promotion_redemptions SET grant_id=$3 WHERE order_id=$1 AND promotion_id=$2")
-            .bind(order).bind(promotion).bind(grant).execute(&mut **tx).await?;
+        sqlx::query("UPDATE commerce_promotion_redemptions SET grant_id=$2 WHERE id=$1")
+            .bind(redemption)
+            .bind(grant)
+            .execute(&mut **tx)
+            .await?;
     }
     Ok(())
 }
@@ -720,6 +769,19 @@ pub(super) async fn revoke_if_refunded(tx: &mut Tx<'_>, order: Uuid) -> Result<(
         sqlx::query("UPDATE studio_credit_grants SET revoked_at=now() WHERE id=ANY($1) AND revoked_at IS NULL")
             .bind(&grants).execute(&mut **tx).await?;
     }
+    Ok(())
+}
+
+pub(super) async fn membership_refunded(tx: &mut Tx<'_>, invoice: &str) -> Result<()> {
+    sqlx::query(
+        "UPDATE studio_credit_grants g SET revoked_at=now()
+        FROM commerce_promotion_redemptions r
+        JOIN membership_subscriptions s ON s.id=r.membership_subscription_id
+        WHERE s.purchase_promotion_invoice=$1 AND r.grant_id=g.id AND g.revoked_at IS NULL",
+    )
+    .bind(invoice)
+    .execute(&mut **tx)
+    .await?;
     Ok(())
 }
 

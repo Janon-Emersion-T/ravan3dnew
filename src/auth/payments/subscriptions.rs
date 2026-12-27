@@ -4,6 +4,7 @@ use reqwest::{Method, Url};
 
 pub(super) mod billing;
 mod plan_changes;
+mod purchase_promotions;
 
 #[derive(FromRow)]
 struct Enrollment {
@@ -19,6 +20,10 @@ struct Enrollment {
     stripe_customer: Option<String>,
     ended_at: Option<DateTime<Utc>>,
     cancel_at_period_end: bool,
+    purchase_promotion_codes: Option<String>,
+    purchase_promotion_version: Option<String>,
+    purchase_discount_cents: i32,
+    purchase_promotion_invoice: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -69,7 +74,13 @@ fn timestamp(value: &Value, path: &str) -> Result<DateTime<Utc>> {
         .ok_or(GATEWAY)
 }
 
-async fn enrollment(db: &PgPool, user: Uuid, tier: Uuid, app: &str) -> Result<Enrollment> {
+async fn enrollment(
+    db: &PgPool,
+    user: Uuid,
+    tier: Uuid,
+    app: &str,
+    choice: &purchase_promotions::Choice,
+) -> Result<Enrollment> {
     let mut tx = db.begin().await?;
     sqlx::query("SELECT id FROM users WHERE id=$1 FOR NO KEY UPDATE")
         .bind(user)
@@ -92,13 +103,25 @@ async fn enrollment(db: &PgPool, user: Uuid, tier: Uuid, app: &str) -> Result<En
         if active.tier_id != tier || active.stripe_subscription.is_some() {
             return Err(UNAVAILABLE);
         }
+        purchase_promotions::ensure_review(&active, choice)?;
         return Ok(active);
     }
+    let tier_plan = purchase_promotions::plan(&mut tx, tier).await?;
+    let promo =
+        purchase_promotions::review(&mut tx, user, tier_plan.unit_cents, choice, true).await?;
+    let discount =
+        i32::try_from(promo.as_ref().map_or(0, |promo| promo.discount_cents)).map_err(|_| bad())?;
     let expires = (Utc::now() + chrono::Duration::hours(1)).timestamp();
-    let result = sqlx::query_as("INSERT INTO membership_subscriptions(id,user_id,tier_id,price_id,unit_cents,return_url,checkout_expires_at,billing_interval)
-        SELECT $1,$2,id,stripe_price_id,subscription_cents,$4,to_timestamp($5),billing_interval FROM membership_tiers
-        WHERE id=$3 AND enabled AND stripe_price_id IS NOT NULL RETURNING *")
-        .bind(Uuid::new_v4()).bind(user).bind(tier).bind(app).bind(expires).fetch_optional(&mut *tx).await?.ok_or(UNAVAILABLE)?;
+    let identity = Uuid::new_v4();
+    let result = sqlx::query_as(
+        "INSERT INTO membership_subscriptions(id,user_id,tier_id,price_id,unit_cents,return_url,
+            checkout_expires_at,billing_interval,purchase_promotion_codes,purchase_promotion_version,purchase_discount_cents)
+         VALUES($1,$2,$3,$4,$5,$6,to_timestamp($7),$8,$9,$10,$11) RETURNING *",
+    )
+    .bind(identity).bind(user).bind(tier).bind(tier_plan.price_id).bind(tier_plan.unit_cents)
+    .bind(app).bind(expires).bind(tier_plan.billing_interval).bind(promo.as_ref().map(|promo| &promo.code))
+    .bind(promotions::version(promo.as_ref())?).bind(discount).fetch_one(&mut *tx).await?;
+    promotions::record_membership(&mut tx, user, identity, promo.as_ref()).await?;
     tx.commit().await?;
     Ok(result)
 }
@@ -136,6 +159,7 @@ async fn remote_checkout(
         &enrollment.price_id,
         enrollment.unit_cents,
         &enrollment.billing_interval,
+        enrollment.purchase_promotion_version.is_some(),
     )
     .await?
     {
@@ -161,30 +185,41 @@ async fn remote_checkout(
     let app = format!("{}/account/membership/", enrollment.return_url);
     let id = enrollment.id.to_string();
     let expiry = enrollment.checkout_expires_at.timestamp().to_string();
+    let coupon = purchase_promotions::coupon(gateway, enrollment).await?;
+    let mut fields = vec![
+        ("mode", "subscription"),
+        ("payment_method_collection", "always"),
+        ("payment_method_types[0]", "card"),
+        ("adaptive_pricing[enabled]", "false"),
+        ("automatic_tax[enabled]", "true"),
+        ("billing_address_collection", "required"),
+        ("client_reference_id", &id),
+        ("metadata[ravan_membership]", &id),
+        ("subscription_data[metadata][ravan_membership]", &id),
+        ("line_items[0][price]", &enrollment.price_id),
+        ("line_items[0][quantity]", "1"),
+        ("expires_at", &expiry),
+        ("success_url", &app),
+        ("cancel_url", &app),
+    ];
+    if let Some(coupon) = coupon.as_deref() {
+        fields.push(("discounts[0][coupon]", coupon));
+    }
     stripe::decode(form(
         gateway
             .request(Method::POST, path)?
             .header("Idempotency-Key", format!("ravan-membership-{id}")),
-        &[
-            ("mode", "subscription"),
-            ("payment_method_types[0]", "card"),
-            ("adaptive_pricing[enabled]", "false"),
-            ("automatic_tax[enabled]", "true"),
-            ("billing_address_collection", "required"),
-            ("client_reference_id", &id),
-            ("metadata[ravan_membership]", &id),
-            ("subscription_data[metadata][ravan_membership]", &id),
-            ("line_items[0][price]", &enrollment.price_id),
-            ("line_items[0][quantity]", "1"),
-            ("expires_at", &expiry),
-            ("success_url", &app),
-            ("cancel_url", &app),
-        ],
+        &fields,
     )?)
     .await
 }
 
-async fn start(State(db): State<PgPool>, h: HeaderMap, Path(tier): Path<Uuid>) -> Result<Response> {
+async fn start(
+    State(db): State<PgPool>,
+    h: HeaderMap,
+    Path(tier): Path<Uuid>,
+    input: Option<Json<purchase_promotions::Choice>>,
+) -> Result<Response> {
     origin(&h)?;
     let user = customer(&db, &h).await?.0;
     if !available(&db).await? {
@@ -192,7 +227,8 @@ async fn start(State(db): State<PgPool>, h: HeaderMap, Path(tier): Path<Uuid>) -
     }
     let stripe = stripe::Stripe::configured().ok_or(OFFLINE)?;
     let app = std::env::var("APP_URL").map_err(|_| OFFLINE)?;
-    let record = enrollment(&db, user, tier, app.trim_end_matches('/')).await?;
+    let choice = input.map_or_else(purchase_promotions::Choice::default, |Json(choice)| choice);
+    let record = enrollment(&db, user, tier, app.trim_end_matches('/'), &choice).await?;
     let session = remote_checkout(&db, &stripe, &record).await?;
     record_checkout(&db, record.id, &session).await?;
     if session["status"] != "open" {
@@ -232,8 +268,12 @@ async fn record_checkout(db: &PgPool, id: Uuid, session: &Value) -> Result<()> {
     let expired = session["status"] == "expired";
     let affected = sqlx::query("UPDATE membership_subscriptions SET checkout_session=$2,
         ended_at=CASE WHEN $4 AND stripe_subscription IS NULL THEN coalesce(ended_at,now()) ELSE ended_at END
-        WHERE id=$1 AND (checkout_session IS NULL OR checkout_session=$2) AND checkout_expires_at=$3")
-        .bind(id).bind(remote).bind(checkout_expiry).bind(expired).execute(db).await?;
+        WHERE id=$1 AND (checkout_session IS NULL OR checkout_session=$2) AND checkout_expires_at=$3
+          AND ($4 OR purchase_promotion_version IS NULL OR
+              ($5 AND unit_cents::bigint=$6 AND purchase_discount_cents::bigint=$7))")
+        .bind(id).bind(remote).bind(checkout_expiry).bind(expired)
+        .bind(session["currency"]=="cad").bind(session["amount_subtotal"].as_i64())
+        .bind(session["total_details"]["amount_discount"].as_i64()).execute(db).await?;
     if affected.rows_affected() == 0 {
         return Err(GATEWAY);
     }
@@ -279,8 +319,12 @@ async fn invoice_paid(db: &PgPool, id: Uuid, invoice: &Value) -> Result<()> {
         return Err(GATEWAY);
     }
     let mut tx = db.begin().await?;
+    studio::cost::policy_lock(&mut tx).await?;
     let record = lock(&mut tx, id).await?;
     validate_subscription(&record, customer, subscription)?;
+    if record.purchase_promotion_invoice.as_deref() == Some(invoice_id) {
+        return Ok(());
+    }
     if plan_changes::apply_paid(&mut tx, &record, invoice, invoice_id, subscription).await? {
         tx.commit().await?;
         return Ok(());
@@ -301,10 +345,11 @@ async fn invoice_paid(db: &PgPool, id: Uuid, invoice: &Value) -> Result<()> {
         .as_i64()
         .and_then(|amount| i32::try_from(amount).ok())
         .ok_or(GATEWAY)?;
+    let discounted = purchase_promotions::initial_amount(&record, invoice, paid)?;
     if eligible.next().is_some()
         || end <= start
         || end - start > plan_changes::max_period(&record.billing_interval)
-        || paid < record.unit_cents
+        || paid < discounted.unwrap_or(record.unit_cents)
     {
         return Err(GATEWAY);
     }
@@ -324,6 +369,9 @@ async fn invoice_paid(db: &PgPool, id: Uuid, invoice: &Value) -> Result<()> {
     sqlx::query("INSERT INTO membership_subscription_invoices(invoice_id,subscription_id,starts_at,ends_at,paid_cents,billing_interval)
         VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT DO NOTHING")
         .bind(invoice_id).bind(id).bind(start).bind(end).bind(paid).bind(&record.billing_interval).execute(&mut *tx).await?;
+    if discounted.is_some() {
+        purchase_promotions::attach_invoice(&mut tx, id, invoice_id).await?;
+    }
     tx.commit().await?;
     Ok(())
 }
@@ -599,7 +647,10 @@ pub(super) fn routes() -> Router<PgPool> {
             "/api/account/membership/subscription",
             get(account).post(cancel),
         )
-        .route("/api/account/membership/subscription/{tier}", post(start))
+        .route(
+            "/api/account/membership/subscription/{tier}",
+            get(purchase_promotions::preview).post(start),
+        )
         .merge(plan_changes::routes())
         .merge(billing::routes())
         .route(

@@ -68,6 +68,14 @@ In Commerce → Promotions, select **Partner-priced Studio manufacturing** on a 
 
 A discount stops at the cost recovery floor captured by the accepted quotation, including the originally configured fees and minimum selling price. If the quote already includes a membership discount, enable **Stack with membership discounts** on an eligible rule. The discounted subtotal determines collection tax. Redemptions and bonus credit use the shared order promotion ledger.
 
+## Membership purchase promotions
+
+Choose **Membership first invoice** in Commerce → Promotions. Customers can review up to five compatible codes on a new subscription before opening Stripe Checkout. The review shows the first-invoice discount and any eligible bonus credits. The recurring price remains visible during review.
+
+Use an exclusive-tax CAD recurring price for promoted plans. Stripe Checkout collects the address and calculates tax. Ravan3D combines the approved discounts into one single-use sandbox coupon for the first invoice. Bonus credits are granted after the first paid invoice is verified. A partial refund preserves those credits. A full refund revokes the invoice's promotion credits and restores eligible code use under the rule's refund policy.
+
+The isolated Stripe test key needs coupon write access in addition to the existing price, invoice and Checkout permissions. Loopback tests cover coupon creation, invoice validation, duplicate events and refund restoration. External sandbox checkout and actual webhook delivery require configured Stripe test credentials. [Stripe Checkout discounts](https://docs.stripe.com/payments/checkout/discounts.md?ui=full-page)
+
 ## Combining promotion codes
 
 Customers can enter up to five comma-separated codes in a supported order checkout. Every selected code must allow combinations, and each exclusive stacking group can contribute one code. The highest-priority code applies first. When priorities match, codes apply in alphabetical order. Percentage and fixed discounts run against the remaining eligible subtotal. An individual price floor still applies, and an order can use one free-delivery code.

@@ -1,4 +1,4 @@
-import { $, api, button, link, money, node, show } from '/studio/ui.js';
+import { $, api, button, input, link, money, node, show } from '/studio/ui.js';
 
 const endpoint='/api/account/membership/subscription';
 const sources={manual:'Assigned by Ravan3D',spending:'Qualified by paid orders',subscription:'Paid subscription'};
@@ -50,14 +50,39 @@ async function load(){
         for(const plan of available){
             const title=plan.subscription_cents===undefined?plan.name:plan.name+' · '+planCost(plan);
             plans.append(node('h3',title));
-            if(billing.checkout_available)plans.append(button(active?'Resume Checkout':'Subscribe in Stripe test mode',async()=>{
-                const result=await api(endpoint+'/'+plan.id,{method:'POST'});
-                if(result.url)location.assign(result.url);
-                else await load();
-            }));
+            if(billing.checkout_available){
+                const [label,code]=input('Membership promotion codes, separated by commas (optional)','text',{
+                    maxLength:168,autocomplete:'off',
+                });
+                if(!active)plans.append(label);
+                plans.append(button(active?'Review pending checkout':'Review subscription checkout',
+                    ()=>reviewPurchase(plan,plans,code.value.trim())));
+            }
         }
     }
 }
+async function reviewPurchase(plan,plans,code){
+    const path=endpoint+'/'+encodeURIComponent(plan.id);
+    const query=code?'?'+new URLSearchParams({promo_code:code}):'';
+    const quote=await api(path+query);
+    $('purchase-preview')?.remove();
+    const review=node('section');
+    review.id='purchase-preview';
+    review.append(node('h3','Review '+plan.name),
+        node('p','First invoice before tax '+money(quote.first_subtotal_cents)),
+        node('p','Recurring price '+money(quote.recurring_cents)+' per '+quote.billing_interval));
+    if(quote.promotion_codes)review.append(node('p','Promotion codes '+quote.promotion_codes));
+    if(quote.bonus_credits>0)review.append(node('p',quote.bonus_credits+' bonus Studio credits after the first invoice is paid'));
+    review.append(button('Continue to Stripe checkout',async()=>{
+        const result=await api(path,{method:'POST',body:{
+            promo_code:code||null,promotion_version:quote.promotion_version,
+        }});
+        if(result.url)location.assign(result.url);
+        else await load();
+    }));
+    plans.append(review);
+}
+
 function planCost(plan){
     return money(plan.subscription_cents)+' per '+plan.billing_interval;
 }

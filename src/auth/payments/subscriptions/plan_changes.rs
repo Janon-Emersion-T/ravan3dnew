@@ -42,6 +42,7 @@ pub(super) async fn verify_price(
     price: &str,
     cents: i32,
     interval: &str,
+    require_exclusive_tax: bool,
 ) -> Result<bool> {
     if !price_id(price) {
         return Err(GATEWAY);
@@ -53,6 +54,7 @@ pub(super) async fn verify_price(
         && value["livemode"] == false
         && value["currency"] == "cad"
         && value["unit_amount"] == cents
+        && (!require_exclusive_tax || value["tax_behavior"] == "exclusive")
         && value["billing_scheme"] == "per_unit"
         && value["recurring"]["interval"] == interval
         && value["recurring"]["interval_count"] == 1
@@ -193,6 +195,7 @@ async fn preview(
             &plan.stripe_price_id,
             plan.subscription_cents,
             &plan.billing_interval,
+            false,
         )
         .await?
     {
