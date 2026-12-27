@@ -45,28 +45,28 @@ This matrix tracks the numbered consolidated brief. A partially delivered sectio
 | 33. Stripe subscriptions | Incomplete | Configured monthly CAD test plans use hosted Checkout, signed paid-invoice activation and renewal, and period-end cancellation or resumption. Staff can recover Checkout state and the latest paid invoice through Stripe lookups. Plan changes, proration and external sandbox checkout remain open. |
 | 34. Promotion management | Incomplete | Promotion administration remains open. |
 | 35. Promotion validation | Incomplete | Promotion validation and transactional redemption remain open. |
-| 36. Materials | Incomplete | Studio estimate material density, price and related settings exist. Broader material and supplier configuration remains open. |
+| 36. Materials | Incomplete | Retain material specifications, density and estimate inputs. Add partner-supported materials and finishes. Filament and resin purchasing are intentionally excluded by the business owner. |
 | 37. Color management | Incomplete | Catalog and Studio store color values. Managed swatches, premiums and material compatibility remain open. |
-| 38. Printer management | Incomplete | Studio estimate printer dimensions and feed rate exist. Printer profiles and scheduling remain open. |
+| 38. Internal printer management | Intentionally excluded by business owner | Internal printer scheduling, maintenance and manufacturing resource management are outside scope. Retain print envelope and time-estimation inputs for model validation and partner matching. |
 | 39. Manufacturing capabilities | Incomplete | Material-based manufacturing estimates exist. Configurable manufacturing capabilities remain open. |
 | 40. Geometry analysis | Incomplete | Bounded mesh analysis and volume, bounds and closure metrics exist for supported geometry. Expanded diagnostics remain open. |
 | 41. Slicer integration | Incomplete | Slicer adapters, profiles, job execution and validated results remain open. |
 | 42. Manufacturing estimation engine | Incomplete | Catalog and Studio estimators exist. One shared manufacturing estimator and slicing results remain open. |
 | 43. Target weight handling | Incomplete | Customer target weight and estimated geometry-derived weight exist. Approved and actual weight records remain open. |
 | 44. Finished product inventory | Incomplete | Catalog finished-stock reservations and release exist. Stock movement ledgers and warehouses remain open. |
-| 45. Raw material inventory | Incomplete | Raw material lots, consumption and adjustments remain open. |
-| 46. Made-to-order inventory | Incomplete | Made-to-order sales exist. Material and production reservations remain open. |
+| 45. Raw material inventory | Intentionally excluded by business owner | External printing partners manage filament, resin, batches, consumption and adjustments. |
+| 46. Made-to-order fulfillment | Incomplete | Made-to-order sales exist. Partner assignments and capacity coordination remain open. Internal material reservations are intentionally excluded by the business owner. |
 | 47. Inventory administration | Incomplete | Catalog stock editing exists. Dedicated inventory operations and reporting remain open. |
 | 48. Centralized pricing | Incomplete | Server-calculated catalog and Studio estimates exist. Centralized pricing policy remains open. |
-| 49. Manufacturing cost components | Incomplete | Basic estimate material, labor, printer, setup and margin fields exist. Expanded costs remain open. |
+| 49. Manufacturing cost components | Incomplete | Retain basic estimate inputs. Use quoted partner charges for estimated costs and partner invoices for actual costs, with retail snapshots preserved. |
 | 50. Profitability formulas | Incomplete | Estimate totals and margin fields exist. Fully attributed contribution and profitability remain open. |
 | 51. Customer pricing transparency | Incomplete | Studio estimate visibility has total, basic and detailed settings. Per-customer component policy remains open. |
 | 52. Actual profitability | Incomplete | AI usage and collection revenue exist in the baseline. Actual profitability and cost allocation remain open. |
 | 53. Complete professional design workflow | Incomplete | Professional intake, assignment, staff messages, private notes, revisions and quotes exist. Completion and approval extensions remain open. |
 | 54. Professional service configuration | Incomplete | Professional pricing terms and enablement exist. Additional service configuration remains open. |
-| 55. Configurable production workflows | Incomplete | Configurable production workflows remain open. |
-| 56. Production queue | Incomplete | Production queue and scheduling remain open. |
-| 57. Manufacturing records | Incomplete | Production and manufacturing records remain open. |
+| 55. Configurable partner production workflows | Incomplete | Add configurable partner order stages from quote and acceptance through quality review, shipment, completion and rework. |
+| 56. Partner assignments and fulfillment queue | Incomplete | Add partner selection and a fulfillment queue with order-line assignments, promised dates and reassignment. Internal printer scheduling is intentionally excluded by the business owner. |
+| 57. Partner manufacturing records | Incomplete | Record partner assignments, status, actual measurements and supporting documents. |
 | 58. Quality control | Incomplete | Quality checks, failures, scrap and reprints remain open. |
 | 59. Customer order tracking | Incomplete | Customer collection order status exists. Manufacturing and shipping tracking remain open. |
 | 60. Complete notification infrastructure | Incomplete | In-app notifications and email outbox exist for Studio. Unified preferences and delivery tracking remain open. |
@@ -81,7 +81,7 @@ This matrix tracks the numbered consolidated brief. A partially delivered sectio
 | 69. Customer support and reviews | Incomplete | Support tickets and reviews remain open. |
 | 70. AI usage reporting | Incomplete | Provider request cost and usage reporting exist. Expanded profitability and analytics remain open. |
 | 71. Financial reporting | Incomplete | Order totals, payable events and amount-based refunds exist. Broader financial reporting remains open. |
-| 72. Manufacturing reporting | Incomplete | Manufacturing dashboards and analytics remain open. |
+| 72. Manufacturing reporting | Incomplete | Track partner performance, turnaround, quality, quoted costs and actual costs. |
 | 73. Administration overview | Incomplete | Existing administration overview retained. Expanded operational and financial overview remains open. |
 | 74. RBAC expansion | Incomplete | Distinct payment configuration, reconciliation and refund permissions added. Remaining RBAC subdivisions remain open. |
 | 75. Sensitive operations | Incomplete | Existing staff MFA and AI credential reauthentication are preserved. Payment refund approval and step-up controls remain open. |
@@ -103,7 +103,7 @@ This matrix tracks the numbered consolidated brief. A partially delivered sectio
 | 91. Shipping and tax tests | Incomplete | Local PostgreSQL and HTTP fixtures cover packaging, destination tax, address ownership, stock, dispatch and delivery. External carrier and Stripe Tax verification remains open. |
 | 92. Membership and promotion tests | Incomplete | Authenticated fixtures verify spending qualification, manual overrides, discounted checkout and a single monthly grant across concurrent Studio requests. Signed local fixtures verify paid invoice activation, concurrent replay, renewal, out-of-order status and cancellation. A loopback Stripe API verifies staff recovery, repeat reconciliation and rejection of a Checkout Session from another enrollment. Promotion and external subscription sandbox tests remain open. |
 | 93. Manufacturing tests | Incomplete | Existing geometry, weight and estimate tests exercised. Slicer and production tests remain open. |
-| 94. Inventory tests | Incomplete | Finished-stock reservation and release tested. Raw inventory tests remain open. |
+| 94. Inventory tests | Incomplete | Finished-stock reservation and release tested. Future stock ledger tests cover finished products and variants. Raw material inventory tests are intentionally excluded by the business owner. |
 | 95. Pricing and financial tests | Incomplete | Collection pricing and refund cap tested. Financial reporting and tax adjustment tests remain open. |
 | 96. Security tests | Incomplete | Authentication, MFA, unauthorized private access, credential redaction and webhook authenticity exercised. Broader security testing remains open. |
 | 97. Frontend and browser tests | Incomplete | Existing browser smoke covers desktop/mobile Studio, model viewer and administration. Comprehensive checkout and refund browser journeys remain open. |
@@ -114,10 +114,21 @@ This matrix tracks the numbered consolidated brief. A partially delivered sectio
 | 102. External configuration checklist | Incomplete | Deployment requirements documented for sandbox Stripe, PostgreSQL and AI providers. |
 | 103. Git workflow | Implemented and verified | Verified main and the configured remote, preserved About Us files, and pushed the verified changes. |
 
+## Outsourced manufacturing requirements
+
+| Requirement | Status | Scope |
+| --- | --- | --- |
+| 104. Partner directory and adapters | Incomplete | Configurable company, regions, contacts, capabilities, prices, terms, priority and availability. Manual and partner portal adapters. Add external API adapters only against documented provider contracts. |
+| 105. Partner selection and quoting | Incomplete | Manual, automatic and staff-approved selection, weighted eligibility, scoped quote requests, comparison, approved partner costs and assignment deduplication. |
+| 106. Partner portal and file access | Incomplete | Scoped partner accounts, assigned request and file access, quotes, fulfillment, inspection, tracking, invoices and staff communication. |
+| 107. Partner fulfillment | Incomplete | Configurable production stages, partner-to-Ravan3D or direct customer delivery, collection, split shipments, reassignment and rework. |
+| 108. Partner finance | Incomplete | Partner invoices, manual payment and balance ledgers, credit notes, disputes, reporting and reconciled estimated versus actual partner costs. |
+| 109. Partner verification | Incomplete | Partner authorization, file isolation, assignment concurrency, fulfillment and finance regression tests. |
+
 ## Resume order
 
 - Implement Stripe subscription tier changes and proration with an accepted price preview, an invoice-driven switch to the new tier and full billing-event history for staff.
-- Continue with promotion redemption and manufacturing configuration. Complete public digital product listings and add pricing for additional Tripo operations as their processing workflow is implemented.
+- Continue with promotion redemption, then manufacturing partner onboarding, selection, quotations, portal and fulfillment. Retain model validation, optional slicing and finished-product inventory. Complete public digital listings and price additional Tripo operations alongside their processing workflows.
 - Verify the Stripe Tax journal and reversals against a configured external sandbox. External sandbox verification is independent of remaining application work.
 
 ## End-to-end acceptance
@@ -132,7 +143,7 @@ This matrix tracks the numbered consolidated brief. A partially delivered sectio
 | 6. Digital purchase | Private project-owner digital purchase and verified download entitlements pass local fixtures. Public product listings remain open. |
 | 7. Membership | Staff tier management, customer tier display, catalog discounts and signed subscription activation, renewal and cancellation pass local fixtures. Plan changes and external sandbox checkout remain open. |
 | 8. Returning customer benefits | Studio individual allowances and one monthly membership grant pass local fixtures. Paid subscription credits share the same ledger. Promotion benefits remain open. |
-| 9. Manufacturing | Geometry and material estimates pass. Production, slicing and quality control remain open. |
+| 9. Manufacturing | Geometry and material estimates pass. Partner management, outsourced production, optional slicing and quality control remain open. |
 | 10. Canadian shipping | Canadian catalog delivery now supports posted zone rates, destination taxes and manual shipment tracking. Live carrier rates, split shipments and external Stripe Tax sandbox verification remain open. |
 | 11. Refund | Order-wide cash and Stripe refund accounting passes with fixtures. A Stripe sandbox refund remains externally unverified. |
 | 12. Profitability | Actual margin, manufacturing attribution and financial documents remain open. |
