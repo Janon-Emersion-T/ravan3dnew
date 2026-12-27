@@ -24,6 +24,7 @@ async fn moderation() -> Json<Value> {
 async fn response(Json(input): Json<Value>) -> Json<Value> {
     let schema = &input["text"]["format"]["schema"]["properties"];
     let data = if schema.get("reply").is_some() {
+        assert_eq!(input["max_output_tokens"], 160);
         json!({"decision":"allow","reply":"How wide should the pen tray be?","summary":"A desktop pen tray",
             "specification":{"product_name":"Pen tray","height_mm":24,"material":"PLA"},"ready_for_generation":false})
     } else {
@@ -125,6 +126,15 @@ async fn mocked_job_lifecycle_credit_budget_and_recovery(pool: PgPool) {
     let app = Router::new()
         .route("/moderations", post(moderation))
         .route("/responses", post(response))
+        .route(
+            "/responses/input_tokens",
+            post(|Json(body): Json<Value>| async move {
+                assert!(body.get("instructions").is_some());
+                assert!(body.pointer("/text/format/schema").is_some());
+                assert!(body.get("store").is_none() && body.get("max_output_tokens").is_none());
+                Json(json!({"object":"response.input_tokens","input_tokens":200}))
+            }),
+        )
         .route("/generation/text-to-model", post(create))
         .route("/tasks/{id}", get(result))
         .route("/asset", get(asset))
@@ -132,17 +142,21 @@ async fn mocked_job_lifecycle_credit_budget_and_recovery(pool: PgPool) {
     let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
     provider::MOCK_BASE
         .scope(base, async {
-            let answer = provider::Api::openai("inert-local-provider-fixture", 5)
-                .design(provider::DesignInput {
+            let api = provider::Api::openai("inert-local-provider-fixture", 5);
+            let mut design_request = provider::DesignRequest::new(
+                provider::DesignInput {
                     model: provider::OPENAI_MODELS[0],
                     style: "concise",
                     text: "A pen tray",
                     summary: "",
                     specification: json!({}),
                     images: &[],
-                })
-                .await
-                .unwrap();
+                },
+                1800,
+            );
+            assert_eq!(api.input_tokens(&design_request).await.unwrap(), 200);
+            design_request.limit_output(160);
+            let answer = api.design(design_request).await.unwrap();
             assert_eq!(answer.specification["height_mm"], 24);
             assert!(!answer.ready_for_generation);
             let first = Uuid::new_v4();
@@ -516,4 +530,76 @@ async fn generation_codes_reserve_one_redemption_without_spending_free_allowance
             .is_ok()
     );
     tx.commit().await.unwrap();
+}
+
+#[sqlx::test(migrations = "./migrations")]
+#[ignore = "requires disposable PostgreSQL and a test Studio master key"]
+async fn assistant_project_budget_reserves_tokens_before_concurrent_responses(pool: PgPool) {
+    let (user, project) = provision(&pool).await;
+    let first = Uuid::new_v4();
+    let second = Uuid::new_v4();
+    let third = Uuid::new_v4();
+    let mut tx = pool.begin().await.unwrap();
+    cost::policy_lock(&mut tx).await.unwrap();
+    cost::reserve(&mut tx, "openai", "conversation", user, project, first)
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    let (a, b) = tokio::join!(
+        assistant_budget::reserve(&pool, project, first, 600, 200, 1800),
+        assistant_budget::reserve(&pool, project, first, 600, 200, 1800)
+    );
+    assert_ne!(a.is_ok(), b.is_ok());
+    assert_eq!(a.or(b).unwrap(), 400);
+    let mut tx = pool.begin().await.unwrap();
+    cost::settle(
+        &mut tx,
+        first,
+        "accounted",
+        Some(provider::Tokens {
+            input_tokens: 200,
+            output_tokens: 40,
+        }),
+        None,
+    )
+    .await
+    .unwrap();
+    tx.commit().await.unwrap();
+    let mut tx = pool.begin().await.unwrap();
+    cost::policy_lock(&mut tx).await.unwrap();
+    cost::reserve(&mut tx, "openai", "conversation", user, project, second)
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    assert_eq!(
+        assistant_budget::reserve(&pool, project, second, 600, 200, 1800)
+            .await
+            .unwrap(),
+        160
+    );
+    let mut tx = pool.begin().await.unwrap();
+    cost::settle(&mut tx, second, "uncertain", None, None)
+        .await
+        .unwrap();
+    cost::policy_lock(&mut tx).await.unwrap();
+    cost::reserve(&mut tx, "openai", "conversation", user, project, third)
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    assert!(
+        assistant_budget::reserve(&pool, project, third, 600, 200, 1800)
+            .await
+            .is_err()
+    );
+    let mut tx = pool.begin().await.unwrap();
+    cost::settle(&mut tx, second, "released", None, None)
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    assert_eq!(
+        assistant_budget::reserve(&pool, project, third, 600, 200, 1800)
+            .await
+            .unwrap(),
+        160
+    );
 }

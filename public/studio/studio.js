@@ -360,6 +360,11 @@ function render(fresh) {
     const options=generationMethods.filter(name=>config[name]);
     $('generation').hidden=!config.tripo||!config.openai||project.state!=='draft'
         ||!generationMethods.includes(project.method)||!options.length;
+    const questions=$('required-design-questions');
+    const missing=Object.entries(config.required_design_questions??{})
+        .filter(([field])=>!project.specification?.[field]).map(([,question])=>node('li',question));
+    questions.replaceChildren(...missing);
+    questions.hidden=missing.length===0;
     if(fresh){
         $('generation-method').replaceChildren(...options.map(name=>new Option(methods[name],name)));
         if(options.includes(project.method)) $('generation-method').value=project.method;

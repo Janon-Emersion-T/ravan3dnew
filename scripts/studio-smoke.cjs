@@ -160,6 +160,7 @@ async function chromium(customer, staff, project, partner, manufacturingOrder, o
         await waitFor("Array.from(document.querySelectorAll('#queue button')).some(b => b.textContent === 'Desk tray smoke')");
         await evaluate("document.getElementById('configuration').open = true");
         await waitFor("document.getElementById('provider-forms')?.textContent.includes('OpenAI')");
+        await waitFor("!!document.querySelector('#settings input[name=assistant_language]')");
         await cdp('Page.navigate',{url:app.origin+'/admin/commerce/partner-quotes/?service='+service});
         await waitFor("document.getElementById('requests')?.textContent.includes('Approved partner cost')");
         if(operator){
@@ -937,6 +938,30 @@ async function stackedPromotionSmoke(customer, staff, product) {
     console.log('Promotion stacking smoke passed for eligibility, priority, exact prices, independent grants and refund restoration.');
 }
 
+async function assistantSettingsSmoke(customer, staff) {
+    const path='/api/admin/studio/configuration';
+    const read=async()=>(await call(path,{cookie:staff.cookie})).result;
+    const settings=(await read()).settings;
+    const save=(body,status=204)=>call(path,{cookie:staff.cookie,method:'POST',body,status});
+    await save({...settings,assistant_language:'fr-CA',assistant_templates:{unknown:'Unsupported template'}},400);
+    await save({...settings,assistant_language:'fr-CA',assistant_templates:{text:'Ask about material first.'},
+        required_design_questions:{material:'Which material should we use?'},assistant_project_tokens:2400,assistant_output_tokens:700});
+    try{
+        const current=(await read()).settings;
+        assert.equal(current.assistant_language,'fr-CA');
+        assert.equal(current.assistant_project_tokens,2400);
+        assert.equal(current.assistant_output_tokens,700);
+        assert.deepEqual(current.assistant_templates,{text:'Ask about material first.'});
+        const publicSettings=(await call('/api/studio',{cookie:customer.cookie})).result;
+        assert.deepEqual(publicSettings.required_design_questions,{material:'Which material should we use?'});
+        assert.equal(publicSettings.assistant_templates,undefined);
+    }finally{
+        const {revision}=(await read()).settings;
+        await save({...settings,revision});
+    }
+    console.log('Studio assistant settings smoke passed for staff validation and customer question visibility.');
+}
+
 async function subscriptionSmoke(customer, staff) {
     const secret=process.env.RAVAN_STRIPE_WEBHOOK_SECRET;
     if(!secret)return;
@@ -1505,6 +1530,7 @@ async function main() {
     await studioServiceSales(customer,stranger,staff,professional.id,created.id,upload.version,upload.id);
     await membershipSmoke(customer,stranger,staff,product);
     await subscriptionSmoke(stranger,staff);
+    await assistantSettingsSmoke(customer,staff);
     await promotionSmoke(customer,stranger,staff,product);
     await stackedPromotionSmoke(customer,staff,product);
     const manufacturingOrder=await manufacturingSmoke(customer,staff,product,offer);

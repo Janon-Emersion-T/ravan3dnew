@@ -3,6 +3,8 @@ use serde_json::Value;
 use sqlx::{Postgres, Transaction};
 
 mod admin;
+mod assistant_budget;
+mod assistant_policy;
 pub(super) mod cost;
 mod credentials;
 pub(super) mod credit_sales;
@@ -105,6 +107,7 @@ pub(super) fn routes(db: PgPool) -> Router<PgPool> {
     projects::routes()
         .merge(files::routes())
         .merge(talk::routes())
+        .merge(assistant_budget::routes())
         .merge(credit_sales::routes())
         .merge(design_payments::routes())
         .merge(digital_sales::routes())

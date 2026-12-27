@@ -121,6 +121,10 @@ pub(super) fn text_prompt(specification: &Value, instructions: &str) -> Result<S
     Ok(prompt.chars().take(1_024).collect())
 }
 
+pub(super) fn assistant_fields() -> Vec<&'static str> {
+    TEXT.iter().chain(NUMBERS).copied().collect()
+}
+
 pub(super) fn schema() -> Value {
     let mut fields = BTreeMap::new();
     for name in TEXT {

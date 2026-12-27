@@ -25,6 +25,8 @@ async fn configuration(State(db): State<PgPool>, h: HeaderMap) -> Result<Respons
     let mut value = parse(&raw)?;
     value["available_models"] =
         json!({"openai":provider::OPENAI_MODELS,"tripo":provider::TRIPO_MODELS});
+    value["assistant_fields"] = json!(spec::assistant_fields());
+    value["assistant_methods"] = json!(assistant_policy::METHODS);
     value["capabilities"] = json!({
         "openai":["design conversation","image understanding","structured output","safety classification"],
         "tripo":["text-to-3D","image-to-3D","multiview-to-3D"],
@@ -40,6 +42,7 @@ async fn save_settings(
 ) -> Result<StatusCode> {
     origin(&h)?;
     let actor = staff::permission(&db, &h, "studio.configure").await?;
+    assistant_policy::validate_settings(&input)?;
     for (field, limit) in [
         ("assistant_name", 80),
         ("welcome", 500),
@@ -70,7 +73,12 @@ async fn save_settings(
            assistant_name=v.assistant_name,welcome=v.welcome,instructions=v.instructions,
            customer_email=v.customer_email,failure_email=v.failure_email,admin_email=v.admin_email,
            pricing_visibility=v.pricing_visibility,additional_safety_terms=v.additional_safety_terms,suggested_prompts=v.suggested_prompts,
-           generation_mode=coalesce(v.generation_mode,s.generation_mode)
+           generation_mode=coalesce(v.generation_mode,s.generation_mode),
+           assistant_language=coalesce(v.assistant_language,s.assistant_language),
+           assistant_templates=coalesce(v.assistant_templates,s.assistant_templates),
+           required_design_questions=coalesce(v.required_design_questions,s.required_design_questions),
+           assistant_project_tokens=coalesce(v.assistant_project_tokens,s.assistant_project_tokens),
+           assistant_output_tokens=coalesce(v.assistant_output_tokens,s.assistant_output_tokens)
          FROM jsonb_populate_record(NULL::studio_settings,$1::jsonb) v WHERE v.revision=s.revision
          RETURNING s.revision,to_jsonb(s)::text",
     ).bind(encode(&input)?).fetch_optional(&mut *tx).await.map_err(admin_input)?;

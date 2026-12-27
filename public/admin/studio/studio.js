@@ -80,6 +80,19 @@ async function openProject(item){
     const actions=node('div',undefined,'row');
     actions.append(button('Use this customer in allowances',()=>copyCustomer(item)));
     area.replaceChildren(actions);
+    if(configuration){
+        const budget=node('details');
+        budget.append(node('summary','Project assistant token limit'),
+            node('p','Leave blank to inherit the Studio limit. Enter zero for an unlimited project.'),
+            quickForm([['token_limit','number']],async data=>{
+                await api(root+'/projects/'+id+'/assistant-budget',{method:'POST',body:{
+                    token_limit:data.token_limit,expected_limit:project.assistant_token_override,
+                }});
+                show('Project token limit saved.');
+                await refreshProject();
+            },'Save project token limit',{token_limit:project.assistant_token_override}));
+        area.append(budget);
+    }
     if(project.catalog)area.append(link('Original Shop product','/shop/?product='+encodeURIComponent(project.catalog.slug)));
     if(project.catalog?.has_preview&&project.catalog_product)area.append(button('Preview original Shop model',async()=>{
         clearViewer();viewport=new AbortController();$('viewer').hidden=false;
@@ -200,9 +213,9 @@ async function openProject(item){
 const settingsDefs=[
     ...['enabled','professional','catalog','uploaded_models','customer_email','failure_email'].map(key=>[key,'checkbox']),
     ...['free_allowance','projects_limit','versions_limit','storage_bytes','retention_days','queue_limit','concurrency',
-        'project_generations','conversations_per_day'].map(key=>[key,'number']),
+        'project_generations','conversations_per_day','assistant_project_tokens','assistant_output_tokens'].map(key=>[key,'number']),
     controls('recurrence',['once','day','week','month','year']),controls('generation_mode',['manual','hybrid','automatic']),controls('pricing_visibility',['total','basic','detailed']),
-    ['assistant_name','text'],['welcome','textarea'],['instructions','textarea'],['suggested_prompts','textarea'],['additional_safety_terms','textarea'],['admin_email','email']
+    ['assistant_name','text'],['assistant_language','text'],['welcome','textarea'],['instructions','textarea'],['suggested_prompts','textarea'],['additional_safety_terms','textarea'],['admin_email','email']
 ];
 const materialDefs=[
     ['name','text'],['enabled','checkbox'],
@@ -212,6 +225,52 @@ const materialDefs=[
 ];
 const serviceDefs=['consultation_cents','hourly_cents','minimum_cents','fixed_cents','included_revisions','revision_cents',
     'estimated_days'].map(name=>[name,'number']);
+function assistantControls(form){
+    const templates=node('details');
+    templates.append(node('summary','Assistant templates'));
+    for(const method of configuration.assistant_methods){
+        const [label,field]=input(methods[method]??title(method),'textarea',{
+            maxLength:1200,value:configuration.settings.assistant_templates?.[method]??'',
+        });
+        field.dataset.template=method;
+        templates.append(label);
+    }
+    const questions=node('details');
+    const list=node('div');
+    questions.append(node('summary','Required design questions'),list);
+    function row(key='',text=''){
+        const entry=node('div');
+        entry.dataset.designQuestion='';
+        const [fieldLabel,field]=input('Specification field','select',{required:true});
+        field.add(new Option('Choose a field',''));
+        for(const name of configuration.assistant_fields)field.add(new Option(title(name),name));
+        field.value=key;
+        const [questionLabel,question]=input('Question for the customer','text',{
+            value:text,maxLength:240,required:true,
+        });
+        entry.append(fieldLabel,questionLabel,button('Remove question',()=>entry.remove()));
+        list.append(entry);
+    }
+    for(const [field,question] of Object.entries(configuration.settings.required_design_questions??{}))row(field,question);
+    questions.append(button('Add required question',()=>{
+        if(list.children.length>=12)throw new Error('Use up to 12 required questions.');
+        row();
+    }));
+    form.lastElementChild.before(templates,questions);
+}
+
+function assistantValues(form){
+    const templates=Object.fromEntries([...form.querySelectorAll('[data-template]')]
+        .map(field=>[field.dataset.template,field.value.trim()]).filter(([,value])=>value));
+    const questions={};
+    for(const row of form.querySelectorAll('[data-design-question]')){
+        const field=row.querySelector('select').value;
+        if(Object.hasOwn(questions,field))throw new Error('Use one required question per specification field.');
+        questions[field]=row.querySelector('input').value.trim();
+    }
+    return {assistant_templates:templates,required_design_questions:questions};
+}
+
 async function config(){
     const output=$('configuration-status');output.textContent='Loading settings…';
     try{configuration=await api(root+'/configuration');}
@@ -244,6 +303,7 @@ async function config(){
     }
     $('provider-forms').replaceChildren(...providers);
     fieldset($('settings'),settingsDefs,configuration.settings);
+    assistantControls($('settings'));
     fieldset($('professional'),serviceDefs,configuration.professional_policy);
     fieldset($('material'),materialDefs,{enabled:true,shell_microns:800,infill_percent:20});
     $('material-list').replaceChildren(...configuration.materials.map(m=>button('Edit '+m.name,()=>{
@@ -252,7 +312,10 @@ async function config(){
 }
 formAction($('queue-filters'),async()=>{page=1;await list();});
 formAction($('settings'),async form=>{
-    await api(root+'/configuration',{method:'POST',body:{...values(form),additional_safety_terms:form.elements.additional_safety_terms.value,revision:configuration.settings.revision}});
+    const body={...values(form),...assistantValues(form),additional_safety_terms:form.elements.additional_safety_terms.value,
+        revision:configuration.settings.revision};
+    body.assistant_language=body.assistant_language?.trim()||'auto';
+    await api(root+'/configuration',{method:'POST',body});
     show('Studio settings saved.');await config();
 });
 formAction($('material'),async form=>{await api(root+'/materials',{method:'POST',body:values(form)});show('Material saved.');await config();});

@@ -77,26 +77,56 @@ async fn converse(
         tx.commit().await?;
         return Err(provider::Failure::Blocked.api());
     }
-    let (style, mode): (String, String) =
-        sqlx::query_as("SELECT instructions,generation_mode FROM studio_settings")
-            .fetch_one(&mut *tx)
-            .await?;
+    let specification = parse(&p.specification)?;
+    let assistant = assistant_policy::read(&mut tx).await?;
+    let style = assistant.style(&p.method, &specification);
+    let token_limit =
+        assistant_budget::limit(&mut tx, project, assistant.assistant_project_tokens).await?;
     let policy =
         cost::reserve(&mut tx, "openai", "conversation", user, project, request.id).await?;
     tx.commit().await?;
     let key = credentials::load(&db, "openai", policy.credential_version.ok_or(UNAVAILABLE)?).await;
     let response = match &key {
         Ok(key) => {
-            provider::Api::openai(key, policy.timeout_seconds)
-                .design(provider::DesignInput {
+            let api = provider::Api::openai(key, policy.timeout_seconds);
+            let output_limit = assistant.assistant_output_tokens;
+            let mut design = provider::DesignRequest::new(
+                provider::DesignInput {
                     model: &policy.model,
                     style: &style,
                     summary: &p.summary,
                     text,
-                    specification: parse(&p.specification)?,
+                    specification,
                     images: &images,
-                })
-                .await
+                },
+                output_limit,
+            );
+            if token_limit > 0 {
+                let reserved = match api.input_tokens(&design).await {
+                    Ok(tokens) => {
+                        assistant_budget::reserve(
+                            &db,
+                            project,
+                            request.id,
+                            token_limit,
+                            tokens,
+                            output_limit,
+                        )
+                        .await
+                    }
+                    Err(error) => Err(error.api()),
+                };
+                match reserved {
+                    Ok(output) => design.limit_output(output),
+                    Err(error) => {
+                        let mut tx = db.begin().await?;
+                        cost::settle(&mut tx, request.id, "released", None, None).await?;
+                        tx.commit().await?;
+                        return Err(error);
+                    }
+                }
+            }
+            api.design(design).await
         }
         Err(_) => Err(provider::Failure::Rejected),
     };
@@ -125,8 +155,10 @@ async fn converse(
             if updated.rows_affected() == 0 {
                 return Ok(private(json!({"saved":true,"specification_conflict":true})));
             }
-            if answer.ready_for_generation
-                && mode == "automatic"
+            let required_questions = assistant.unanswered(&answer.specification);
+            let ready = answer.ready_for_generation && required_questions.is_empty();
+            if ready
+                && assistant.generation_mode == "automatic"
                 && images.is_empty()
                 && p.method == "text"
             {
@@ -157,8 +189,8 @@ async fn converse(
                 }
             }
             Ok(private(
-                json!({"saved":true,"generation_confirmation_required":
-                mode=="hybrid" && answer.ready_for_generation}),
+                json!({"saved":true,"required_questions":required_questions,"generation_confirmation_required":
+                assistant.generation_mode=="hybrid" && ready}),
             ))
         }
         Err(failure) => {

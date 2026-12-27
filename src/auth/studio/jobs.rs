@@ -155,6 +155,7 @@ async fn enqueue(db: &PgPool, user: Uuid, project: Uuid, input: Generate) -> Res
         return Err(MISSING);
     }
     let spec = parse(&p.specification)?;
+    assistant_policy::require_answers(&mut tx, &spec).await?;
     if input.automatic {
         let opted_in: bool = sqlx::query_scalar(
             "SELECT p.method='text' AND p.generation_opt_in AND s.generation_mode='automatic'

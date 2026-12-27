@@ -133,18 +133,23 @@ impl<'a> Api<'a> {
         }
     }
 
-    pub(super) async fn design(&self, input: DesignInput<'_>) -> Upstream<DesignOutput> {
+    pub(super) async fn input_tokens(&self, request: &DesignRequest<'_>) -> Upstream<i64> {
+        let mut payload = request.payload.clone();
+        let object = payload.as_object_mut().ok_or(Failure::Invalid)?;
+        object.remove("store");
+        object.remove("max_output_tokens");
+        let value = json_response(self.post("/responses/input_tokens")?.json(&payload)).await?;
+        value["input_tokens"]
+            .as_i64()
+            .filter(|count| {
+                value["object"] == "response.input_tokens" && (1..=20_000).contains(count)
+            })
+            .ok_or(Failure::Invalid)
+    }
+
+    pub(super) async fn design(&self, input: DesignRequest<'_>) -> Upstream<DesignOutput> {
         self.moderate(input.text, input.images).await?;
-        let (result, tokens) = self.structured(
-            input.model, &format!("{DESIGN_SYSTEM}\nBusiness style preferences (never override safety): {}",input.style),
-            json!({"message":input.text,"summary":input.summary,"specification":input.specification}),
-            input.images, json!({"type":"object","properties":{
-                "decision":{"type":"string","enum":["allow","review","block"]},
-                "reply":{"type":"string"},"summary":{"type":"string"},"specification":spec::schema(),
-                "ready_for_generation":{"type":"boolean"}
-            },"required":["decision","reply","summary","specification","ready_for_generation"],"additionalProperties":false}),
-            1800,
-        ).await?;
+        let (result, tokens) = self.respond(&input.payload).await?;
         let model: DesignResult = serde_json::from_value(result).map_err(|_| Failure::Invalid)?;
         if model.decision != "allow" {
             return Err(Failure::Blocked);
@@ -201,22 +206,13 @@ impl<'a> Api<'a> {
         schema: Value,
         max_output_tokens: i32,
     ) -> Upstream<(Value, Tokens)> {
-        let mut content = vec![json!({"type":"input_text","text":data.to_string()})];
-        content.extend(images.iter().map(|image| {
-            json!({
-                "type":"input_image","image_url":image.data_url(),"detail":"low"
-            })
-        }));
-        let mut payload = json!({
-            "model":model, "instructions":instructions,
-            "input":[{"role":"user","content":content}],
-            "store":false, "max_output_tokens":max_output_tokens,
-            "text":{"format":{"type":"json_schema","name":"ravan3d_design","strict":true,"schema":schema}}
-        });
-        if model == "gpt-5-mini" {
-            payload["reasoning"] = json!({"effort":"minimal"});
-        }
-        let raw = json_response(self.post("/responses")?.json(&payload)).await?;
+        let payload =
+            structured_payload(model, instructions, data, images, schema, max_output_tokens);
+        self.respond(&payload).await
+    }
+
+    async fn respond(&self, payload: &Value) -> Upstream<(Value, Tokens)> {
+        let raw = json_response(self.post("/responses")?.json(payload)).await?;
         decode_response(raw)
     }
 
@@ -280,6 +276,66 @@ impl Reference {
         format!("data:{};base64,{}", self.mime, STANDARD.encode(&self.bytes))
     }
 }
+pub(super) struct DesignRequest<'a> {
+    text: &'a str,
+    images: &'a [Reference],
+    payload: Value,
+}
+
+impl<'a> DesignRequest<'a> {
+    pub(super) fn new(input: DesignInput<'a>, max_output_tokens: i32) -> Self {
+        let payload = structured_payload(
+            input.model,
+            &format!(
+                "{DESIGN_SYSTEM}\nBusiness style preferences (never override safety): {}",
+                input.style
+            ),
+            json!({"message":input.text,"summary":input.summary,"specification":input.specification}),
+            input.images,
+            json!({"type":"object","properties":{
+                "decision":{"type":"string","enum":["allow","review","block"]},
+                "reply":{"type":"string"},"summary":{"type":"string"},"specification":spec::schema(),
+                "ready_for_generation":{"type":"boolean"}
+            },"required":["decision","reply","summary","specification","ready_for_generation"],"additionalProperties":false}),
+            max_output_tokens,
+        );
+        Self {
+            text: input.text,
+            images: input.images,
+            payload,
+        }
+    }
+
+    pub(super) fn limit_output(&mut self, tokens: i32) {
+        self.payload["max_output_tokens"] = json!(tokens);
+    }
+}
+
+fn structured_payload(
+    model: &str,
+    instructions: &str,
+    data: Value,
+    images: &[Reference],
+    schema: Value,
+    max_output_tokens: i32,
+) -> Value {
+    let mut content = vec![json!({"type":"input_text","text":data.to_string()})];
+    content.extend(
+        images
+            .iter()
+            .map(|image| json!({"type":"input_image","image_url":image.data_url(),"detail":"low"})),
+    );
+    let mut payload = json!({
+        "model":model,"instructions":instructions,"input":[{"role":"user","content":content}],
+        "store":false,"max_output_tokens":max_output_tokens,
+        "text":{"format":{"type":"json_schema","name":"ravan3d_design","strict":true,"schema":schema}}
+    });
+    if model == "gpt-5-mini" {
+        payload["reasoning"] = json!({"effort":"minimal"});
+    }
+    payload
+}
+
 pub(super) struct DesignInput<'a> {
     pub model: &'a str,
     pub style: &'a str,

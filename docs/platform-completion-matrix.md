@@ -15,7 +15,7 @@ This matrix tracks the numbered consolidated brief. A partially delivered sectio
 | 3. EXISTING IMPLEMENTATION TO PRESERVE | Implemented and verified | Commerce and Studio regression suites passed against disposable PostgreSQL. |
 | 4. Complete all creation methods | Incomplete | Text, image and multi-image adapters, GLB/glTF/OBJ/STL intake, scaling, catalog references and human design intake exist. Advanced uploaded-model processing remains open. |
 | 5. Automatic and hybrid generation | Incomplete | Migration 0015, Studio conversation and generation handlers, project opt-in and the AI Control Center. Automatic eligibility and duplicate requests tested. Image-based jobs still require confirmation. |
-| 6. Complete OpenAI design intelligence | Incomplete | OpenAI Responses, summaries and strict validated specifications exist. Readiness implemented. Configurable language, required questions, templates and per-project token controls remain open. |
+| 6. Complete OpenAI design intelligence | External provider verification open | OpenAI Responses validates design specifications and readiness. Staff configure reply locale, per-intake templates and required specification questions. Configurable default and per-project overrides cap design conversation tokens. Local fixtures exercise exact input counting, bounded response requests and concurrency. External provider verification requires configured credentials. |
 | 7. Complete Tripo processing capabilities | Incomplete | Text, single-image and multiview mock contracts are covered. Tripo retopology, texturing, conversion and other advanced processing remain open. |
 | 8. Expanded model format support | Incomplete | Private GLB, self-contained glTF, binary and ASCII STL, triangular OBJ and core 3MF intake normalize to private GLB. Core 3MF units and build transforms are applied in millimetres. Approved solid geometry dimensioned in millimetres supports scoped STL export. Extended 3MF and other conversions remain open. |
 | 9. Deterministic model customization | Incomplete | Reviewed deterministic dimensional scaling exists. Printable text, logo and arbitrary geometry changes remain open. |
@@ -129,7 +129,6 @@ This matrix tracks the numbered consolidated brief. A partially delivered sectio
 
 - Verify subscription refund initiation and event delivery externally when Stripe sandbox credentials and the webhook endpoint are configured.
 - Integrate documented advanced Tripo processing and apply generation credit promotions when each paid operation is available.
-- Configure Studio assistant language, templates, required questions and project token limits.
 - Verify the Stripe Tax journal and reversals against a configured external sandbox. External sandbox verification is independent of remaining application work.
 
 ## End-to-end acceptance

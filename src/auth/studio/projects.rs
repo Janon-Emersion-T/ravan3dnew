@@ -148,6 +148,7 @@ pub(super) async fn detail(
         "SELECT jsonb_build_object(
             'id',p.id,'title',p.title,'method',p.method,'state',p.state,'revision',p.revision,
             'specification',p.specification,'catalog',p.catalog_snapshot,'catalog_product',p.catalog_product,
+            'assistant_token_override',CASE WHEN $2::uuid IS NULL THEN p.assistant_token_override END,
             'active_version',p.active_version,'generation_opt_in',p.generation_opt_in,'can_manage_usage',$2::uuid IS NULL AND $3,
             'messages',coalesce((SELECT jsonb_agg(m ORDER BY m.created_at,m.id) FROM (
                 SELECT id,role,body,created_at FROM studio_messages WHERE project_id=p.id ORDER BY created_at DESC,id DESC LIMIT 150) m),'[]'),
@@ -306,6 +307,7 @@ async fn options(State(db): State<PgPool>, h: HeaderMap) -> Result<Response> {
     let settings:String=sqlx::query_scalar(
         "SELECT jsonb_build_object('enabled',s.enabled,'professional',s.professional,'catalog',s.catalog,
           'uploaded_models',s.uploaded_models,'generation_mode',s.generation_mode,'assistant_name',s.assistant_name,'welcome',s.welcome,'pricing',s.pricing_visibility,'suggested_prompts',s.suggested_prompts,
+          'required_design_questions',s.required_design_questions,
           'openai',o.enabled AND o.credential_version IS NOT NULL,
           'tripo',t.enabled AND t.credential_version IS NOT NULL,
           'text',t.text_enabled,'image',t.image_enabled,'multiview',t.multiview_enabled,
