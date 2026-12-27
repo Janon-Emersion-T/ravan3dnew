@@ -2,6 +2,7 @@ use super::*;
 use axum::extract::Path;
 use serde::Serialize;
 
+mod finance;
 mod manual;
 mod portal;
 pub(super) mod pricing;
@@ -296,4 +297,5 @@ pub(super) fn routes() -> Router<PgPool> {
         .merge(workflow::routes())
         .merge(quality::routes())
         .merge(shipments::routes())
+        .merge(finance::routes())
 }

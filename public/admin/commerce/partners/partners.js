@@ -1,4 +1,5 @@
 import { $, api, formAction, input, node, show } from '/studio/ui.js';
+import { financeHistory } from '/manufacturing/finance.js';
 
 const root='/api/admin/manufacturing/partners';
 const chooser=$('partner');
@@ -80,6 +81,7 @@ async function load(selected=chooser.value){
     $('directory').hidden=false;
     $('details').hidden=!state;
     if(!state)return;
+    $('partner-financial-history').replaceChildren(financeHistory(root+'/'+chooser.value+'/finance'));
     options(locationChooser,state.locations.map(row=>[row.label,row.id]),'New location');
     options(offerChooser,state.offers.map(row=>[[row.technology,row.material,row.color,row.finish].filter(Boolean).join(' · '),row.id]),'New capability');
     $('capabilities').hidden=state.locations.length===0;

@@ -2,6 +2,7 @@ import { $, api, formAction, input, money, node, show } from '/studio/ui.js';
 import { localDateInput, stages as labels } from '/manufacturing/stages.js';
 import { inspections } from '/manufacturing/inspections.js';
 import { shipments } from '/manufacturing/shipments.js';
+import { invoiceLedger } from '/manufacturing/finance.js';
 
 const endpoint='/api/admin/manufacturing';
 const query=new URLSearchParams(location.search);
@@ -45,6 +46,7 @@ function assignmentDetail(row){
         history.append(node('li',labels[event.state]+(event.note?' · '+event.note:'')));
     }
     section.append(history,inspections(endpoint+'/assignments/'+row.id+'/inspections',row));
+    section.append(invoiceLedger(endpoint+'/assignments/'+row.id+'/invoices',true));
     if(row.destination!=='collection')section.append(shipments(endpoint+'/assignments/'+row.id+'/shipments',true,load));
     if(!row.next.length)return section;
     const form=node('form');

@@ -21,7 +21,7 @@ Under Printing partners, staff with `manufacturing.portal.manage` grant portal a
 
 Staff can choose the portal channel when assigning a paid order line. The partner signs in at `/manufacturing/partner/` to accept or reject its own assignment. Staff may explicitly share a reviewed Studio GLB, when available. The download opens after partner acceptance and closes if the job is cancelled, the order is fully refunded, or the file loses approval. Retail prices, customer projects and unrelated partner records stay outside the portal.
 
-Partner invoices remain open. External provider integrations require a documented provider contract.
+External provider integrations require a documented provider contract.
 
 ## Partner quotations
 
@@ -60,6 +60,15 @@ Enable **Require a staff inspection result** in Production workflow settings to 
 
 ## Split shipments
 
-Staff with `manufacturing.shipments.manage` and the assigned portal partner can record packages from a ready assignment destined for the customer or Ravan3D. Enter the package quantity, carrier and tracking number. The sum of dispatched packages is capped at the assignment quantity. Once the first package is recorded, cancellation and manual completion require the delivery workflow rather than reopening the production obligation.
+Staff with `manufacturing.shipments.manage` and the assigned portal partner can record packages from a ready assignment destined for the customer or Ravan3D. Enter the package quantity, carrier and tracking number. The sum of dispatched packages is capped at the assignment quantity. Recording the first package locks cancellation and manual completion. Confirm delivery of every unit to close the production obligation.
 
 Staff confirm delivery per package. The assignment reaches Delivered after every unit has been received. When every line of a paid shipping order was delivered directly by a partner, confirmation fulfills the customer order. Mixed orders continue through the existing fulfillment workflow. Customers see tracking for direct packages and manufacturing progress for internal handoffs. The portal shares only the shipping fields necessary for a paid, accepted direct assignment.
+
+
+## Partner invoice and settlement ledger
+
+Open Partner invoices on an assignment to submit a CAD invoice. Include the supplier's reference and enter manufacturing, setup, shipping, rework and cancellation charges separately in cents. The supplier reference is unique within that partner. The invoice records the submitted charge breakdown independently of the customer price.
+
+Staff with `manufacturing.finance.manage` review invoices, record disputes and approve eligible charges. For an approved invoice, staff record external payments and partner credit notes by date, amount and reference. Partial payments reduce the outstanding balance. A credit note against a paid invoice records a partner credit balance when appropriate. Record a payment only after it has been made through the existing business process. The ledger has no payment transfer integration.
+
+The assignment shows estimated versus approved manufacturing expense. Printing partners and authorized staff can open Partner financial history to review balances and recent invoices. Partners see their own invoices and settlement records. Consolidated reporting and downloadable partner statements are tracked separately in the completion matrix.

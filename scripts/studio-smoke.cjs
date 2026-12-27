@@ -164,6 +164,8 @@ async function chromium(customer, staff, project, partner, manufacturingOrder, o
             await waitFor("Array.from(document.querySelectorAll('#assignments button')).some(button=>button.textContent==='Download approved GLB')");
             await evaluate("Array.from(document.querySelectorAll('#assignments summary')).find(item=>item.textContent==='Quality inspections').click()");
             await waitFor("document.querySelector('#assignments details[open]')?.textContent.includes('Scoped quality finding')");
+            await evaluate("Array.from(document.querySelectorAll('#assignments summary')).find(item=>item.textContent==='Partner invoices').click()");
+            await waitFor("Array.from(document.querySelectorAll('#assignments details[open]')).some(panel=>panel.textContent.includes('Fixture invoice'))");
             await waitFor("document.documentElement.scrollWidth<=390");
         }
         console.log('Studio browser smoke passed for desktop preview, mobile layout and the administrator console.');
@@ -470,6 +472,47 @@ async function portalSmoke(customer,operator,staff,partner,other,order,project,f
         const {revision}=(await call(workflow,{cookie:staff.cookie})).result;
         await call(workflow,{cookie:staff.cookie,method:'POST',body:{...original,revision},status:204});
     }
+    const submitInvoice=portal+'/'+issued+'/invoices';
+    const staffInvoices=admin+'/assignments/'+issued+'/invoices';
+    const invoice={id:randomUUID(),reference:'RAVAN-'+randomUUID(),note:'Fixture invoice',
+        charges:{manufacturing_cents:100,setup_cents:10,shipping_cents:10,rework_cents:20,cancellation_cents:0}};
+    const claim=(who,body,status=204)=>call(submitInvoice,{cookie:who.cookie,method:'POST',body,status});
+    await claim(outsider,invoice,404);
+    await claim(operator,invoice);
+    await claim(operator,invoice);
+    await claim(operator,{...invoice,id:randomUUID()},409);
+    const finance=async()=>(await call(staffInvoices,{cookie:staff.cookie})).result;
+    assert.equal((await finance()).estimated_cents,1841);
+    const ledger=()=>call(submitInvoice,{cookie:operator.cookie});
+    assert.equal((await ledger()).result.estimated_cents,null);
+    const decision=staffInvoices+'/'+invoice.id+'/decision';
+    const settlements=staffInvoices+'/'+invoice.id+'/settlements';
+    const decide=(state,note,status=204)=>call(decision,{cookie:staff.cookie,method:'POST',status,body:{state,note}});
+    const entry={id:randomUUID(),kind:'payment',reference:'fixture-wire-A',amount_cents:90,
+        effective_on:new Date().toISOString().slice(0,10),note:'Fixture funds previously recorded'};
+    const settle=(body,status=204)=>call(settlements,{cookie:staff.cookie,method:'POST',body,status});
+    await settle(entry,409);
+    await decide('disputed','Verify rework terms');
+    await settle(entry,409);
+    await decide('approved','Terms verified');
+    const headers={Cookie:staff.cookie,Origin:app.origin,'Content-Type':'application/json'};
+    const payment=body=>fetch(new URL(settlements,app),{method:'POST',headers,body:JSON.stringify(body)});
+    const alternative={...entry,id:randomUUID(),reference:'fixture-wire-B'};
+    const transfers=await Promise.all([payment(entry),payment(alternative)]);
+    assert.deepEqual(transfers.map(response=>response.status).sort(),[204,409]);
+    await settle(transfers[0].ok?entry:alternative);
+    await settle({...entry,id:randomUUID(),kind:'credit',reference:'fixture-credit-A',amount_cents:30});
+    await settle({...entry,id:randomUUID(),reference:'fixture-wire-C',amount_cents:20});
+    await settle({...entry,id:randomUUID(),kind:'credit',reference:'fixture-credit-B',amount_cents:25});
+    const settled=(await ledger()).result.invoices[0];
+    assert.deepEqual([settled.total_cents,settled.payments_cents,settled.credits_cents,settled.balance_cents],[140,110,55,-25]);
+    const partnerLedger=(await call('/api/manufacturing/partner/finance',{cookie:operator.cookie})).result;
+    assert.deepEqual([partnerLedger.approved_expense_cents,partnerLedger.credit_balance_cents],[85,25]);
+    const staffLedger=(await call(admin+'/partners/'+partner+'/finance',{cookie:staff.cookie})).result;
+    assert.equal(staffLedger.payments_cents,110);
+    assert.equal((await call('/api/manufacturing/partner/finance',{cookie:outsider.cookie})).result.payments_cents,0);
+    assert.equal(JSON.stringify((await call('/api/orders/'+order,{cookie:customer.cookie})).result).includes(invoice.reference),false);
+    console.log('Partner finance smoke passed for invoice isolation, disputes, concurrent settlements, credits and balances.');
     console.log('Partner portal smoke passed for scoped files, private inspection photos, quality-controlled rework and customer tracking.');
     return operator;
 }

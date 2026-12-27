@@ -76,7 +76,7 @@ async fn assignments(State(db): State<PgPool>, h: HeaderMap) -> Result<Response>
          a.share_approved_file AND a.state IN ('accepted','preparation','printing','post_processing','quality_check','rework','packaging','ready') AS download
         FROM manufacturing_assignments a JOIN manufacturing_partner_offers f ON f.id=a.offer_id
         JOIN manufacturing_requests r ON r.id=a.request_id
-        WHERE f.partner_id=$1 AND a.channel='portal' AND a.state NOT IN ('cancelled','rejected')
+        WHERE f.partner_id=$1 AND a.channel='portal'
         ORDER BY a.issued_at DESC LIMIT 100) a").bind(partner).fetch_one(&mut *tx).await?;
     tx.commit().await?;
     Ok(delivery::private(delivery::decode(&raw)?))

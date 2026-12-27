@@ -2,6 +2,7 @@ import { $, api, button, formAction, input, node, show } from '/studio/ui.js';
 import { localDateInput, stages } from '/manufacturing/stages.js';
 import { inspections } from '/manufacturing/inspections.js';
 import { shipments } from '/manufacturing/shipments.js';
+import { financeHistory, invoiceLedger } from '/manufacturing/finance.js';
 
 const root='/api/manufacturing/partner/assignments';
 const destinations={ravan:'Deliver to Ravan3D',direct:'Direct delivery',collection:'Collection'};
@@ -24,6 +25,7 @@ function card(assignment){
     if(assignment.instruction)section.append(node('p',assignment.instruction));
     if(assignment.download)section.append(button('Download approved GLB',()=>download(assignment.id)));
     if(assignment.state!=='issued')section.append(inspections(root+'/'+assignment.id+'/inspections',assignment));
+    section.append(invoiceLedger(root+'/'+assignment.id+'/invoices',false));
     if(assignment.state!=='issued'&&assignment.destination!=='collection')section.append(shipments(root+'/'+assignment.id+'/shipments',false,load));
     if(assignment.state==='issued'){
         const form=node('form');
@@ -66,4 +68,6 @@ async function load(){
     const jobs=await api(root);
     $('assignments').replaceChildren(...(jobs.length?jobs.map(card):[node('p','There are no assignments for your partner account.')]));
 }
-load().catch(error=>show(error.message,true));
+load().then(()=>{
+    $('finance-history').replaceChildren(financeHistory('/api/manufacturing/partner/finance'));
+}).catch(error=>show(error.message,true));
