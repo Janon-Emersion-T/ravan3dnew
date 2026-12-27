@@ -71,8 +71,9 @@ const mesh = Buffer.from([
 async function chromium(customer, staff, project, partner, manufacturingOrder, operator, service) {
     const debug = new URL(process.env.STUDIO_SMOKE_BROWSER);
     assert.equal(debug.hostname, '127.0.0.1');
-    const targets = await (await fetch(new URL('/json/list', debug))).json();
-    const target = targets.find(entry => entry.type === 'page');
+    const opened=await fetch(new URL('/json/new?about:blank',debug),{method:'PUT'});
+    assert.ok(opened.ok,'Could not open a fresh Chromium fixture tab');
+    const target=await opened.json();
     const socket = new WebSocket(target.webSocketDebuggerUrl);
     await new Promise((resolve, reject) => {
         socket.addEventListener('open', resolve, { once: true });
@@ -110,15 +111,19 @@ async function chromium(customer, staff, project, partner, manufacturingOrder, o
             if (await evaluate(expression)) return;
             await new Promise(resolve => setTimeout(resolve, 100));
         }
-        throw new Error('Browser condition not met: ' + expression + ' · ' + await evaluate("document.getElementById('studio-status')?.textContent"));
+        const state=await evaluate("location.pathname+' '+(document.getElementById('studio-status')?.textContent??'')");
+        throw new Error('Browser condition not met: '+expression+' ('+state+')');
     }
 
     async function setSession(account) {
         const value = account.cookie.split('=')[1];
-        await cdp('Network.setCookie', { name: 'ravan_session', value, url: app.origin, path: '/', httpOnly: true });
+        const result=await cdp('Network.setCookie', { name: 'ravan_session', value, url: app.origin, path: '/', httpOnly: true });
+        assert.equal(result.success,true,'Could not set the Chromium fixture session');
     }
 
     try {
+        await cdp('Network.enable');
+        await cdp('Network.setCacheDisabled',{cacheDisabled:true});
         await setSession(customer);
         await cdp('Page.navigate', { url: app.origin + '/studio/?project=' + project });
         await waitFor("document.getElementById('project-title')?.textContent === 'Desk tray smoke'");
@@ -171,6 +176,7 @@ async function chromium(customer, staff, project, partner, manufacturingOrder, o
         console.log('Studio browser smoke passed for desktop preview, mobile layout and the administrator console.');
     } finally {
         socket.close();
+        await fetch(new URL('/json/close/'+target.id,debug));
     }
 }
 
@@ -281,6 +287,9 @@ async function partnerQuoteSmoke(customer,staff,partner,other,offer,service,vers
     await call(path(a)+'/file',{cookie:beta.cookie,method:'POST',status:404});
     const file=await call(path(a)+'/file',{cookie:alpha.cookie,method:'POST'});
     assert.ok(file.result.startsWith('glTF'));
+    const stl=await call(path(a)+'/file?format=stl',{cookie:alpha.cookie,method:'POST'});
+    assert.equal(stl.headers.get('content-type'),'model/stl');
+    await call(path(a)+'/file?format=stl',{cookie:beta.cookie,method:'POST',status:404});
     await call(path(a)+'/messages',{cookie:alpha.cookie,method:'POST',status:204,body:{body:'Alpha-only clarification'}});
     await send(admin+'/invitations/'+a+'/messages',{body:'Alpha-only answer'});
     assert.deepEqual((await own(beta)).messages,[]);
@@ -402,6 +411,10 @@ async function portalSmoke(customer,operator,staff,partner,other,order,project,f
     const downloaded=await download(operator,200);
     assert.equal(downloaded.headers.get('content-type'),'model/gltf-binary');
     assert.ok(downloaded.result.startsWith('glTF'));
+    const stl=await call(portal+'/'+issued+'/file?format=stl',{cookie:operator.cookie,method:'POST'});
+    assert.equal(stl.headers.get('content-type'),'model/stl');
+    assert.equal(stl.headers.get('content-disposition'),'attachment; filename=approved-model-mm.stl');
+    await call(portal+'/'+issued+'/file?format=stl',{cookie:outsider.cookie,method:'POST',status:404});
     assert.equal(downloaded.headers.get('cache-control'),'private, no-store');
     await call('/api/studio/projects/'+project+'/files/'+file,{cookie:operator.cookie,status:404});
     await provision(partner,operator,false);
@@ -578,6 +591,17 @@ async function additionalModelFormats(customer){
         'vertex 1 0 0','vertex 0 1 0','endloop','endfacet','endsolid fixture'].join('\n'));
     const stl=(await upload('fixture.stl',ascii)).result;
     assert.ok((await call(route+'/files/'+stl.id,{cookie})).result.startsWith('glTF'));
+    // Stored 3MF fixture with one 1 cm triangle.
+    const packageBytes=Buffer.from(
+        'UEsDBBQAAAAIABm2m12JA64QlgAAANoAAAALAAAAX3JlbHMvLnJlbHNlz00KgzAQhuGrSA6QiQpdFHXVTbfFCwxxjKH5IzOC' +
+        'vX1pV5Zuv8Xz8Q4PCig+J9584eaIIfGoNpFyBWC7UUTWuVA6YlhzjSisc3VQ0D7REXTGXKCeDTUNZ7OZsTqSUUF/A5/KLjrm' +
+        'hYJq7suohFhUM78K/Z1Gb2vmvIq2OUK/REz7ilb26pODzrQ9mPazfzWYBvhJmd5QSwMEFAAAAAgAGbabXRmHmjDAAAAAXwEA' +
+        'AA4AAAAzRC9pbnB1dC5tb2RlbHWQUY7DIAxEr4J8gDqk6s8KuEtK3MarACswUbqnXwUqNT/7MxrpeUa2TUgzrWoPaywWFpGf' +
+        'L8TiFwpTuQT2OZX0kItPAa9zmGJ9TF5q5vhEnzLhOOgbDiOoGlkseIrCgYQyOJOppJo9FWfS/Zu8KJ4taHAmUFmc2SgLN3w4' +
+        '2tVuYQD1avp7KJ6R/h/1lP4g/HRL5ik+17NVm26ZbWyh7WphbKnTLPYdsW/uDJ6uuVdeZ2dYKKjO+2FHxZth+6v7A1BLAQIU' +
+        'ABQAAAAIABm2m12JA64QlgAAANoAAAALAAAAAAAAAAAAAACAAQAAAABfcmVscy8ucmVsc1BLAQIUABQAAAAIABm2m10Zh5ow' +
+        'wAAAAF8BAAAOAAAAAAAAAAAAAACAAb8AAAAzRC9pbnB1dC5tb2RlbFBLBQYAAAAAAgACAHUAAACrAQAAAAA=','base64');
+    const packaged=(await upload('fixture.3mf',packageBytes)).result;
     const model=(await call(route,{cookie})).result;
     for(const version of [imported.version,stl.version]){
         const geometry=model.versions.find(row=>row.id===version).geometry;
@@ -585,8 +609,11 @@ async function additionalModelFormats(customer){
         assert.equal(geometry.integrity.boundary_edges,3);
         assert.equal(geometry.surface_area,0.5);
     }
+    const physical=model.versions.find(row=>row.id===packaged.version).geometry;
+    assert.deepEqual(physical.dimensions,[10,10,0]);
+    assert.equal(physical.coordinate_units,'mm');
     await call(route+'/state',{cookie,method:'PATCH',status:204,body:{state:'deleted'}});
-    console.log('Model format smoke passed for embedded glTF, ASCII STL and mesh diagnostics.');
+    console.log('Model format smoke passed for embedded glTF, ASCII STL, millimetre 3MF and mesh diagnostics.');
 }
 
 async function manufacturingSmoke(customer,staff,product,offer_id){
@@ -1167,9 +1194,15 @@ async function main() {
     await call(path + '/versions/' + upload.version, { cookie, method: 'DELETE', status: 409 });
     await call(path + '/versions/' + scaled.version, { cookie, method: 'DELETE', status: 204 });
     assert.equal(sql("SELECT count(*) FROM studio_files WHERE id='" + unusedVersion.file_id + "'"), '0');
+    const dimensioned=(await call(path+'/versions/'+upload.version+'/resize',{
+        cookie,method:'POST',body:{width_mm:100,height_mm:100,depth_mm:80},
+    })).result;
+    await call('/api/admin/studio/projects/'+created.id+'/versions/'+dimensioned.version+'/review',{
+        cookie:admin,method:'POST',status:204,body:{decision:'approved',note:'Approved millimetre fixture.'},
+    });
     const { result: request } = await call(path + '/services', { cookie, method: 'POST', body: { kind: 'manufacturing' } });
     const {partner,offer,otherPartner}=await partnerSmoke(customer,staff);
-    const approval=await partnerQuoteSmoke(customer,staff,partner,otherPartner,offer,request.id,upload.version);
+    const approval=await partnerQuoteSmoke(customer,staff,partner,otherPartner,offer,request.id,dimensioned.version);
     const quote=await partnerRetailSmoke(staff,request.id,approval,offer);
     await call('/api/studio/quotes/' + quote.id + '/decision', { cookie, method: 'POST', status: 204, body: { decision: 'accepted' } });
     await call('/api/admin/commerce/collection', { cookie: admin, method: 'POST', status: 204, body: {

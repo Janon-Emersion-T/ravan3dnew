@@ -10,12 +10,12 @@ const fields=[
 ];
 const stateLabels={open:'Open',approved:'Approved',closed:'Closed',expired:'Expired',declined:'Declined',cancelled:'Cancelled'};
 
-async function download(id){
-    const response=await fetch(base+'/'+id+'/file',{method:'POST',cache:'no-store'});
+async function download(id,format='glb'){
+    const response=await fetch(base+'/'+id+'/file?format='+format,{method:'POST',cache:'no-store'});
     if(!response.ok)throw new Error('The approved model is unavailable.');
     const url=URL.createObjectURL(await response.blob());
     const link=node('a');
-    link.href=url;link.download='approved-model.glb';link.click();
+    link.href=url;link.download=format==='stl'?'approved-model-mm.stl':'approved-model.glb';link.click();
     setTimeout(()=>URL.revokeObjectURL(url),1000);
 }
 function localDate(raw){
@@ -66,7 +66,10 @@ function card(row){
     for(const quote of row.quotes)card.append(node('p','Revision '+quote.revision+' · '+money(quote.total_cents)+(quote.rejected?' · Rejected':'')));
     for(const message of row.messages)card.append(node('p',(message.side==='staff'?'Ravan3D':'You')+' · '+message.body));
     if(row.state==='open'){
-        if(row.share_model)card.append(button('Download quotation GLB',()=>download(row.id)));
+        if(row.share_model){
+            card.append(button('Download quotation GLB',()=>download(row.id)));
+            if(row.stl_available)card.append(button('Download quotation STL (mm)',()=>download(row.id,'stl')));
+        }
         card.append(clarificationForm(row),quotationForm(row));
     }
     return card;

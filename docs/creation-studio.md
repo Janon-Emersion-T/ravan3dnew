@@ -114,7 +114,7 @@ Use PostgreSQL 15 or newer and a disposable PostgreSQL database for tests. Studi
 
 ## Scope boundaries
 
-Automatic generation applies to eligible text projects. Image and multiview jobs require explicit confirmation and the selection of reference views. User-provided archives, arbitrary mesh edits, external glTF dependencies, paid texturing or conversion operations, alternate providers and browser push are outside the current implementation. Human design intake handles unsupported changes. Browser push activation would require HTTPS, service-worker registration, a VAPID key pair protected as application secrets, expiring push subscriptions and explicit user consent.
+Automatic generation applies to eligible text projects. Image and multiview jobs require explicit confirmation and the selection of reference views. Archives outside supported model formats, arbitrary mesh edits, external glTF dependencies, paid texturing or conversion operations, alternate providers and browser push are outside the current implementation. Human design intake handles unsupported changes. Browser push activation would require HTTPS, service-worker registration, a VAPID key pair protected as application secrets, expiring push subscriptions and explicit user consent.
 
 This implementation does not sell credits, take Stripe payments, grant digital downloads, or calculate actual manufacturing profit. Production verification of the provider contracts requires provisioned provider accounts, an active encrypted key, enabled spending limits and a controlled provider verification window. SMTP delivery requires a real configured mail relay.
 
@@ -133,6 +133,6 @@ An eligible paid invoice unlocks benefits for its covered period. The Stripe ret
 
 ## Model upload formats and diagnostics
 
-Studio accepts GLB, self-contained glTF JSON with embedded buffers and JPEG or PNG images, binary and ASCII STL, and triangular OBJ. Studio stores the accepted mesh as a private GLB. Embedded glTF buffers and images are repackaged without fetching dependencies. Models with externally linked resources require a self-contained export or professional review.
+Studio accepts GLB, self-contained glTF JSON with embedded buffers and JPEG or PNG images, binary and ASCII STL, triangular OBJ, and core 3MF meshes and assemblies. Studio stores the accepted mesh as a private GLB. Embedded glTF buffers and images are repackaged without fetching dependencies. Core 3MF imports preserve the build placements and convert declared units to millimetres. Models with externally linked geometry, unsupported required 3MF extensions or unhandled manufacturing operations require a supported export or professional review. [3MF Core Specification](https://github.com/3MFConsortium/spec_core/blob/master/3MF%20Core%20Specification.md)
 
 Version geometry shows dimensions, triangle count, surface area and an estimated solid volume when the edge checks support it. New versions also report boundary edges, non-manifold edges, inconsistent winding and degenerate triangles. These are preliminary mesh checks. Manufacturing approval and confirmed production measurements remain separate records.

@@ -25,7 +25,7 @@ External provider integrations require a documented provider contract.
 
 ## Partner quotations
 
-Open Partner quotations from the Studio manufacturing request. Specify dimensions, material, colors, finish, quantity and destination. The candidate search checks active capabilities, service regions, quantity minimums and portal availability. Choose one capability per vendor. Sharing the reviewed GLB is optional and only invited partners may access it while the request stays open.
+Open Partner quotations from the Studio manufacturing request. Specify dimensions, material, colors, finish, quantity and destination. The candidate search checks active capabilities, service regions, quantity minimums and portal availability. Choose one capability per vendor. Sharing the reviewed model is optional and only invited partners may access it while the request stays open.
 
 Partners can ask private questions, decline, or submit and revise CAD quotations with unit, setup and shipping charges, weight, duration, completion date, expiration and restrictions. Staff see all responses, may reject a revision and can approve one current, unexpired response. Approval freezes the selected terms and closes the request to further revisions.
 
@@ -79,3 +79,8 @@ The assignment shows estimated versus approved manufacturing expense. Printing p
 Staff with `manufacturing.reassign` can choose a replacement after the previous assignment is rejected or cancelled. Enter a reason and select a capability on the same paid order line. A replacement for a partner-priced order must meet the approved technology, material, finish, color, dimensions, quantity, region and destination.
 
 The new obligation records the replacement capability's estimated costs. The customer quotation and order totals retain their original agreed price. Only one assignment can be active for the line. Work with a recorded shipment must follow the delivery workflow.
+
+
+## Manufacturing model formats
+
+Shared quotation and assignment models remain available as private GLBs. A shared, approved version dimensioned in millimetres can also be exported as binary STL when it passes closed-edge and solid-volume checks. The STL preserves the coordinates stored on that version. Customer and partner pricing are unaffected, and the same invitation, assignment and review checks apply to both formats.

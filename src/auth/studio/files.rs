@@ -71,6 +71,7 @@ fn file_type(name: &str) -> Result<&'static str> {
         Some("gltf") => Ok("model/gltf+json"),
         Some("stl") => Ok("model/stl"),
         Some("obj") => Ok("model/obj"),
+        Some("3mf") => Ok("model/3mf"),
         _ => Err(INVALID),
     }
 }
@@ -199,7 +200,12 @@ async fn upload_with(
                 mime
             };
             let triangles = geometry::read(geometry_mime, &stored)?;
-            let output = geometry::analyse(&triangles, "model units")?;
+            let units = if mime == "model/3mf" {
+                "mm"
+            } else {
+                "model units"
+            };
+            let output = geometry::analyse(&triangles, units)?;
             if geometry_mime != "model/gltf-binary" {
                 stored = geometry::encode_glb(&triangles)?;
             }

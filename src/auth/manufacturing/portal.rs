@@ -1,4 +1,5 @@
 use super::*;
+use axum::extract::Query;
 
 const MANAGE_PORTAL: &str = "manufacturing.portal.manage";
 const NO_PORTAL: Error = Error(
@@ -73,9 +74,12 @@ async fn assignments(State(db): State<PgPool>, h: HeaderMap) -> Result<Response>
             ('accepted','preparation','printing','post_processing','quality_check','rework','packaging') AS can_update_estimate,
          a.cost_snapshot->>'technology' AS technology,a.cost_snapshot->>'material' AS material,
          a.cost_snapshot->>'color' AS color,a.cost_snapshot->>'finish' AS finish,
+         coalesce(a.share_approved_file AND v.geometry->>'coordinate_units'='mm' AND v.geometry->>'solid_volume' IS NOT NULL,false) AS stl_available,
          a.share_approved_file AND a.state IN ('accepted','preparation','printing','post_processing','quality_check','rework','packaging','ready') AS download
         FROM manufacturing_assignments a JOIN manufacturing_partner_offers f ON f.id=a.offer_id
         JOIN manufacturing_requests r ON r.id=a.request_id
+        JOIN commerce_order_lines line ON line.id=r.order_line_id
+        LEFT JOIN studio_versions v ON v.id=line.studio_version_id
         WHERE f.partner_id=$1 AND a.channel='portal'
         ORDER BY a.issued_at DESC LIMIT 100) a").bind(partner).fetch_one(&mut *tx).await?;
     tx.commit().await?;
@@ -125,16 +129,31 @@ async fn respond(
     Ok(StatusCode::NO_CONTENT)
 }
 
+#[derive(Clone, Copy, Default, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub(super) enum FileFormat {
+    #[default]
+    Glb,
+    Stl,
+}
+
+#[derive(Deserialize)]
+pub(super) struct FileQuery {
+    #[serde(default)]
+    pub(super) format: FileFormat,
+}
+
 async fn file(
     State(db): State<PgPool>,
     h: HeaderMap,
     Path(assignment): Path<Uuid>,
+    Query(query): Query<FileQuery>,
 ) -> Result<Response> {
     origin(&h)?;
     let user = customer(&db, &h).await?.0;
     let mut tx = db.begin().await?;
     let partner = scope(&mut tx, user).await?;
-    let contents:Vec<u8>=sqlx::query_scalar("SELECT f.contents FROM manufacturing_assignments a
+    let (contents,units):(Vec<u8>,Option<String>)=sqlx::query_as("SELECT f.contents,v.geometry->>'coordinate_units' FROM manufacturing_assignments a
         JOIN manufacturing_partner_offers o ON o.id=a.offer_id
         JOIN manufacturing_requests r ON r.id=a.request_id JOIN commerce_order_lines l ON l.id=r.order_line_id
         JOIN commerce_orders sale ON sale.id=r.order_id
@@ -147,27 +166,58 @@ async fn file(
          AND p.state<>'deleted' AND f.kind IN ('uploaded','generated','design') AND f.mime='model/gltf-binary'
          AND (SELECT decision FROM studio_reviews WHERE version_id=v.id ORDER BY id DESC LIMIT 1)='approved'
         FOR SHARE OF a,p").bind(assignment).bind(partner).fetch_optional(&mut *tx).await?.ok_or(MISSING)?;
+    let file = attachment(contents, units.as_deref(), query.format).await?;
     sqlx::query("INSERT INTO auth_audit_logs(user_id,event,details) VALUES($1,'manufacturing.portal.download',
         jsonb_build_object('assignment',$2::uuid,'partner',$3::uuid))")
         .bind(user).bind(assignment).bind(partner).execute(&mut *tx).await?;
     tx.commit().await?;
-    Ok(glb_attachment(contents))
+    Ok(file)
 }
 
-pub(super) fn glb_attachment(contents: Vec<u8>) -> Response {
-    (
+pub(super) async fn attachment(
+    contents: Vec<u8>,
+    units: Option<&str>,
+    format: FileFormat,
+) -> Result<Response> {
+    let (mime, disposition, contents) = match format {
+        FileFormat::Glb => (
+            "model/gltf-binary",
+            "attachment; filename=approved-model.glb",
+            contents,
+        ),
+        FileFormat::Stl if units == Some("mm") => {
+            let stl =
+                tokio::task::spawn_blocking(move || studio::geometry::binary_stl_in_mm(&contents))
+                    .await
+                    .map_err(|_| {
+                        Error(
+                            StatusCode::SERVICE_UNAVAILABLE,
+                            "The STL export is unavailable",
+                        )
+                    })??;
+            (
+                "model/stl",
+                "attachment; filename=approved-model-mm.stl",
+                stl,
+            )
+        }
+        FileFormat::Stl => {
+            return Err(Error(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "STL export requires an approved model dimensioned in millimetres",
+            ));
+        }
+    };
+    Ok((
         [
-            ("content-type", "model/gltf-binary"),
+            ("content-type", mime),
             ("cache-control", "private, no-store"),
             ("x-content-type-options", "nosniff"),
-            (
-                "content-disposition",
-                "attachment; filename=approved-model.glb",
-            ),
+            ("content-disposition", disposition),
         ],
         contents,
     )
-        .into_response()
+        .into_response())
 }
 
 pub(super) fn routes() -> Router<PgPool> {

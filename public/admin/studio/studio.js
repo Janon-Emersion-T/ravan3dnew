@@ -1,4 +1,4 @@
-import { $, api, button, formAction, geometryDetails, input, jobStates, link, methods, modelViewer, money, node, show } from '/studio/ui.js';
+import { $, api, button, formAction, geometryDetails, input, jobStates, link, methods, modelViewer, money, node, show } from '/studio/ui.js?v=geometry-details';
 
 const root='/api/admin/studio';
 const title = name => name.replaceAll('_',' ').replace(/^./,c=>c.toUpperCase());
@@ -97,7 +97,7 @@ async function openProject(item){
         await api(root+'/projects/'+id+'/message',{method:'POST',body:data});await refreshProject();
     },'Send customer message'));
     const upload=node('form');
-    const [label,file]=input('Design revision GLB, glTF, STL or OBJ','file',{accept:'.glb,.gltf,.stl,.obj',required:true});
+    const [label,file]=input('Design revision GLB, glTF, STL, OBJ or 3MF','file',{accept:'.glb,.gltf,.stl,.obj,.3mf',required:true});
     const submit=node('button','Upload revision');submit.type='submit';
     upload.append(label,submit);area.append(upload);
     formAction(upload,async()=>{

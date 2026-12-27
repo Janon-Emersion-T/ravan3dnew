@@ -1,4 +1,4 @@
-import { $, api, button, formAction, geometryDetails, jobStates, activeJobs, input, link, methods, modelViewer, money, node, show } from './ui.js';
+import { $, api, button, formAction, geometryDetails, jobStates, activeJobs, input, link, methods, modelViewer, money, node, show } from './ui.js?v=geometry-details';
 
 const root = '/api/studio';
 const path = (id,sub='') => root + '/projects/' + id + sub;

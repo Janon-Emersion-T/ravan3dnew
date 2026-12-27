@@ -3,6 +3,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
 pub(super) mod gltf_import;
+mod three_mf;
 
 type Point = [f64; 3];
 type Matrix = [[f64; 4]; 4];
@@ -303,6 +304,7 @@ pub(super) fn read(mime: &str, bytes: &[u8]) -> Result<Triangles> {
         "model/gltf-binary" => glb(bytes)?,
         "model/stl" => stl(bytes)?,
         "model/obj" => obj(bytes)?,
+        "model/3mf" => three_mf::read(bytes)?,
         _ => return Err(INVALID),
     };
     if triangles.is_empty()
@@ -397,6 +399,31 @@ pub(super) fn transform(triangles: &mut Triangles, axes: [f64; 3]) {
             *value *= factor;
         }
     }
+}
+
+pub(in crate::auth) fn binary_stl_in_mm(glb: &[u8]) -> Result<Vec<u8>> {
+    let triangles = read("model/gltf-binary", glb)?;
+    let validated = analyse(&triangles, "mm")?;
+    if validated.solid_volume.is_none() {
+        return Err(INVALID);
+    }
+    let mut stl = vec![0; 80];
+    let header = b"Ravan3D approved model - millimetres";
+    stl[..header.len()].copy_from_slice(header);
+    stl.extend_from_slice(&(triangles.len() as u32).to_le_bytes());
+    for [a, b, c] in triangles {
+        let normal = cross(delta(b, a), delta(c, a));
+        let length = dot(normal, normal).sqrt();
+        for value in normal
+            .map(|value| value / length)
+            .into_iter()
+            .chain([a, b, c].into_iter().flatten())
+        {
+            stl.extend_from_slice(&(value as f32).to_le_bytes());
+        }
+        stl.extend([0, 0]);
+    }
+    Ok(stl)
 }
 
 pub(super) fn encode_glb(triangles: &Triangles) -> Result<Vec<u8>> {

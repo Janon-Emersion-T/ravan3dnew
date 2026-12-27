@@ -6,13 +6,13 @@ import { financeHistory, invoiceLedger } from '/manufacturing/finance.js';
 
 const root='/api/manufacturing/partner/assignments';
 const destinations={ravan:'Deliver to Ravan3D',direct:'Direct delivery',collection:'Collection'};
-async function download(id){
-    const response=await fetch(root+'/'+id+'/file',{method:'POST',cache:'no-store'});
+async function download(id,format='glb'){
+    const response=await fetch(root+'/'+id+'/file?format='+format,{method:'POST',cache:'no-store'});
     if(!response.ok)throw new Error('The approved model is no longer available.');
     const url=URL.createObjectURL(await response.blob());
     const link=node('a');
     link.href=url;
-    link.download='approved-model.glb';
+    link.download=format==='stl'?'approved-model-mm.stl':'approved-model.glb';
     link.click();
     setTimeout(()=>URL.revokeObjectURL(url),1000);
 }
@@ -23,7 +23,10 @@ function card(assignment){
     section.append(node('p','Assignment '+assignment.id));
     if(assignment.estimated_completion)section.append(node('p','Estimated completion '+new Date(assignment.estimated_completion).toLocaleString()));
     if(assignment.instruction)section.append(node('p',assignment.instruction));
-    if(assignment.download)section.append(button('Download approved GLB',()=>download(assignment.id)));
+    if(assignment.download){
+        section.append(button('Download approved GLB',()=>download(assignment.id)));
+        if(assignment.stl_available)section.append(button('Download approved STL (mm)',()=>download(assignment.id,'stl')));
+    }
     if(assignment.state!=='issued')section.append(inspections(root+'/'+assignment.id+'/inspections',assignment));
     section.append(invoiceLedger(root+'/'+assignment.id+'/invoices',false));
     if(assignment.state!=='issued'&&assignment.destination!=='collection')section.append(shipments(root+'/'+assignment.id+'/shipments',false,load));

@@ -11,7 +11,7 @@ pub(super) mod digital_sales;
 mod estimate;
 mod files;
 mod generation_prices;
-mod geometry;
+pub(super) mod geometry;
 mod jobs;
 mod operations;
 mod projects;
