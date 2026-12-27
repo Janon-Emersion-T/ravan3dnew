@@ -186,6 +186,58 @@ async function membershipSmoke(customer, stranger, staff, product) {
     await call(tiers,{cookie:staff.cookie,method:'POST',body:{...spending,enabled:false},status:204});
 }
 
+async function subscriptionSmoke(customer, staff) {
+    const secret=process.env.RAVAN_STRIPE_WEBHOOK_SECRET;
+    if(!secret)return;
+    const id=randomUUID(), tier=randomUUID(), suffix=id.replaceAll('-',''), price='price_'+suffix;
+    const subscription='sub_'+suffix, providerCustomer='cus_'+suffix, invoice='in_'+suffix;
+    const now=Math.floor(Date.now()/1000);
+    const account='/api/account/membership/subscription';
+    await call('/api/admin/membership/tiers',{cookie:staff.cookie,method:'POST',status:204,body:{
+        id:tier,name:'Fixture subscriber',enabled:true,priority:10,monthly_credits:3,discount_basis_points:200,
+        stripe_price_id:price,subscription_cents:1000,
+    }});
+    await call(account+'/'+tier,{cookie:customer.cookie,method:'POST',status:503});
+    sql("INSERT INTO membership_subscriptions(id,user_id,tier_id,price_id,unit_cents,return_url,checkout_expires_at) VALUES('"
+        +id+"','"+customer.id+"','"+tier+"','"+price+"',1000,'http://127.0.0.1',now()+interval '1 hour')");
+    const deliver=async (type,object,status=204,created=now)=>{
+        const body=JSON.stringify({id:'evt_'+randomUUID().replaceAll('-',''),type,created,livemode:false,data:{object}});
+        const signature=createHmac('sha256',secret).update(now+'.'+body).digest('hex');
+        const reply=await fetch(new URL('/api/payments/stripe/webhook',app),{method:'POST',body,
+            headers:{'Content-Type':'application/json','Stripe-Signature':'t='+now+',v1='+signature}});
+        assert.equal(reply.status,status,type+' '+await reply.text());
+    };
+    const state={id:subscription,customer:providerCustomer,livemode:false,status:'active',cancel_at_period_end:false,
+        metadata:{ravan_membership:id}};
+    await deliver('customer.subscription.created',state);
+    assert.equal((await call('/api/account/membership',{cookie:customer.cookie})).result,null);
+    const paid={livemode:false,id:invoice,customer:providerCustomer,currency:'cad',status:'paid',amount_paid:1130,
+        parent:{subscription_details:{subscription,metadata:{ravan_membership:id}}},
+        lines:{has_more:false,data:[{amount:1000,quantity:1,currency:'cad',period:{start:now-3600,end:now+86400*27},
+            pricing:{price_details:{price}},parent:{subscription_item_details:{subscription,proration:false}}}]}};
+    await deliver('invoice.paid',{...paid,currency:'usd'},502);
+    await Promise.all([deliver('invoice.paid',paid),deliver('invoice.paid',paid)]);
+    assert.equal(sql("SELECT count(*) FROM membership_subscription_invoices WHERE invoice_id='"+invoice+"'"),'1');
+    assert.equal((await call('/api/account/membership',{cookie:customer.cookie})).result.source,'subscription');
+    assert.equal((await call('/api/studio',{cookie:customer.cookie})).result.granted,3);
+    assert.equal((await call('/api/studio',{cookie:customer.cookie})).result.granted,3);
+    const renewalEnd=now+86400*57;
+    await deliver('invoice.paid',{...paid,id:'in_Renewal'+suffix,lines:{has_more:false,data:[
+        {...paid.lines.data[0],period:{start:now+86400*27,end:renewalEnd}},
+    ]}});
+    assert.equal(Date.parse((await call(account,{cookie:customer.cookie})).result.subscription.paid_through),renewalEnd*1000);
+    assert.equal((await call('/api/studio',{cookie:customer.cookie})).result.granted,3);
+    await deliver('customer.subscription.updated',{...state,cancel_at_period_end:true},204,now+2);
+    await deliver('customer.subscription.updated',state,204,now+1);
+    assert.equal((await call(account,{cookie:customer.cookie})).result.subscription.cancel_at_period_end,true);
+    await deliver('customer.subscription.deleted',{...state,status:'canceled'},204,now+3);
+    await deliver('invoice.paid',paid);
+    assert.equal((await call('/api/studio',{cookie:customer.cookie})).result.granted,0);
+    assert.equal((await call('/api/account/membership',{cookie:customer.cookie})).result,null);
+    assert.equal((await call(account,{cookie:customer.cookie})).result.subscription,null);
+    console.log('Membership subscription smoke passed for signed paid invoices, replay, credits and cancellation.');
+}
+
 async function stripeWebhookSmoke(customer, stranger, staff, order) {
     const secret = process.env.RAVAN_STRIPE_WEBHOOK_SECRET;
     if (!secret) return;
@@ -558,6 +610,7 @@ async function main() {
     await paidCredits(customer,stranger,staff);
     await studioServiceSales(customer,stranger,staff,professional.id,created.id,upload.version,upload.id);
     await membershipSmoke(customer,stranger,staff,product);
+    await subscriptionSmoke(stranger,staff);
     const { result: disposable } = await call('/api/studio/projects', { cookie, method: 'POST', body: { title: 'Disposable', method: 'text' } });
     await call('/api/studio/projects/' + disposable.id + '/state', { cookie, method: 'PATCH', status: 204, body: { state: 'deleted' } });
     await call('/api/studio/projects/' + disposable.id, { cookie, status: 404 });

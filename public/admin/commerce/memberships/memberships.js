@@ -8,17 +8,19 @@ const fields=[
     ['Tier name','name','text'],['Enable tier','enabled','checkbox'],['Qualification priority','priority','number'],
     ['Minimum lifetime paid spend (CAD cents, optional)','spend_floor_cents','number'],
     ['Catalog discount (basis points)','discount_basis_points','number'],['Monthly generation credits','monthly_credits','number'],
+    ['Stripe recurring test price ID (optional)','stripe_price_id','text'],
+    ['Monthly subscription (CAD cents, optional)','subscription_cents','number'],
 ];
 let tiers=[];
 let draft;
 function render(){
     draft=tiers.find(t=>t.id===chooser.value)??{
         id:crypto.randomUUID(),name:'',enabled:false,priority:0,spend_floor_cents:null,
-        discount_basis_points:0,monthly_credits:0,
+        discount_basis_points:0,monthly_credits:0,stripe_price_id:null,subscription_cents:null,
     };
     tierForm.replaceChildren();
     for(const [label,key,type] of fields){
-        const [wrapper,control]=input(label,type,{name:key,required:type!=='checkbox'&&key!=='spend_floor_cents'});
+        const [wrapper,control]=input(label,type,{name:key,required:!['enabled','spend_floor_cents','stripe_price_id','subscription_cents'].includes(key)});
         if(type==='checkbox')control.checked=draft[key];
         else control.value=draft[key]??'';
         if(type==='number'){control.min='0';control.step='1';}
@@ -43,7 +45,7 @@ formAction(tierForm,async()=>{
     for(const [,key,type] of fields){
         const field=tierForm.elements[key];
         payload[key]=type==='checkbox'?field.checked:type==='number'
-            ?(field.value===''?null:Number(field.value)):field.value;
+            ?(field.value===''?null:Number(field.value)):field.value.trim()||null;
     }
     await api(root+'/tiers',{method:'POST',body:payload});
     await load();

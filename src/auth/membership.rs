@@ -4,34 +4,65 @@ use sqlx::{Postgres, Transaction};
 
 type Tx<'a> = Transaction<'a, Postgres>;
 
+#[derive(sqlx::FromRow)]
+struct Allowance {
+    tier: Uuid,
+    actor: Uuid,
+    amount: i32,
+    invoice: Option<String>,
+    expires_at: Option<chrono::DateTime<chrono::Utc>>,
+}
+
 pub(super) async fn ensure_monthly_credit(tx: &mut Tx<'_>, user: Uuid) -> Result<()> {
-    let tier:Option<(Uuid,Uuid,i32)>=sqlx::query_as(
-        "SELECT id,configured_by,monthly_credits FROM effective_membership($1) WHERE monthly_credits>0
-         AND NOT EXISTS(SELECT 1 FROM membership_monthly_grants WHERE user_id=$1
-             AND month=(date_trunc('month',now() AT TIME ZONE 'UTC'))::date)"
-    ).bind(user).fetch_optional(&mut **tx).await?;
-    let Some((tier, actor, amount)) = tier else {
+    let tier: Option<Allowance> = sqlx::query_as(
+        "SELECT m.id AS tier,m.configured_by AS actor,m.monthly_credits AS amount,cycle.invoice_id AS invoice,cycle.ends_at AS expires_at
+         FROM effective_membership($1) m
+         LEFT JOIN LATERAL (
+            SELECT i.invoice_id,i.ends_at FROM membership_subscriptions s
+              JOIN membership_subscription_invoices i ON i.subscription_id=s.id
+              WHERE m.source='subscription' AND s.user_id=$1 AND s.ended_at IS NULL
+                AND i.starts_at<=now() AND i.ends_at>now()
+              ORDER BY i.starts_at DESC LIMIT 1
+         ) cycle ON true
+         WHERE m.monthly_credits>0 AND NOT EXISTS(
+            SELECT 1 FROM membership_monthly_grants WHERE user_id=$1
+                AND (month=(date_trunc('month',now() AT TIME ZONE 'UTC'))::date
+                    OR stripe_invoice=cycle.invoice_id))",
+    )
+    .bind(user)
+    .fetch_optional(&mut **tx)
+    .await?;
+    let Some(Allowance {
+        tier,
+        actor,
+        amount,
+        invoice,
+        expires_at,
+    }) = tier
+    else {
         return Ok(());
     };
     let grant = Uuid::new_v4();
     sqlx::query(
         "INSERT INTO studio_credit_grants(id,user_id,actor,amount,reason,expires_at)
         VALUES($1,$2,$3,$4,'Monthly membership credits',
-            (date_trunc('month',now() AT TIME ZONE 'UTC')+interval '1 month') AT TIME ZONE 'UTC')",
+            coalesce($5,(date_trunc('month',now() AT TIME ZONE 'UTC')+interval '1 month') AT TIME ZONE 'UTC'))",
     )
     .bind(grant)
     .bind(user)
     .bind(actor)
     .bind(amount)
+    .bind(expires_at)
     .execute(&mut **tx)
     .await?;
     sqlx::query(
-        "INSERT INTO membership_monthly_grants(user_id,month,tier_id,grant_id)
-        VALUES($1,date_trunc('month',now() AT TIME ZONE 'UTC')::date,$2,$3)",
+        "INSERT INTO membership_monthly_grants(user_id,month,tier_id,grant_id,stripe_invoice)
+        VALUES($1,date_trunc('month',now() AT TIME ZONE 'UTC')::date,$2,$3,$4)",
     )
     .bind(user)
     .bind(tier)
     .bind(grant)
+    .bind(invoice)
     .execute(&mut **tx)
     .await?;
     Ok(())
@@ -46,6 +77,8 @@ struct Tier {
     spend_floor_cents: Option<i64>,
     discount_basis_points: i32,
     monthly_credits: i32,
+    stripe_price_id: Option<String>,
+    subscription_cents: Option<i32>,
 }
 
 #[derive(Deserialize)]
@@ -86,6 +119,14 @@ async fn save_tier(
     if !(0..=10_000).contains(&tier.priority)
         || !(0..=5000).contains(&tier.discount_basis_points)
         || !(0..=1000).contains(&tier.monthly_credits)
+        || tier.stripe_price_id.is_some() != tier.subscription_cents.is_some()
+        || tier
+            .stripe_price_id
+            .as_deref()
+            .is_some_and(|price| !payments::subscriptions::price_id(price))
+        || tier
+            .subscription_cents
+            .is_some_and(|cents| !(50..=9_999_999).contains(&cents))
         || tier
             .spend_floor_cents
             .is_some_and(|v| !(0..=1_000_000_000).contains(&v))
@@ -93,13 +134,27 @@ async fn save_tier(
         return Err(bad());
     }
     let mut tx = db.begin().await?;
-    sqlx::query("INSERT INTO membership_tiers(id,name,enabled,priority,spend_floor_cents,discount_basis_points,monthly_credits,configured_by)
-        VALUES($1,$2,$3,$4,$5,$6,$7,$8)
+    let saved = sqlx::query("INSERT INTO membership_tiers(id,name,enabled,priority,spend_floor_cents,discount_basis_points,monthly_credits,configured_by,stripe_price_id,subscription_cents)
+        VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)
         ON CONFLICT(id) DO UPDATE SET name=excluded.name,enabled=excluded.enabled,priority=excluded.priority,
          spend_floor_cents=excluded.spend_floor_cents,discount_basis_points=excluded.discount_basis_points,
-         monthly_credits=excluded.monthly_credits,configured_by=excluded.configured_by")
+         monthly_credits=excluded.monthly_credits,configured_by=excluded.configured_by,
+        stripe_price_id=excluded.stripe_price_id,subscription_cents=excluded.subscription_cents")
         .bind(tier.id).bind(name).bind(tier.enabled).bind(tier.priority).bind(tier.spend_floor_cents)
-        .bind(tier.discount_basis_points).bind(tier.monthly_credits).bind(actor).execute(&mut *tx).await?;
+        .bind(tier.discount_basis_points).bind(tier.monthly_credits).bind(actor)
+        .bind(&tier.stripe_price_id).bind(tier.subscription_cents).execute(&mut *tx).await;
+    if saved
+        .as_ref()
+        .err()
+        .and_then(sqlx::Error::as_database_error)
+        .is_some_and(|error| error.is_unique_violation())
+    {
+        return Err(Error(
+            StatusCode::CONFLICT,
+            "This Stripe price is already assigned to a tier",
+        ));
+    }
+    saved?;
     audit(&mut tx, actor, "membership.tier", json!(tier)).await?;
     tx.commit().await?;
     Ok(StatusCode::NO_CONTENT)

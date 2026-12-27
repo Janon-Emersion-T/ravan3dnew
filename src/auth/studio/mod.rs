@@ -3,7 +3,7 @@ use serde_json::Value;
 use sqlx::{Postgres, Transaction};
 
 mod admin;
-mod cost;
+pub(super) mod cost;
 mod credentials;
 pub(super) mod credit_sales;
 pub(super) mod design_payments;

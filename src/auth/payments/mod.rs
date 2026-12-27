@@ -9,6 +9,7 @@ use sqlx::{FromRow, Postgres, Transaction};
 
 pub(super) mod refunds;
 mod stripe;
+pub(super) mod subscriptions;
 pub(super) mod tax;
 pub(super) mod tax_ledger;
 
@@ -294,6 +295,7 @@ struct Webhook {
     #[serde(rename = "type")]
     kind: String,
     livemode: bool,
+    created: Option<i64>,
     data: WebhookData,
 }
 #[derive(Deserialize)]
@@ -322,6 +324,9 @@ async fn webhook(State(db): State<PgPool>, h: HeaderMap, body: Bytes) -> Result<
         "refund.created" | "refund.updated" | "refund.failed"
     ) {
         refunds::on_webhook(&db, event.data.object, &event.id, &event.kind).await?;
+        return Ok(StatusCode::NO_CONTENT);
+    }
+    if subscriptions::webhook(&db, &event.kind, &event.data.object, event.created).await? {
         return Ok(StatusCode::NO_CONTENT);
     }
     if !matches!(
@@ -468,6 +473,7 @@ pub(super) fn routes() -> Router<PgPool> {
             "/api/payments/stripe/webhook",
             post(webhook).layer(DefaultBodyLimit::max(256 * 1024)),
         )
+        .merge(subscriptions::routes())
         .route(
             "/api/admin/commerce/stripe",
             get(settings).post(save_settings),

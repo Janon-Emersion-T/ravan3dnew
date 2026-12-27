@@ -26,7 +26,7 @@ pub(super) async fn provider(db: &PgPool, name: &str) -> Result<Provider> {
         .ok_or(MISSING)
 }
 
-pub(super) async fn policy_lock(tx: &mut Tx<'_>) -> Result<()> {
+pub(in crate::auth) async fn policy_lock(tx: &mut Tx<'_>) -> Result<()> {
     sqlx::query("SELECT singleton FROM studio_settings FOR UPDATE")
         .fetch_one(&mut **tx)
         .await?;
