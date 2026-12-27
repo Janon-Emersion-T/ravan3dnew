@@ -99,6 +99,8 @@ fn request(id: Uuid, prompt: &str) -> Generate {
         confirmed: true,
         repeat: false,
         authorized_units: None,
+        promo_code: None,
+        promotion_version: None,
         automatic: false,
     }
 }
@@ -415,5 +417,103 @@ async fn operation_prices_reserve_multiple_grants_and_preserve_exact_balances(po
         .await
         .unwrap();
     assert_eq!(cost::allowance(&mut tx, user).await.unwrap(), (0, 3));
+    tx.commit().await.unwrap();
+}
+
+#[sqlx::test(migrations = "./migrations")]
+#[ignore = "requires disposable PostgreSQL and a test Studio master key"]
+async fn generation_codes_reserve_one_redemption_without_spending_free_allowances(pool: PgPool) {
+    let (user, project) = provision(&pool).await;
+    sqlx::query("UPDATE studio_settings SET free_allowance=0")
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE studio_generation_prices SET credit_units=CASE operation WHEN 'text' THEN 4 ELSE 5 END
+                 WHERE operation IN ('text','regeneration') AND user_id IS NULL")
+        .execute(&pool).await.unwrap();
+    sqlx::query("INSERT INTO promotion_codes(id,code,enabled,kind,amount,membership_stack,max_uses,max_per_customer,actor,scopes)
+        VALUES(gen_random_uuid(),'FREE-GENERATION',true,'fixed',4,false,1,1,$1,ARRAY['generation']),
+              (gen_random_uuid(),'HALF-REGEN',true,'percent',5000,false,1,1,$1,ARRAY['regeneration'])")
+        .bind(user).execute(&pool).await.unwrap();
+
+    let version = {
+        let mut tx = pool.begin().await.unwrap();
+        let quote =
+            generation_prices::quote(&mut tx, user, "text", false, Some("FREE-GENERATION"), false)
+                .await
+                .unwrap();
+        assert_eq!(quote.charge, 0);
+        assert!(
+            generation_prices::quote(
+                &mut tx,
+                user,
+                "regeneration",
+                false,
+                Some("FREE-GENERATION"),
+                false
+            )
+            .await
+            .is_err()
+        );
+        assert_eq!(
+            generation_prices::quote(
+                &mut tx,
+                user,
+                "regeneration",
+                false,
+                Some("HALF-REGEN"),
+                false
+            )
+            .await
+            .unwrap()
+            .charge,
+            2
+        );
+        assert!(
+            generation_prices::quote(&mut tx, user, "text", true, Some("FREE-GENERATION"), false)
+                .await
+                .is_err()
+        );
+        promotions::version(quote.promotion.as_ref()).unwrap()
+    };
+    let attempt = || {
+        let mut input = request(Uuid::new_v4(), "Promotion fixture");
+        input.authorized_units = Some(0);
+        input.promo_code = Some("FREE-GENERATION".into());
+        input.promotion_version = version.clone();
+        input
+    };
+    let mut stale = attempt();
+    stale.promotion_version = None;
+    assert!(enqueue(&pool, user, project, stale).await.is_err());
+    let (first, replay) = tokio::join!(
+        enqueue(&pool, user, project, attempt()),
+        enqueue(&pool, user, project, attempt())
+    );
+    let id = first.unwrap();
+    assert_eq!(id, replay.unwrap());
+    let mut tx = pool.begin().await.unwrap();
+    assert!(
+        generation_prices::quote(&mut tx, user, "text", false, Some("FREE-GENERATION"), false)
+            .await
+            .is_err()
+    );
+    sqlx::query("UPDATE studio_settings SET free_allowance=1")
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    assert_eq!(cost::allowance(&mut tx, user).await.unwrap(), (1, 0));
+    let redemptions: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM commerce_promotion_redemptions WHERE studio_job_id=$1 AND order_id IS NULL",
+    ).bind(id).fetch_one(&mut *tx).await.unwrap();
+    assert_eq!(redemptions, 1);
+    cost::credit(&mut tx, id, "release", None, None)
+        .await
+        .unwrap();
+    assert!(
+        generation_prices::quote(&mut tx, user, "text", false, Some("FREE-GENERATION"), false)
+            .await
+            .is_ok()
+    );
     tx.commit().await.unwrap();
 }

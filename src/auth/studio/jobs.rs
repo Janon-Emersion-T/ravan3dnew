@@ -20,6 +20,8 @@ struct Generate {
     #[serde(default)]
     repeat: bool,
     authorized_units: Option<i32>,
+    promo_code: Option<String>,
+    promotion_version: Option<String>,
     #[serde(skip)]
     automatic: bool,
 }
@@ -113,6 +115,8 @@ pub(super) async fn auto_enqueue(
             confirmed: true,
             repeat: false,
             authorized_units: Some(0),
+            promo_code: None,
+            promotion_version: None,
             automatic: true,
         },
     )
@@ -212,11 +216,16 @@ async fn enqueue(db: &PgPool, user: Uuid, project: Uuid, input: Generate) -> Res
     } else {
         input.operation.as_str()
     };
-    let charge = if free > 0 {
-        0
-    } else {
-        generation_prices::units(&mut tx, user, price_operation).await?
-    };
+    let price = generation_prices::quote(
+        &mut tx,
+        user,
+        price_operation,
+        free > 0,
+        input.promo_code.as_deref(),
+        true,
+    )
+    .await?;
+    let charge = price.charge;
     if input.automatic && charge > 0 {
         return Err(Error(
             StatusCode::PAYMENT_REQUIRED,
@@ -229,7 +238,9 @@ async fn enqueue(db: &PgPool, user: Uuid, project: Uuid, input: Generate) -> Res
             "You do not have enough generation credits for this operation",
         ));
     }
-    if input.authorized_units.unwrap_or(0) != charge {
+    if input.authorized_units.unwrap_or(0) != charge
+        || input.promotion_version != promotions::version(price.promotion.as_ref())?
+    {
         return Err(Error(
             StatusCode::CONFLICT,
             "The generation credit charge changed. Review the price and confirm again",
@@ -256,8 +267,8 @@ async fn enqueue(db: &PgPool, user: Uuid, project: Uuid, input: Generate) -> Res
         safety_usage: safety,
     };
     sqlx::query(
-        "INSERT INTO studio_jobs(id,project_id,user_id,operation,usage_id,grant_id,dedupe,snapshot)
-         VALUES($1,$2,$3,$4,$5,$6,$7,$8::jsonb)",
+        "INSERT INTO studio_jobs(id,project_id,user_id,operation,usage_id,grant_id,dedupe,snapshot,uses_free_allowance)
+         VALUES($1,$2,$3,$4,$5,$6,$7,$8::jsonb,$9)",
     )
     .bind(input.id)
     .bind(project)
@@ -267,8 +278,10 @@ async fn enqueue(db: &PgPool, user: Uuid, project: Uuid, input: Generate) -> Res
     .bind(grant)
     .bind(fingerprint)
     .bind(encode(&snapshot)?)
+    .bind(free > 0)
     .execute(&mut *tx)
     .await?;
+    promotions::record_generation(&mut tx, user, input.id, price.promotion.as_ref()).await?;
     for (grant, units) in allocations {
         sqlx::query("INSERT INTO studio_job_credit_allocations(job_id,grant_id,credit_units) VALUES($1,$2,$3)")
             .bind(input.id).bind(grant).bind(units).execute(&mut *tx).await?;

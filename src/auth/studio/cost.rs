@@ -132,7 +132,7 @@ pub(super) async fn settle(
 pub(super) async fn allowance(tx: &mut Tx<'_>, user: Uuid) -> Result<(i64, i64)> {
     Ok(sqlx::query_as(
         "SELECT greatest(0,coalesce(c.free_allowance,s.free_allowance)::bigint -
-                (SELECT count(*) FROM studio_jobs j WHERE j.user_id=$1 AND j.grant_id IS NULL
+                (SELECT count(*) FROM studio_jobs j WHERE j.user_id=$1 AND j.uses_free_allowance
                    AND j.credit_state<>'released' AND (s.recurrence='once'
                       OR j.created_at>=date_trunc(nullif(s.recurrence,'once'),now(),'UTC')))),
                 coalesce((SELECT sum(greatest(g.amount-(SELECT coalesce(sum(a.credit_units),0)

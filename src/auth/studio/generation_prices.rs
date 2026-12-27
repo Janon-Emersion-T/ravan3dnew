@@ -12,7 +12,65 @@ pub(super) async fn units(tx: &mut Tx<'_>, user: Uuid, operation: &str) -> Resul
     .ok_or(UNAVAILABLE)
 }
 
-pub(super) async fn preview(State(db): State<PgPool>, h: HeaderMap) -> Result<Response> {
+pub(super) struct JobPrice {
+    pub charge: i32,
+    pub promotion: Option<promotions::Applied>,
+}
+
+pub(super) async fn quote(
+    tx: &mut Tx<'_>,
+    user: Uuid,
+    operation: &str,
+    free: bool,
+    code: Option<&str>,
+    reserve: bool,
+) -> Result<JobPrice> {
+    if !matches!(operation, "text" | "image" | "multiview" | "regeneration") {
+        return Err(bad());
+    }
+    let code = code.filter(|code| !code.trim().is_empty());
+    if free {
+        if code.is_some() {
+            return Err(Error(
+                StatusCode::CONFLICT,
+                "Use the available free allowance before applying a generation code",
+            ));
+        }
+        return Ok(JobPrice {
+            charge: 0,
+            promotion: None,
+        });
+    }
+    let units = units(tx, user, operation).await?;
+    let service = if operation == "regeneration" {
+        promotions::Service::Regeneration
+    } else {
+        promotions::Service::Generation
+    };
+    let promotion =
+        promotions::review_service(tx, user, service, code, i64::from(units), reserve).await?;
+    let savings = promotion.as_ref().map_or(0, |promo| promo.discount_cents);
+    if code.is_some() && savings == 0 {
+        return Err(Error(
+            StatusCode::CONFLICT,
+            "The selected codes do not reduce this generation charge",
+        ));
+    }
+    let charge = i32::try_from(i64::from(units) - savings).map_err(|_| bad())?;
+    Ok(JobPrice { charge, promotion })
+}
+
+#[derive(Deserialize)]
+struct Selection {
+    operation: Option<String>,
+    promo_code: Option<String>,
+}
+
+async fn preview(
+    State(db): State<PgPool>,
+    h: HeaderMap,
+    axum::extract::Query(selection): axum::extract::Query<Selection>,
+) -> Result<Response> {
     let user = owner(&db, &h).await?;
     let mut tx = db.begin().await?;
     cost::policy_lock(&mut tx).await?;
@@ -22,10 +80,30 @@ pub(super) async fn preview(State(db): State<PgPool>, h: HeaderMap) -> Result<Re
     for operation in ["text", "image", "multiview", "regeneration"] {
         prices[operation] = json!(units(&mut tx, user, operation).await?);
     }
+    let mut result = json!({"free":free,"granted":granted,"prices":prices});
+    if let Some(operation) = selection.operation.as_deref() {
+        let preview = quote(
+            &mut tx,
+            user,
+            operation,
+            free > 0,
+            selection.promo_code.as_deref(),
+            false,
+        )
+        .await?;
+        result["authorized_units"] = json!(preview.charge);
+        result["promotion_version"] = json!(promotions::version(preview.promotion.as_ref())?);
+        result["discount_units"] = json!(
+            preview
+                .promotion
+                .as_ref()
+                .map_or(0, |promo| promo.discount_cents)
+        );
+    } else if selection.promo_code.is_some() {
+        return Err(bad());
+    }
     tx.commit().await?;
-    Ok(private(
-        json!({"free":free,"granted":granted,"prices":prices}),
-    ))
+    Ok(private(result))
 }
 
 #[derive(Deserialize)]

@@ -5,10 +5,11 @@ const form=$('rule-form');
 const select=$('rule');
 const types=[['Percentage off','percent'],['Fixed amount off','fixed'],['Free delivery','free_shipping'],['Bonus Studio credits','credits']];
 const scopes=[['Shop catalog','catalog'],['Generation credit packages','credits'],['Digital models','digital'],
-    ['Professional design fees','design'],['Customized catalog quotes','customized'],['Partner-priced Studio manufacturing','manufacturing']];
+    ['Professional design fees','design'],['Customized catalog quotes','customized'],['Partner-priced Studio manufacturing','manufacturing'],
+    ['AI generation credit price','generation'],['Regeneration credit price','regeneration']];
 const fields=[
     ['Code','code','text',true],['Enabled','enabled','checkbox'],['Offer type','kind','select',true],
-    ['Amount (basis points, CAD cents, credits, or zero for free delivery)','amount','number',true],
+    ['Amount (basis points, CAD cents, generation credits, or zero for free delivery)','amount','number',true],
     ['Stack with membership discounts','membership_stack','checkbox'],
     ['Allow combination with other codes','stackable','checkbox'],
     ['Exclusive stacking group (optional)','stacking_group','text'],

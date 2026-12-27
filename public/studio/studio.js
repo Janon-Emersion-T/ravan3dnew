@@ -432,14 +432,19 @@ formAction($('generate'),async form=>{
     const revision=current.revision;
     const key=generateKey;
     if(generationAttempt?.id!==key||generationAttempt.revision!==revision){
-        const prices=await api(root+'/generation-prices');
-        if(current?.id!==project||current.revision!==revision||generateKey!==key)return;
         const repeat=form.elements.repeat.checked;
-        const authorizedUnits=prices.free>0?0:prices.prices[repeat?'regeneration':operation];
+        const promoCode=form.elements.generation_promo.value.trim();
+        const pricingQuery=new URLSearchParams({operation:repeat?'regeneration':operation});
+        if(promoCode)pricingQuery.set('promo_code',promoCode);
+        const prices=await api(root+'/generation-prices?'+pricingQuery);
+        if(current?.id!==project||current.revision!==revision||generateKey!==key)return;
+        const authorizedUnits=prices.authorized_units;
         if(authorizedUnits>prices.granted)throw new Error('You do not have enough generation credits for this operation.');
-        if(authorizedUnits>0&&!confirm('Use '+authorizedUnits+' generation credits?'))return;
+        const saving=prices.discount_units?' The promotion saves '+prices.discount_units+' credits.':'';
+        if((authorizedUnits>0||saving)&&!confirm('Use '+authorizedUnits+' generation credits?'+saving))return;
         generationAttempt={id:key,revision,operation,prompt:form.elements.generation_prompt.value,
-            references,confirmed:form.elements.confirmed.checked,repeat,authorized_units:authorizedUnits};
+            references,confirmed:form.elements.confirmed.checked,repeat,authorized_units:authorizedUnits,
+            promo_code:promoCode||null,promotion_version:prices.promotion_version};
     }
     try{
         await api(path(project,'/generate'),{method:'POST',body:generationAttempt});
@@ -448,7 +453,8 @@ formAction($('generate'),async form=>{
         throw error;
     }
     if(current?.id!==project||generateKey!==key)return;
-    form.elements.confirmed.checked=false;form.elements.repeat.checked=false;generateKey=crypto.randomUUID();
+    form.elements.confirmed.checked=false;form.elements.repeat.checked=false;
+    form.elements.generation_promo.value='';generateKey=crypto.randomUUID();
     generationAttempt=undefined;
     await refresh();show('Generation queued.');
 });

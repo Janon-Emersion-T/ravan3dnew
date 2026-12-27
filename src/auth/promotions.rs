@@ -80,6 +80,8 @@ pub(super) enum Service {
     Design,
     Customized,
     Manufacturing,
+    Generation,
+    Regeneration,
 }
 
 impl Service {
@@ -90,6 +92,8 @@ impl Service {
             Self::Design => "design",
             Self::Customized => "customized",
             Self::Manufacturing => "manufacturing",
+            Self::Generation => "generation",
+            Self::Regeneration => "regeneration",
         }
     }
 }
@@ -217,11 +221,30 @@ async fn save_rule(
         || input.scopes.iter().any(|scope| {
             !matches!(
                 scope.as_str(),
-                "catalog" | "credits" | "digital" | "design" | "customized" | "manufacturing"
+                "catalog"
+                    | "credits"
+                    | "digital"
+                    | "design"
+                    | "customized"
+                    | "manufacturing"
+                    | "generation"
+                    | "regeneration"
             )
         })
         || ((input.product_id.is_some() || input.kind == "free_shipping")
             && input.scopes != catalog_scope())
+    {
+        return Err(bad());
+    }
+    let generation_scopes = input
+        .scopes
+        .iter()
+        .filter(|scope| matches!(scope.as_str(), "generation" | "regeneration"))
+        .count();
+    if generation_scopes > 0
+        && (generation_scopes != input.scopes.len()
+            || !matches!(input.kind.as_str(), "fixed" | "percent")
+            || (input.kind == "fixed" && input.amount > 100))
     {
         return Err(bad());
     }
@@ -313,9 +336,9 @@ async fn active_rules(
     }
     if reserve && !ids.is_empty() {
         let locked: Vec<Uuid> = sqlx::query_scalar(
-            "SELECT id FROM promotion_codes WHERE id=ANY($1) ORDER BY id FOR UPDATE",
+            "SELECT id FROM promotion_codes WHERE id=ANY($1) AND $2=ANY(scopes) ORDER BY id FOR UPDATE",
         )
-        .bind(ids)
+        .bind(ids).bind(scope)
         .fetch_all(&mut **tx)
         .await?;
         if locked.len() != ids.len() {
@@ -361,14 +384,19 @@ async fn active_rule(tx: &mut Tx<'_>, user: Uuid, id: Uuid, scope: &str) -> Resu
         .bind(id).bind(user).bind(scope).fetch_optional(&mut **tx).await?.ok_or(INVALID)?;
     let (uses, mine): (i64, i64) = sqlx::query_as(
         "SELECT count(*),count(*) FILTER (WHERE r.user_id=$2)
-         FROM commerce_promotion_redemptions r JOIN commerce_orders o ON o.id=r.order_id
-         WHERE r.promotion_id=$1 AND o.status NOT IN ('cancelled','expired')
-           AND NOT (coalesce((r.snapshot->>'refund_restores_use')::boolean,false) AND o.total_cents>0
-             AND NOT EXISTS (SELECT 1 FROM studio_job_credit_allocations allocation
-               JOIN studio_jobs job ON job.id=allocation.job_id
-               WHERE allocation.grant_id=r.grant_id AND job.credit_state<>'released')
-             AND (SELECT coalesce(sum(f.amount_cents),0) FROM commerce_refunds f
-                 WHERE f.order_id=o.id AND f.status='succeeded')>=o.total_cents)",
+         FROM commerce_promotion_redemptions r
+         LEFT JOIN commerce_orders o ON o.id=r.order_id
+         LEFT JOIN studio_jobs j ON j.id=r.studio_job_id
+         WHERE r.promotion_id=$1 AND (
+             j.credit_state<>'released'
+             OR (o.status NOT IN ('cancelled','expired')
+                 AND NOT (coalesce((r.snapshot->>'refund_restores_use')::boolean,false) AND o.total_cents>0
+                   AND NOT EXISTS (SELECT 1 FROM studio_job_credit_allocations allocation
+                     JOIN studio_jobs job ON job.id=allocation.job_id
+                     WHERE allocation.grant_id=r.grant_id AND job.credit_state<>'released')
+                   AND (SELECT coalesce(sum(f.amount_cents),0) FROM commerce_refunds f
+                       WHERE f.order_id=o.id AND f.status='succeeded')>=o.total_cents))
+         )",
     )
     .bind(id)
     .bind(user)
@@ -561,6 +589,25 @@ pub(super) async fn record_redemption(
     order: Uuid,
     applied: Option<&Applied>,
 ) -> Result<()> {
+    record_application(tx, user, Some(order), None, applied).await
+}
+
+pub(super) async fn record_generation(
+    tx: &mut Tx<'_>,
+    user: Uuid,
+    job: Uuid,
+    applied: Option<&Applied>,
+) -> Result<()> {
+    record_application(tx, user, None, Some(job), applied).await
+}
+
+async fn record_application(
+    tx: &mut Tx<'_>,
+    user: Uuid,
+    order: Option<Uuid>,
+    job: Option<Uuid>,
+    applied: Option<&Applied>,
+) -> Result<()> {
     let entries = match applied {
         Some(promo) if promo.entries.is_empty() => std::slice::from_ref(promo),
         Some(promo) => &promo.entries,
@@ -568,10 +615,11 @@ pub(super) async fn record_redemption(
     };
     for promo in entries {
         sqlx::query(
-            "INSERT INTO commerce_promotion_redemptions(order_id,promotion_id,user_id,snapshot)
-            VALUES($1,$2,$3,$4::jsonb)",
+            "INSERT INTO commerce_promotion_redemptions(order_id,studio_job_id,promotion_id,user_id,snapshot)
+            VALUES($1,$2,$3,$4,$5::jsonb)",
         )
         .bind(order)
+        .bind(job)
         .bind(promo.id)
         .bind(user)
         .bind({
