@@ -12,7 +12,7 @@ let order=query.get('order')??'';
 search.elements.order.value=order;
 const terminalFailure=new Set(['cancelled','rejected']);
 
-function assignmentForm(line,offers){
+function assignmentForm(line,offers,previous){
     const form=node('form');
     const [capability,select]=input('Partner capability','select',{required:true,name:'offer'});
     select.replaceChildren(new Option('Select a capability',''),...offers.map(offer=>new Option(offer.name,offer.id)));
@@ -26,13 +26,22 @@ function assignmentForm(line,offers){
     const [file,share]=input('Share approved Studio model after acceptance','checkbox',{name:'file'});
     file.hidden=true;
     method.addEventListener('change',()=>{file.hidden=method.value!=='portal';if(file.hidden)share.checked=false;});
-    form.append(capability,destination,channel,file,guidance,node('button','Record assignment'));
+    form.append(capability,destination,channel,file,guidance);
+    const [replacementReason,reason]=input('Reason for replacing the prior assignment','textarea',{
+        name:'reassignment_reason',maxLength:1000,required:Boolean(previous),
+    });
+    if(previous){
+        direction.value=previous.destination;
+        form.append(replacementReason);
+    }
+    form.append(node('button',previous?'Issue replacement assignment':'Record assignment'));
     formAction(form,async()=>{
         await api(endpoint+'/orders/'+order+'/lines/'+line.id,{method:'POST',
             body:{key,offer_id:select.value,destination:direction.value,instruction:instruction.value,
-                channel:method.value,share_approved_file:share.checked}});
+                channel:method.value,share_approved_file:share.checked,
+                replaces_assignment_id:previous?.id,reassignment_reason:previous?reason.value:undefined}});
         await load();
-        show('Manual assignment recorded.');
+        show(previous?'Replacement assignment recorded.':'Manufacturing assignment recorded.');
     });
     return form;
 }
@@ -40,6 +49,7 @@ function assignmentForm(line,offers){
 function assignmentDetail(row){
     const section=node('section');
     section.append(node('h3',row.cost.partner+' · '+labels[row.state]),node('p','Estimated partner charge '+money(row.cost.total_cents)));
+    if(row.replaces_assignment_id)section.append(node('p','Replaced assignment '+row.replaces_assignment_id+' ? '+row.reassignment_reason));
     if(row.estimated_completion)section.append(node('p','Estimated completion '+new Date(row.estimated_completion).toLocaleString()));
     const history=node('ul');
     for(const event of row.events){
@@ -82,7 +92,7 @@ async function load(){
         section.append(node('h2',line.quantity+' × '+line.name));
         section.append(...line.assignments.map(assignmentDetail));
         const active=line.assignments.some(row=>!terminalFailure.has(row.state));
-        if(!active&&record.status==='paid')section.append(assignmentForm(line,offers));
+        if(!active&&record.status==='paid')section.append(assignmentForm(line,offers,line.assignments[0]));
         work.append(section);
     }
 }

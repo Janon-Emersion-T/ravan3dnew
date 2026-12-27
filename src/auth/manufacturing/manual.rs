@@ -3,6 +3,7 @@ use serde_json::Value;
 use sqlx::{FromRow, Postgres, Transaction};
 
 const ASSIGN: &str = "manufacturing.assign";
+const REASSIGN: &str = "manufacturing.reassign";
 const CONFLICT: Error = Error(
     StatusCode::CONFLICT,
     "The order line or partner capability cannot use that manufacturing action",
@@ -18,6 +19,20 @@ struct Issue {
     channel: Option<String>,
     #[serde(default)]
     share_approved_file: bool,
+    replaces_assignment_id: Option<Uuid>,
+    reassignment_reason: Option<String>,
+}
+
+#[derive(FromRow)]
+struct ExistingIssue {
+    order_line_id: Uuid,
+    offer_id: Uuid,
+    destination: String,
+    instruction: String,
+    channel: String,
+    share_approved_file: bool,
+    replaces_assignment_id: Option<Uuid>,
+    reassignment_reason: Option<String>,
 }
 
 #[derive(FromRow)]
@@ -36,6 +51,7 @@ struct Line {
 struct OfferSnapshot {
     partner: String,
     location: String,
+    regions: Vec<String>,
     technology: String,
     material: String,
     finish: String,
@@ -59,7 +75,8 @@ async fn lines(
         'items',(SELECT coalesce(jsonb_agg(jsonb_build_object('id',l.id,'quantity',coalesce((l.specification->>'manufacturing_quantity')::integer,l.quantity),
          'name',coalesce(l.specification->>'name',l.origin),'assignments',
             (SELECT coalesce(jsonb_agg(jsonb_build_object('id',a.id,'state',a.state,'channel',a.channel,'cost',a.cost_snapshot,
-                'destination',a.destination,'estimated_completion',a.estimated_completion,'revision',a.progress_revision,
+                'destination',a.destination,'replaces_assignment_id',a.replaces_assignment_id,
+                'reassignment_reason',a.reassignment_reason,'estimated_completion',a.estimated_completion,'revision',a.progress_revision,
                 'next',CASE WHEN a.state='ready' AND EXISTS(SELECT 1 FROM manufacturing_shipments s WHERE s.assignment_id=a.id)
                     THEN ARRAY[]::text[] ELSE manufacturing_available_stages(a.state,false) END,'events',
                 (SELECT coalesce(jsonb_agg(jsonb_build_object('state',e.state,'note',e.note,'at',e.recorded_at,'estimated_completion',e.estimated_completion)
@@ -88,11 +105,12 @@ async fn options(State(db): State<PgPool>, h: HeaderMap) -> Result<Response> {
 }
 
 async fn order_line(tx: &mut Tx<'_>, order: Uuid, line: Uuid) -> Result<Line> {
-    let status:Option<String>=sqlx::query_scalar("SELECT status FROM commerce_orders WHERE id=$1
-        AND (total_cents=0 OR total_cents>(SELECT coalesce(sum(amount_cents),0) FROM commerce_refunds
-             WHERE order_id=$1 AND status='succeeded')) FOR UPDATE")
-        .bind(order).fetch_optional(&mut **tx).await?;
-    if status.as_deref() != Some("paid") {
+    let status: Option<String> =
+        sqlx::query_scalar("SELECT status FROM commerce_orders WHERE id=$1 FOR UPDATE")
+            .bind(order)
+            .fetch_optional(&mut **tx)
+            .await?;
+    if status.as_deref() != Some("paid") || orders::fulfillment_held(tx, order).await? {
         return Err(CONFLICT);
     }
     sqlx::query_as("SELECT l.order_id,coalesce((l.specification->>'manufacturing_quantity')::integer,l.quantity) AS quantity,
@@ -118,9 +136,11 @@ fn fits(spec: &Value, offer: &OfferSnapshot) -> bool {
         .get("specification")
         .or_else(|| spec.get("requested"))
         .unwrap_or(spec);
-    let matches_material = [
+    let matches_capability = [
+        ("technology", offer.technology.as_str()),
         ("material", offer.material.as_str()),
         ("color", offer.color.as_str()),
+        ("finish", offer.finish.as_str()),
     ]
     .into_iter()
     .all(|(key, configured)| {
@@ -130,7 +150,7 @@ fn fits(spec: &Value, offer: &OfferSnapshot) -> bool {
                 expected.trim().is_empty() || expected.trim().eq_ignore_ascii_case(configured)
             })
     });
-    matches_material
+    matches_capability
         && [
             ("width_mm", offer.width_mm),
             ("depth_mm", offer.depth_mm),
@@ -153,6 +173,17 @@ async fn issue(
     origin(&h)?;
     let actor = staff::permission(&db, &h, ASSIGN).await?;
     let instruction = note_text(&input.instruction, 1000, true)?;
+    let reason = input
+        .reassignment_reason
+        .as_deref()
+        .map(|note| note_text(note, 1000, false))
+        .transpose()?;
+    if reason.is_some() != input.replaces_assignment_id.is_some() {
+        return Err(bad());
+    }
+    if input.replaces_assignment_id.is_some() {
+        staff::permission(&db, &h, REASSIGN).await?;
+    }
     if !matches!(
         input.destination.as_str(),
         "ravan" | "direct" | "collection"
@@ -167,22 +198,40 @@ async fn issue(
     {
         return Err(CONFLICT);
     }
-    let previous:Option<(Uuid,Uuid,String,String,String,bool)>=sqlx::query_as("SELECT r.order_line_id,a.offer_id,a.destination,a.instruction,a.channel,a.share_approved_file
-        FROM manufacturing_assignments a JOIN manufacturing_requests r ON r.id=a.request_id WHERE a.id=$1")
-        .bind(input.key).fetch_optional(&mut *tx).await?;
-    if let Some((prior_line, offer, destination, note, prior_channel, shared)) = previous {
-        if prior_line != line
-            || offer != input.offer_id
-            || destination != input.destination
-            || note != instruction
-            || prior_channel != channel
-            || shared != input.share_approved_file
+    let previous: Option<ExistingIssue> = sqlx::query_as(
+        "SELECT r.order_line_id,a.offer_id,a.destination,a.instruction,a.channel,a.share_approved_file,
+            a.replaces_assignment_id,a.reassignment_reason
+        FROM manufacturing_assignments a JOIN manufacturing_requests r ON r.id=a.request_id WHERE a.id=$1",
+    )
+    .bind(input.key).fetch_optional(&mut *tx).await?;
+    if let Some(previous) = previous {
+        if previous.order_line_id != line
+            || previous.offer_id != input.offer_id
+            || previous.destination != input.destination
+            || previous.instruction != instruction
+            || previous.channel != channel
+            || previous.share_approved_file != input.share_approved_file
+            || previous.replaces_assignment_id != input.replaces_assignment_id
+            || previous.reassignment_reason != reason
         {
             return Err(CONFLICT);
         }
         return Ok(delivery::private(json!({"id":input.key})));
     }
-    let offer:OfferSnapshot=sqlx::query_as("SELECT p.company AS partner,l.label AS location,o.technology,o.material,o.finish,o.color,
+    if let Some(prior) = input.replaces_assignment_id {
+        let eligible: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM manufacturing_assignments a
+                JOIN manufacturing_requests r ON r.id=a.request_id
+                WHERE a.id=$1 AND r.order_line_id=$2 AND a.state IN ('rejected','cancelled')
+                AND NOT EXISTS(SELECT 1 FROM manufacturing_shipments s WHERE s.assignment_id=a.id)
+                AND NOT EXISTS(SELECT 1 FROM manufacturing_assignments successor WHERE successor.replaces_assignment_id=a.id))",
+        )
+        .bind(prior).bind(line).fetch_one(&mut *tx).await?;
+        if !eligible {
+            return Err(CONFLICT);
+        }
+    }
+    let offer:OfferSnapshot=sqlx::query_as("SELECT p.company AS partner,l.label AS location,l.regions::text[] AS regions,o.technology,o.material,o.finish,o.color,
         o.width_mm,o.depth_mm,o.height_mm,o.unit_cents,o.setup_cents,o.shipping_cents,o.turnaround_days
         FROM manufacturing_partner_offers o JOIN manufacturing_partners p ON p.id=o.partner_id
         JOIN manufacturing_partner_locations l ON l.id=o.location_id
@@ -199,13 +248,20 @@ async fn issue(
         .as_deref()
         .map(delivery::decode)
         .transpose()?;
+    let approved_capability = work.quoted_offer == Some(input.offer_id);
     if let Some(approved) = committed.as_ref() {
-        if work.quoted_offer != Some(input.offer_id)
-            || approved["specification"]["destination"] != input.destination
+        let requirements = &approved["specification"];
+        let meets_requirements = fits(requirements, &offer)
+            && requirements["province"]
+                .as_str()
+                .is_some_and(|province| offer.regions.iter().any(|region| region == province));
+        if requirements["destination"] != input.destination
+            || !meets_requirements
+            || !(approved_capability || input.replaces_assignment_id.is_some())
         {
             return Err(Error(
                 StatusCode::CONFLICT,
-                "Use the partner capability and destination on the accepted quotation",
+                "Use the approved capability or authorize a compatible replacement for the same destination",
             ));
         }
     } else if !fits(&spec, &offer) {
@@ -219,7 +275,7 @@ async fn issue(
         "material":offer.material,"color":offer.color,"finish":offer.finish,"unit_cents":offer.unit_cents,
         "setup_cents":offer.setup_cents,"shipping_cents":offer.shipping_cents,"turnaround_days":offer.turnaround_days,
         "total_cents":offer.unit_cents*i64::from(work.quantity)+offer.setup_cents+offer.shipping_cents});
-    if let Some(approved) = committed {
+    if let Some(approved) = committed.filter(|_| approved_capability) {
         cost = json!({"currency":"CAD","partner":approved["capability"]["company"],"location":approved["capability"]["location"],
           "technology":approved["specification"]["technology"],"material":approved["specification"]["material"],
           "color":approved["specification"]["color"],"finish":approved["specification"]["finish"],
@@ -229,8 +285,8 @@ async fn issue(
     }
     let inserted = sqlx::query(
         "INSERT INTO manufacturing_assignments(id,request_id,offer_id,channel,destination,state,
-        cost_snapshot,instruction,issued_by,share_approved_file,estimated_completion)
-        VALUES($1,$2,$3,$8,$4,'issued',$5::jsonb,$6,$7,$9,($5::jsonb->>'completes_at')::timestamptz)
+        cost_snapshot,instruction,issued_by,share_approved_file,estimated_completion,replaces_assignment_id,reassignment_reason)
+        VALUES($1,$2,$3,$8,$4,'issued',$5::jsonb,$6,$7,$9,($5::jsonb->>'completes_at')::timestamptz,$10,$11)
         ON CONFLICT DO NOTHING",
     )
     .bind(input.key)
@@ -242,12 +298,19 @@ async fn issue(
     .bind(actor)
     .bind(channel)
     .bind(input.share_approved_file)
+    .bind(input.replaces_assignment_id)
+    .bind(&reason)
     .execute(&mut *tx)
     .await?;
     if inserted.rows_affected() != 1 {
         return Err(CONFLICT);
     }
     add_event(&mut tx, input.key, "issued", &instruction, actor).await?;
+    if let Some(previous) = input.replaces_assignment_id {
+        sqlx::query("INSERT INTO auth_audit_logs(user_id,event,details) VALUES($1,'manufacturing.assignment.replaced',
+            jsonb_build_object('assignment',$2::uuid,'replaces',$3::uuid,'reason',$4::text))")
+            .bind(actor).bind(input.key).bind(previous).bind(reason).execute(&mut *tx).await?;
+    }
     tx.commit().await?;
     Ok(delivery::private(json!({"id":input.key})))
 }

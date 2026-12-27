@@ -514,7 +514,46 @@ async function portalSmoke(customer,operator,staff,partner,other,order,project,f
     assert.equal(JSON.stringify((await call('/api/orders/'+order,{cookie:customer.cookie})).result).includes(invoice.reference),false);
     console.log('Partner finance smoke passed for invoice isolation, disputes, concurrent settlements, credits and balances.');
     console.log('Partner portal smoke passed for scoped files, private inspection photos, quality-controlled rework and customer tracking.');
-    return operator;
+    return {operator, outsider, issued};
+}
+
+async function quotedReassignmentSmoke(customer,staff,previous,order,otherPartner){
+    const admin='/api/admin/manufacturing';
+    const path=admin+'/orders/'+order;
+    const line=(await call(path,{cookie:staff.cookie})).result.items[0].id;
+    const alternatives=(await call(admin+'/partners/'+otherPartner,{cookie:staff.cookie})).result.offers;
+    const offer=alternatives.find(row=>row.enabled);
+    assert.ok(offer);
+    const replacement={key:randomUUID(),offer_id:offer.id,destination:'ravan',channel:'portal',
+        instruction:'Replacement fixture',share_approved_file:true,replaces_assignment_id:previous.issued,
+        reassignment_reason:'Original partner cannot complete this assignment'};
+    const issue=body=>fetch(new URL(path+'/lines/'+line,app),{method:'POST',
+        headers:{Cookie:staff.cookie,Origin:app.origin,'Content-Type':'application/json'},body:JSON.stringify(body)});
+    assert.equal((await issue(replacement)).status,409);
+    const paid=(await call('/api/orders/'+order,{cookie:customer.cookie})).result;
+    await call(admin+'/assignments/'+previous.issued,{cookie:staff.cookie,method:'POST',status:204,
+        body:{state:'cancelled',note:'Original partner confirmed cancellation'}});
+    const portal='/api/manufacturing/partner/assignments/';
+    await call(portal+previous.issued+'/file',{cookie:previous.operator.cookie,method:'POST',status:404});
+    assert.equal((await issue({...replacement,replaces_assignment_id:null,reassignment_reason:null})).status,409);
+    assert.equal((await issue({...replacement,destination:'collection'})).status,409);
+    const alternateKey={...replacement,key:randomUUID()};
+    const responses=await Promise.all([issue(replacement),issue(alternateKey)]);
+    assert.deepEqual(responses.map(response=>response.status).sort(),[200,409]);
+    const winner=responses[0].ok?replacement:alternateKey;
+    assert.equal((await issue(winner)).status,200);
+    assert.equal((await issue({...winner,reassignment_reason:'Different authorization'})).status,409);
+    const records=(await call(path,{cookie:staff.cookie})).result.items[0].assignments;
+    const current=records.find(row=>row.id===winner.key);
+    assert.equal(current.replaces_assignment_id,previous.issued);
+    assert.equal(current.reassignment_reason,replacement.reassignment_reason);
+    assert.notEqual(current.cost.total_cents,1841);
+    assert.equal(records.filter(row=>!['cancelled','rejected'].includes(row.state)).length,1);
+    await call(portal+winner.key+'/file',{cookie:previous.operator.cookie,method:'POST',status:404});
+    await call(portal+winner.key,{cookie:previous.outsider.cookie,method:'POST',status:204,body:{state:'accepted',note:''}});
+    await call(portal+winner.key+'/file',{cookie:previous.outsider.cookie,method:'POST'});
+    assert.equal((await call('/api/orders/'+order,{cookie:customer.cookie})).result.total_cents,paid.total_cents);
+    console.log('Quoted reassignment smoke passed for scoped files, current capabilities, concurrency and frozen retail prices.');
 }
 
 async function manufacturingSmoke(customer,staff,product,offer_id){
@@ -1173,14 +1212,15 @@ async function main() {
     await promotionSmoke(customer,stranger,staff,product);
     const manufacturingOrder=await manufacturingSmoke(customer,staff,product,offer);
     await splitShipmentSmoke(customer,staff,product,offer,partner,shippingAddress);
-    const operator=process.env.RAVAN_STRIPE_WEBHOOK_SECRET
+    const portalRun=process.env.RAVAN_STRIPE_WEBHOOK_SECRET
         ? await portalSmoke(customer,stranger,staff,partner,otherPartner,order.id,created.id,upload.id,offer)
         : null;
     const { result: disposable } = await call('/api/studio/projects', { cookie, method: 'POST', body: { title: 'Disposable', method: 'text' } });
     await call('/api/studio/projects/' + disposable.id + '/state', { cookie, method: 'PATCH', status: 204, body: { state: 'deleted' } });
     await call('/api/studio/projects/' + disposable.id, { cookie, status: 404 });
     await call('/api/studio/notifications', { cookie });
-    if (process.env.STUDIO_SMOKE_BROWSER) await chromium(customer, staff, created.id, partner, manufacturingOrder, operator, request.id);
+    if (process.env.STUDIO_SMOKE_BROWSER) await chromium(customer, staff, created.id, partner, manufacturingOrder, portalRun?.operator, request.id);
+    if(portalRun)await quotedReassignmentSmoke(customer,staff,portalRun,order.id,otherPartner);
     console.log('Studio HTTP smoke passed with local fixtures. Project ' + created.id);
 }
 main().catch(error => { console.error(error.message); process.exitCode = 1; });

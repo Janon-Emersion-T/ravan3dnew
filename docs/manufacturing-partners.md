@@ -72,3 +72,10 @@ Open Partner invoices on an assignment to submit a CAD invoice. Include the supp
 Staff with `manufacturing.finance.manage` review invoices, record disputes and approve eligible charges. For an approved invoice, staff record external payments and partner credit notes by date, amount and reference. Partial payments reduce the outstanding balance. A credit note against a paid invoice records a partner credit balance when appropriate. Record a payment only after it has been made through the existing business process. The ledger has no payment transfer integration.
 
 The assignment shows estimated versus approved manufacturing expense. Printing partners and authorized staff can open Partner financial history to review balances and recent invoices. Partners see their own invoices and settlement records. Consolidated reporting and downloadable partner statements are tracked separately in the completion matrix.
+
+
+## Reassign partner-priced work
+
+Staff with `manufacturing.reassign` can choose a replacement after the previous assignment is rejected or cancelled. Enter a reason and select a capability on the same paid order line. A replacement for a partner-priced order must meet the approved technology, material, finish, color, dimensions, quantity, region and destination.
+
+The new obligation records the replacement capability's estimated costs. The customer quotation and order totals retain their original agreed price. Only one assignment can be active for the line. Work with a recorded shipment must follow the delivery workflow.
