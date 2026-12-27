@@ -117,6 +117,20 @@ pub(super) async fn record(
     {
         return Err(CONFLICT);
     }
+    if assignment.state == "ready"
+        && matches!(input.state.as_str(), "cancelled" | "completed")
+        && sqlx::query_scalar::<_, bool>(
+            "SELECT EXISTS(SELECT 1 FROM manufacturing_shipments WHERE assignment_id=$1)",
+        )
+        .bind(id)
+        .fetch_one(&mut **tx)
+        .await?
+    {
+        return Err(Error(
+            StatusCode::CONFLICT,
+            "Confirm delivery of all dispatched items before closing this assignment",
+        ));
+    }
     if policy.require_inspection
         && assignment.state == "quality_check"
         && input.state != assignment.state

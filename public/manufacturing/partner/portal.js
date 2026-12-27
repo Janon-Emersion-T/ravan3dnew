@@ -1,6 +1,7 @@
 import { $, api, button, formAction, input, node, show } from '/studio/ui.js';
 import { localDateInput, stages } from '/manufacturing/stages.js';
 import { inspections } from '/manufacturing/inspections.js';
+import { shipments } from '/manufacturing/shipments.js';
 
 const root='/api/manufacturing/partner/assignments';
 const destinations={ravan:'Deliver to Ravan3D',direct:'Direct delivery',collection:'Collection'};
@@ -23,6 +24,7 @@ function card(assignment){
     if(assignment.instruction)section.append(node('p',assignment.instruction));
     if(assignment.download)section.append(button('Download approved GLB',()=>download(assignment.id)));
     if(assignment.state!=='issued')section.append(inspections(root+'/'+assignment.id+'/inspections',assignment));
+    if(assignment.state!=='issued'&&assignment.destination!=='collection')section.append(shipments(root+'/'+assignment.id+'/shipments',false,load));
     if(assignment.state==='issued'){
         const form=node('form');
         const [wrapper,state]=input('Response','select',{name:'state'});

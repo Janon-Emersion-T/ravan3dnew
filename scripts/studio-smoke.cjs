@@ -381,12 +381,11 @@ async function portalSmoke(customer,operator,staff,partner,other,order,project,f
     const frozen=(await call(route,{cookie:staff.cookie})).result.items[0].assignments[0].cost;
     assert.equal(frozen.total_cents,1841);
     assert.equal((await call(portal,{cookie:outsider.cookie})).result.length,0);
-    const assigned=(await call(portal,{cookie:operator.cookie})).result;
-    assert.equal(assigned.length,1);
-    assert.equal(assigned[0].id,issued);
-    assert.equal(assigned[0].download,false);
-    assert.equal(assigned[0].cost,undefined);
-    assert.equal(assigned[0].order_id,undefined);
+    const assigned=(await call(portal,{cookie:operator.cookie})).result.find(job=>job.id===issued);
+    assert.ok(assigned);
+    assert.equal(assigned.download,false);
+    assert.equal(assigned.cost,undefined);
+    assert.equal(assigned.order_id,undefined);
     const reply=(who,status=204)=>call(portal+'/'+issued,{cookie:who.cookie,method:'POST',status,
         body:{state:'accepted',note:'Fixture received'}});
     const download=(who,status)=>call(portal+'/'+issued+'/file',{cookie:who.cookie,method:'POST',status});
@@ -395,6 +394,8 @@ async function portalSmoke(customer,operator,staff,partner,other,order,project,f
     await reply(operator);
     await reply(operator);
     await download(outsider,404);
+    await call(portal+'/'+issued+'/shipments',{cookie:outsider.cookie,status:404});
+    assert.equal((await call(portal+'/'+issued+'/shipments',{cookie:operator.cookie})).result.address,null);
     await download(customer,403);
     const downloaded=await download(operator,200);
     assert.equal(downloaded.headers.get('content-type'),'model/gltf-binary');
@@ -513,6 +514,64 @@ async function manufacturingSmoke(customer,staff,product,offer_id){
     await save({...manual,key:randomUUID()},409);
     console.log('Manual manufacturing smoke passed for paid-order gating, authorization, assignment races, costing and reassignment.');
     return order;
+}
+
+async function splitShipmentSmoke(customer, staff, product, offer, partner, address){
+    const cookie=customer.cookie;
+    const admin='/api/admin/manufacturing';
+    const operator=await account();
+    await call(admin+'/partners/'+partner+'/accounts',{cookie:staff.cookie,method:'POST',status:204,
+        body:{email:operator.email,enabled:true}});
+    await call('/api/cart/items/'+product,{cookie,method:'PUT',status:204,body:{quantity:2}});
+    const review=(await call('/api/checkout/delivery/quote?shipping='+address,{cookie})).result;
+    const order=(await call('/api/checkout/delivery/quote',{cookie,method:'POST',
+        body:{key:randomUUID(),shipping:address,quote_version:review.quote_version}})).result.id;
+    await call('/api/admin/orders/'+order,{cookie:staff.cookie,method:'POST',status:204,body:'confirm_payment'});
+    const line=(await call(admin+'/orders/'+order,{cookie:staff.cookie})).result.items[0].id;
+    const assignment=(await call(admin+'/orders/'+order+'/lines/'+line,{cookie:staff.cookie,method:'POST',
+        body:{key:randomUUID(),offer_id:offer,destination:'direct',channel:'portal',instruction:'Dispatch fixture'}})).result.id;
+    const portal='/api/manufacturing/partner/assignments/'+assignment;
+    const staffAssignment=admin+'/assignments/'+assignment;
+    const shipments=portal+'/shipments';
+    const op={cookie:operator.cookie};
+    assert.equal((await call(shipments,op)).result.address,null);
+    await call(shipments,{cookie,status:403});
+    await call(portal,{...op,method:'POST',status:204,body:{state:'accepted',note:''}});
+    const destination=(await call(shipments,op)).result.address;
+    assert.equal(destination.line1,'2 Test Street');
+    assert.equal(destination.notes,undefined);
+    for(const state of ['printing','quality_check','ready']){
+        await call(staffAssignment,{cookie:staff.cookie,method:'POST',status:204,body:{state,note:''}});
+    }
+    const first={id:randomUUID(),quantity:1,carrier:'Fixture freight',tracking_number:'LOCAL-1',tracking_url:'https://example.test/tracking/LOCAL-1'};
+    const send=(body,status=204)=>call(shipments,{...op,method:'POST',body,status});
+    await send({...first,tracking_url:'javascript:alert(1)'},400);
+    await send({...first,quantity:3},409);
+    await send(first);
+    await send(first);
+    await call(staffAssignment,{cookie:staff.cookie,method:'POST',status:409,body:{state:'cancelled',note:'Already dispatched'}});
+    const headers={Cookie:operator.cookie,Origin:app.origin,'Content-Type':'application/json'};
+    const compete=number=>fetch(new URL(shipments,app),{method:'POST',headers,
+        body:JSON.stringify({...first,id:randomUUID(),tracking_number:number})});
+    const results=await Promise.all([compete('LOCAL-2'),compete('LOCAL-3')]);
+    assert.deepEqual(results.map(response=>response.status).sort(),[204,409]);
+    const detail=async()=>(await call('/api/orders/'+order,{cookie})).result;
+    const dispatched=await detail();
+    assert.equal(dispatched.status,'paid');
+    assert.deepEqual(dispatched.manufacturing.map(row=>row.state),['dispatched']);
+    assert.equal(dispatched.partner_shipments.length,2);
+    const packages=(await call(shipments,op)).result.shipments;
+    await call(staffAssignment+'/shipments/'+first.id+'/delivered',{...op,method:'POST',status:401});
+    for(const [index,parcel] of packages.entries()){
+        const delivery=staffAssignment+'/shipments/'+parcel.id+'/delivered';
+        await call(delivery,{cookie:staff.cookie,method:'POST',status:204});
+        await call(delivery,{cookie:staff.cookie,method:'POST',status:204});
+        const recorded=await detail();
+        assert.equal(recorded.status,index===0?'paid':'fulfilled');
+        assert.equal(recorded.partner_shipments.filter(row=>row.delivered_at).length,index+1);
+    }
+    await call(staffAssignment,{cookie:staff.cookie,method:'POST',status:204,body:{state:'completed',note:''}});
+    console.log('Partner shipment smoke passed for private direct delivery, quantity races and fulfillment.');
 }
 
 async function promotionSmoke(customer, stranger, staff, product) {
@@ -773,6 +832,7 @@ async function canadianDelivery(customer,stranger,staff,product) {
     assert.equal(delivered.result.shipment.status,'delivered');
     assert.equal(delivered.result.delivery.shipping_address.line1,'1 Test Street');
     console.log('Canadian delivery smoke passed for tax, address privacy, bank transfer and shipment tracking.');
+    return id;
 }
 
 async function paidCredits(customer,stranger,staff){
@@ -1062,13 +1122,14 @@ async function main() {
     assert.equal(ordered.items.reduce((sum,row)=>sum+row.quantity*row.unit_cents,0),1000);
     assert.equal(ordered.items[0].origin,'catalog_customized');
     assert.equal((await call('/api/studio',{cookie})).result.free,25);
-    await canadianDelivery(customer,stranger,staff,product);
+    const shippingAddress=await canadianDelivery(customer,stranger,staff,product);
     await paidCredits(customer,stranger,staff);
     await studioServiceSales(customer,stranger,staff,professional.id,created.id,upload.version,upload.id);
     await membershipSmoke(customer,stranger,staff,product);
     await subscriptionSmoke(stranger,staff);
     await promotionSmoke(customer,stranger,staff,product);
     const manufacturingOrder=await manufacturingSmoke(customer,staff,product,offer);
+    await splitShipmentSmoke(customer,staff,product,offer,partner,shippingAddress);
     const operator=process.env.RAVAN_STRIPE_WEBHOOK_SECRET
         ? await portalSmoke(customer,stranger,staff,partner,otherPartner,order.id,created.id,upload.id,offer)
         : null;

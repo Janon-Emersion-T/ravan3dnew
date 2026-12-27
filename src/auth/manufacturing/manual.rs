@@ -60,7 +60,8 @@ async fn lines(
          'name',coalesce(l.specification->>'name',l.origin),'assignments',
             (SELECT coalesce(jsonb_agg(jsonb_build_object('id',a.id,'state',a.state,'channel',a.channel,'cost',a.cost_snapshot,
                 'destination',a.destination,'estimated_completion',a.estimated_completion,'revision',a.progress_revision,
-                'next',manufacturing_available_stages(a.state,false),'events',
+                'next',CASE WHEN a.state='ready' AND EXISTS(SELECT 1 FROM manufacturing_shipments s WHERE s.assignment_id=a.id)
+                    THEN ARRAY[]::text[] ELSE manufacturing_available_stages(a.state,false) END,'events',
                 (SELECT coalesce(jsonb_agg(jsonb_build_object('state',e.state,'note',e.note,'at',e.recorded_at,'estimated_completion',e.estimated_completion)
                     ORDER BY e.id),'[]') FROM manufacturing_assignment_events e WHERE e.assignment_id=a.id))
              ORDER BY a.issued_at DESC),'[]')

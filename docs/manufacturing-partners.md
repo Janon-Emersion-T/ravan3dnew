@@ -21,7 +21,7 @@ Under Printing partners, staff with `manufacturing.portal.manage` grant portal a
 
 Staff can choose the portal channel when assigning a paid order line. The partner signs in at `/manufacturing/partner/` to accept or reject its own assignment. Staff may explicitly share a reviewed Studio GLB, when available. The download opens after partner acceptance and closes if the job is cancelled, the order is fully refunded, or the file loses approval. Retail prices, customer projects and unrelated partner records stay outside the portal.
 
-Shipment tracking and partner invoices remain open. External provider integrations require a documented provider contract.
+Partner invoices remain open. External provider integrations require a documented provider contract.
 
 ## Partner quotations
 
@@ -56,3 +56,10 @@ Open Quality inspections on an assignment in the quality inspection stage. The p
 Upload evidence to your inspection record before the assignment leaves quality inspection. Each inspection accepts four JPEG or PNG photographs, with a maximum of sixteen per assignment. Files are limited to 2 MB and 2560 pixels per side. The system stores a decoded JPEG without source metadata. Staff and the assigned partner can download the evidence through scoped attachment links.
 
 Enable **Require a staff inspection result** in Production workflow settings to require a staff pass before packaging or readiness, or a staff rework finding before returning work. The setting is off initially. Each return to quality inspection starts a fresh cycle. The assigned partner's finding informs the staff decision.
+
+
+## Split shipments
+
+Staff with `manufacturing.shipments.manage` and the assigned portal partner can record packages from a ready assignment destined for the customer or Ravan3D. Enter the package quantity, carrier and tracking number. The sum of dispatched packages is capped at the assignment quantity. Once the first package is recorded, cancellation and manual completion require the delivery workflow rather than reopening the production obligation.
+
+Staff confirm delivery per package. The assignment reaches Delivered after every unit has been received. When every line of a paid shipping order was delivered directly by a partner, confirmation fulfills the customer order. Mixed orders continue through the existing fulfillment workflow. Customers see tracking for direct packages and manufacturing progress for internal handoffs. The portal shares only the shipping fields necessary for a paid, accepted direct assignment.

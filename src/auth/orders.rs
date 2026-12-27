@@ -52,7 +52,14 @@ pub(super) async fn order_detail(
             'shipping_cents',o.shipping_cents,'delivery',o.delivery_snapshot,'design_stage',o.design_stage,
             'shipment',(SELECT to_jsonb(s)-'order_id' FROM commerce_shipments s WHERE s.order_id=o.id),
             'instructions', CASE WHEN o.payment_method='stripe' AND o.delivery_method<>'collection' THEN '' ELSE o.instructions END, 'expires_at', o.expires_at, 'created_at', o.created_at,
-            'manufacturing', (SELECT coalesce(jsonb_agg(jsonb_build_object('state',a.state,
+            'partner_shipments', (SELECT coalesce(jsonb_agg(jsonb_build_object('quantity',s.quantity,
+                'carrier',s.carrier,'tracking_number',s.tracking_number,'tracking_url',s.tracking_url,
+                'dispatched_at',s.dispatched_at,'delivered_at',s.delivered_at) ORDER BY s.dispatched_at,s.id),'[]')
+                FROM manufacturing_requests r
+                JOIN manufacturing_assignments a ON a.request_id=r.id AND a.destination='direct'
+                JOIN manufacturing_shipments s ON s.assignment_id=a.id WHERE r.order_id=o.id),
+            'manufacturing', (SELECT coalesce(jsonb_agg(jsonb_build_object('state',CASE WHEN a.destination='ravan'
+                AND a.state IN ('dispatched','delivered') THEN a.state||'_ravan' ELSE a.state END,
                 'estimated_completion',a.estimated_completion,'item',coalesce(l.specification->>'name',l.origin))
                 ORDER BY l.id),'[]') FROM manufacturing_requests r
                 JOIN commerce_order_lines l ON l.id=r.order_line_id JOIN manufacturing_assignments a ON a.request_id=r.id

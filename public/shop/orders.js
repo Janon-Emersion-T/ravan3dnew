@@ -245,6 +245,21 @@ import { stages as manufacturingStages } from '/manufacturing/stages.js';
                 }
                 orderPane.append(element('h3','Manufacturing progress'),progress);
             }
+            if(order.partner_shipments?.length){
+                const shipments=element('ul');
+                for(const shipment of order.partner_shipments){
+                    const row=element('li',shipment.quantity+' item(s) ? '+shipment.carrier+' ? '+shipment.tracking_number
+                        +' ? '+(shipment.delivered_at?'Delivered':'Dispatched'));
+                    if(shipment.tracking_url){
+                        const tracking=element('a','Track package');
+                        tracking.href=shipment.tracking_url;
+                        tracking.rel='noreferrer';
+                        row.append(' ',tracking);
+                    }
+                    shipments.append(row);
+                }
+                orderPane.append(element('h3','Manufacturing shipments'),shipments);
+            }
             if(order.shipment){
                 orderPane.append(element('p',order.shipment.carrier+' · '+order.shipment.tracking_number));
                 if(order.shipment.tracking_url){

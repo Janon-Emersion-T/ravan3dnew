@@ -22,19 +22,8 @@ async fn lock(tx: &mut Transaction<'_, Postgres>, order: Uuid) -> Result<()> {
     Ok(())
 }
 
-async fn dispatch(
-    State(db): State<PgPool>,
-    h: HeaderMap,
-    Path(order): Path<Uuid>,
-    Json(request): Json<Dispatch>,
-) -> Result<StatusCode> {
-    origin(&h)?;
-    let actor = staff::permission(&db, &h, "orders.manage").await?;
-    let carrier = addresses::clean(&request.carrier, 100, false)?;
-    let number = addresses::clean(&request.tracking_number, 140, false)?;
-    let url = request
-        .tracking_url
-        .filter(|s| !s.trim().is_empty())
+pub(in crate::auth) fn tracking_url(raw: Option<String>) -> Result<Option<String>> {
+    raw.filter(|s| !s.trim().is_empty())
         .map(|value| {
             let value = addresses::clean(&value, 800, false)?;
             let url = reqwest::Url::parse(&value).map_err(|_| bad())?;
@@ -47,7 +36,20 @@ async fn dispatch(
             }
             Ok(url.to_string())
         })
-        .transpose()?;
+        .transpose()
+}
+
+async fn dispatch(
+    State(db): State<PgPool>,
+    h: HeaderMap,
+    Path(order): Path<Uuid>,
+    Json(request): Json<Dispatch>,
+) -> Result<StatusCode> {
+    origin(&h)?;
+    let actor = staff::permission(&db, &h, "orders.manage").await?;
+    let carrier = addresses::clean(&request.carrier, 100, false)?;
+    let number = addresses::clean(&request.tracking_number, 140, false)?;
+    let url = tracking_url(request.tracking_url)?;
     let mut tx = db.begin().await?;
     lock(&mut tx, order).await?;
     sqlx::query("INSERT INTO commerce_shipments(order_id,carrier,tracking_number,tracking_url,status)

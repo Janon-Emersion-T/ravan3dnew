@@ -5,7 +5,7 @@ use serde_json::Value;
 use sqlx::{FromRow, Postgres, Transaction};
 
 mod configuration;
-mod tracking;
+pub(super) mod tracking;
 
 pub(super) const MISSING: Error = Error(StatusCode::NOT_FOUND, "Delivery record unavailable");
 pub(super) const CONFLICT: Error = Error(
