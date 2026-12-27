@@ -33,3 +33,14 @@ Provider references
 - [Stripe order fulfillment](https://docs.stripe.com/checkout/fulfillment)
 - [Stripe idempotency](https://docs.stripe.com/api/idempotent_requests)
 - [Stripe refunds](https://docs.stripe.com/api/refunds/create)
+
+
+## Subscription invoice history and refunds
+
+In Commerce ? Memberships, enter a customer account UUID under Subscription billing history. Staff with `payments.reconcile` can read the latest 100 paid subscription invoices, including ended subscriptions, and refresh the recorded refunds for a selected invoice.
+
+Reconciliation reads Stripe test data for invoices settled by one default payment intent. It uses the existing isolated Stripe settings and requires read access to invoice payments, payment intents and refunds. Initiate a refund from the Stripe test dashboard and reconcile the invoice after Stripe reports success. See [Stripe invoice payments](https://docs.stripe.com/api/invoice-payment/list) and [Stripe refund listing](https://docs.stripe.com/api/refunds/list).
+
+A partial refund lowers qualifying lifetime spend by the refunded amount and preserves the paid membership period. A full refund also removes eligibility from that invoice's service period and revokes credits associated with that invoice. Used credits remain recorded. An active subscription can still renew. Zero-dollar plan-change invoices keep their existing activation rules.
+
+After reconciliation binds an invoice to a payment intent, signed successful refund events update its ledger automatically. Reconcile again to recover missed events or to bind an older invoice. Application-initiated refunds and invoices with split or non-default payments remain open. External Stripe sandbox verification requires configured test credentials and webhook delivery.

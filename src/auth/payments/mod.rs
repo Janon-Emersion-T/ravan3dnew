@@ -323,7 +323,16 @@ async fn webhook(State(db): State<PgPool>, h: HeaderMap, body: Bytes) -> Result<
         event.kind.as_str(),
         "refund.created" | "refund.updated" | "refund.failed"
     ) {
-        refunds::on_webhook(&db, event.data.object, &event.id, &event.kind).await?;
+        if event
+            .data
+            .object
+            .pointer("/metadata/ravan_refund")
+            .is_some()
+        {
+            refunds::on_webhook(&db, event.data.object, &event.id, &event.kind).await?;
+        } else {
+            subscriptions::billing::on_refund_event(&db, &event.data.object).await?;
+        }
         return Ok(StatusCode::NO_CONTENT);
     }
     if subscriptions::webhook(&db, &event.kind, &event.data.object, event.created).await? {

@@ -22,4 +22,9 @@
 <label>Customer account UUID <input name="user_id" maxlength="36" required></label>
 <label>Test Checkout Session ID (if missing from Ravan3D) <input name="checkout_session" maxlength="188" placeholder="cs_test_…"></label>
 <button>Refresh from Stripe</button></form>
+<h2>Subscription billing history</h2>
+<form id="billing">
+<label>Customer account UUID <input name="user_id" maxlength="36" required></label>
+<button>Load subscription invoices</button></form>
+<div id="subscription-invoices"></div>
 </section></main></div></body></html>

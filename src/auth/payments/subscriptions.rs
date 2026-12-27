@@ -2,6 +2,7 @@ use super::*;
 use axum::extract::Path;
 use reqwest::{Method, Url};
 
+pub(super) mod billing;
 mod plan_changes;
 
 #[derive(FromRow)]
@@ -417,7 +418,7 @@ async fn account(State(db): State<PgPool>, h: HeaderMap) -> Result<Response> {
             'confirmed',s.stripe_subscription IS NOT NULL,'change',(SELECT jsonb_build_object('id',c.id,'status',c.status)
                 FROM membership_plan_changes c WHERE c.subscription_id=s.id AND c.status IN ('submitting','pending','payment_failed')),
             'billing_interval',s.billing_interval,'payment_failed',s.failed_invoice IS NOT NULL,'paid_through',(SELECT max(ends_at)
-                FROM membership_subscription_invoices WHERE subscription_id=s.id AND replaced_at IS NULL))
+                FROM membership_subscription_invoices WHERE subscription_id=s.id AND replaced_at IS NULL AND (paid_cents=0 OR refunded_cents<paid_cents)))
             FROM membership_subscriptions s JOIN membership_tiers t ON t.id=s.tier_id WHERE s.user_id=$1 AND ended_at IS NULL)
         )::text").bind(user).fetch_one(&db).await?;
     let mut payload = delivery::decode(&payload)?;
@@ -592,6 +593,7 @@ pub(super) fn routes() -> Router<PgPool> {
         )
         .route("/api/account/membership/subscription/{tier}", post(start))
         .merge(plan_changes::routes())
+        .merge(billing::routes())
         .route(
             "/api/admin/membership/subscriptions/{user}/reconcile",
             post(reconcile),

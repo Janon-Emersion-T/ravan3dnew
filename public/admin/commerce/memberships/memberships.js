@@ -1,4 +1,4 @@
-import { $, api, formAction, input, node, show } from '/studio/ui.js';
+import { $, api, formAction, input, money, node, show } from '/studio/ui.js';
 
 const root='/api/admin/membership';
 const tierForm=$('tier-form');
@@ -68,5 +68,38 @@ formAction($('reconcile'),async form=>{
         method:'POST',body:{checkout_session:form.elements.checkout_session.value.trim()||null},
     });
     show('Subscription reconciled against Stripe.');
+});
+const invoices=$('subscription-invoices');
+async function loadInvoices(path){
+    const records=await api(path);
+    invoices.replaceChildren();
+    if(!records.length)invoices.append(node('p','No paid subscription invoices found.'));
+    for(const record of records){
+        const row=node('section');
+        row.append(node('h3',record.invoice_id),
+            node('p',new Date(record.starts_at).toLocaleDateString()+' ? '+money(record.paid_cents)
+                +' paid ? '+money(record.refunded_cents)+' refunded'));
+        if(record.refunds.length){
+            const entries=node('ul');
+            for(const refund of record.refunds)entries.append(node('li',money(refund.amount_cents)
+                +' ? '+new Date(refund.at).toLocaleDateString()+' ? '+refund.id));
+            row.append(entries);
+        }
+        if(record.paid_cents>0){
+            const form=node('form');
+            form.append(node('button','Reconcile Stripe refunds'));
+            formAction(form,async()=>{
+                await api(path+'/'+encodeURIComponent(record.invoice_id)+'/reconcile',{method:'POST',body:{}});
+                await loadInvoices(path);
+                show('Subscription refunds reconciled against Stripe.');
+            });
+            row.append(form);
+        }
+        invoices.append(row);
+    }
+}
+formAction($('billing'),async form=>{
+    invoices.replaceChildren();
+    await loadInvoices(root+'/subscriptions/'+encodeURIComponent(form.elements.user_id.value.trim())+'/invoices');
 });
 load().catch(error=>show(error.message,true));

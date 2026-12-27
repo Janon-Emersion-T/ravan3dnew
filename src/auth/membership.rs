@@ -25,6 +25,7 @@ pub(super) async fn ensure_monthly_credit(tx: &mut Tx<'_>, user: Uuid) -> Result
               JOIN membership_subscription_invoices i ON i.subscription_id=s.id
               WHERE m.source='subscription' AND s.user_id=$1 AND s.ended_at IS NULL
                 AND i.starts_at<=now() AND i.ends_at>now() AND i.replaced_at IS NULL
+                AND (i.paid_cents=0 OR i.refunded_cents<i.paid_cents)
               ORDER BY i.starts_at DESC LIMIT 1
          ) cycle ON true
          WHERE m.monthly_credits>0 AND NOT EXISTS(

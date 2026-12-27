@@ -607,7 +607,21 @@ async function subscriptionSmoke(customer, staff) {
     assert.equal((await call('/api/studio',{cookie:customer.cookie})).result.granted,0);
     assert.equal((await call('/api/account/membership',{cookie:customer.cookie})).result,null);
     assert.equal((await call(account,{cookie:customer.cookie})).result.subscription,null);
-    console.log('Membership subscription smoke passed for signed paid invoices, replay, credits and cancellation.');
+    const historyPath='/api/admin/membership/subscriptions/'+customer.id+'/invoices';
+    await call(historyPath,{cookie:customer.cookie,status:401});
+    const billing=(await call(historyPath,{cookie:staff.cookie})).result;
+    assert.deepEqual(billing.filter(row=>row.invoice_id===invoice).map(row=>[row.refunded_cents,row.refunds]), [[0,[]]]);
+    assert.deepEqual((await call('/api/admin/membership/subscriptions/'+randomUUID()+'/invoices',{cookie:staff.cookie})).result,[]);
+    await call(historyPath+'/in_Unknown/reconcile',{method:'POST',cookie:staff.cookie,body:{},status:404});
+    const paymentIntent='pi_'+suffix;
+    sql("UPDATE membership_subscription_invoices SET stripe_payment_intent='"+paymentIntent+"' WHERE invoice_id='"+invoice+"'");
+    const partial={id:'re_'+suffix,amount:130,currency:'cad',payment_intent:paymentIntent,created:now,status:'succeeded'};
+    await Promise.all([deliver('refund.created',partial),deliver('refund.updated',partial)]);
+    const refunded=(await call(historyPath,{cookie:staff.cookie})).result.find(row=>row.invoice_id===invoice);
+    assert.equal(refunded.paid_cents,1130);
+    assert.equal(refunded.refunded_cents,130);
+    assert.equal(refunded.refunds.length,1);
+    console.log('Membership subscription smoke passed for signed paid invoices, replay, credits, cancellation and refund history.');
 }
 
 async function stripeWebhookSmoke(customer, stranger, staff, order) {
