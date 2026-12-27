@@ -321,7 +321,7 @@ function services(project){
             record.append(link('Review design payment','/studio/design-payment/?quote='+encodeURIComponent(quote.id)));
         }
         if(quote.decision==='accepted'&&request.kind==='manufacturing'){
-            const [label,code]=input('Promotion code (optional)','text',{maxLength:32,autocomplete:'off'});
+            const [label,code]=input('Promotion codes, separated by commas (optional)','text',{maxLength:168,autocomplete:'off'});
             if(quote.promotion_eligible)record.append(label);
             record.append(button('Review collection order',async()=>{
                 const checkout=root+'/quotes/'+quote.id+'/collection';

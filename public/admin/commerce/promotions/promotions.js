@@ -10,6 +10,9 @@ const fields=[
     ['Code','code','text',true],['Enabled','enabled','checkbox'],['Offer type','kind','select',true],
     ['Amount (basis points, CAD cents, credits, or zero for free delivery)','amount','number',true],
     ['Stack with membership discounts','membership_stack','checkbox'],
+    ['Allow combination with other codes','stackable','checkbox'],
+    ['Exclusive stacking group (optional)','stacking_group','text'],
+    ['Stacking priority','stack_priority','number',true],
     ['Restore redemption after an eligible full refund','refund_restores_use','checkbox'],
     ['Customer UUID (optional)','customer_id','text'],['Membership tier UUID (optional)','tier_id','text'],
     ['Catalog product UUID (optional)','product_id','text'],
@@ -22,7 +25,7 @@ let draft;
 
 function render(){
     draft=rules.find(row=>row.id===select.value)??{
-        id:crypto.randomUUID(),kind:'percent',amount:1000,max_per_customer:1,enabled:false,membership_stack:false,
+        id:crypto.randomUUID(),kind:'percent',amount:1000,max_per_customer:1,enabled:false,membership_stack:false,stack_priority:0,
     };
     form.replaceChildren();
     for(const [label,key,type,required] of fields){
@@ -33,7 +36,7 @@ function render(){
             const date=new Date(draft[key]);
             control.value=new Date(date.getTime()-date.getTimezoneOffset()*60000).toISOString().slice(0,16);
         }else control.value=draft[key]??'';
-        if(type==='number'){control.min=key==='amount'?'0':'1';control.step='1';}
+        if(type==='number'){control.min=key==='stack_priority'?'-1000':key==='amount'?'0':'1';if(key==='stack_priority')control.max='1000';control.step='1';}
         form.append(wrapper);
     }
     const eligibility=node('fieldset');
@@ -65,6 +68,7 @@ formAction(form,async()=>{
         else if(type==='datetime-local')payload[key]=new Date(control.value).toISOString();
         else payload[key]=control.value.trim();
     }
+    if(!payload.stackable)payload.stacking_group=null;
     await api(endpoint,{method:'POST',body:payload});
     await load(payload.id);
     show('Promotion saved.');

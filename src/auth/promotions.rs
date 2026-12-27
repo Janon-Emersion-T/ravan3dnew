@@ -28,6 +28,11 @@ struct Rule {
     scopes: Vec<String>,
     #[serde(default)]
     refund_restores_use: bool,
+    #[serde(default)]
+    stackable: bool,
+    stacking_group: Option<String>,
+    #[serde(default)]
+    stack_priority: i32,
 }
 
 #[derive(FromRow)]
@@ -42,9 +47,12 @@ struct ActiveRule {
     max_uses: Option<i32>,
     max_per_customer: i32,
     refund_restores_use: bool,
+    stackable: bool,
+    stacking_group: Option<String>,
+    stack_priority: i32,
 }
 
-#[derive(Serialize)]
+#[derive(Clone, Serialize)]
 pub(super) struct Applied {
     id: Uuid,
     pub(super) code: String,
@@ -57,6 +65,8 @@ pub(super) struct Applied {
     pub(super) credits: i32,
     refund_restores_use: bool,
     line_discounts: Vec<i64>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    entries: Vec<Applied>,
 }
 
 fn catalog_scope() -> Vec<String> {
@@ -103,14 +113,37 @@ fn normalize(value: &str) -> Result<String> {
     Ok(code)
 }
 
+const MAX_CODES: usize = 5;
+
+fn codes(input: Option<&str>) -> Result<Vec<String>> {
+    let Some(input) = input.filter(|text| !text.trim().is_empty()) else {
+        return Ok(Vec::new());
+    };
+    if input.len() > 34 * MAX_CODES {
+        return Err(bad());
+    }
+    let mut codes = input
+        .split(',')
+        .map(normalize)
+        .collect::<Result<Vec<_>>>()?;
+    if codes.len() > MAX_CODES {
+        return Err(bad());
+    }
+    codes.sort_unstable();
+    if codes.windows(2).any(|pair| pair[0] == pair[1]) {
+        return Err(bad());
+    }
+    Ok(codes)
+}
+
 async fn selected(State(db): State<PgPool>, h: HeaderMap) -> Result<Response> {
     let user = customer(&db, &h).await?.0;
     let code: Option<String> = sqlx::query_scalar(
-        "SELECT p.code FROM cart_promotion_codes c
-        JOIN promotion_codes p ON p.id=c.promotion_id WHERE c.user_id=$1",
+        "SELECT string_agg(p.code, ', ' ORDER BY p.stack_priority DESC,p.code)
+         FROM cart_promotion_codes c JOIN promotion_codes p ON p.id=c.promotion_id WHERE c.user_id=$1",
     )
     .bind(user)
-    .fetch_optional(&db)
+    .fetch_one(&db)
     .await?;
     Ok(delivery::private(json!({"code":code})))
 }
@@ -122,28 +155,31 @@ async fn select(
 ) -> Result<StatusCode> {
     origin(&h)?;
     let user = customer(&db, &h).await?.0;
+    let requested = codes(payload.code.as_deref())?;
     let mut tx = db.begin().await?;
     cart::lock_account(&mut tx, user).await?;
-    if let Some(code) = payload.code {
-        let id:Uuid=sqlx::query_scalar("SELECT p.id FROM promotion_codes p WHERE code=$1
-            AND 'catalog'=ANY(p.scopes) AND enabled AND (customer_id IS NULL OR customer_id=$2)
-            AND (tier_id IS NULL OR EXISTS (SELECT 1 FROM effective_membership($2) m WHERE m.id=p.tier_id))
-            AND (starts_at IS NULL OR starts_at<=now()) AND (ends_at IS NULL OR ends_at>now())")
-            .bind(normalize(&code)?).bind(user).fetch_optional(&mut *tx).await?.ok_or(INVALID)?;
-        sqlx::query(
-            "INSERT INTO cart_promotion_codes(user_id,promotion_id) VALUES($1,$2)
-            ON CONFLICT(user_id) DO UPDATE SET promotion_id=excluded.promotion_id",
-        )
+    let eligible: Vec<Uuid> = sqlx::query_scalar(
+        "SELECT p.id FROM promotion_codes p WHERE code=ANY($1)
+         AND 'catalog'=ANY(p.scopes) AND enabled AND (customer_id IS NULL OR customer_id=$2)
+         AND (tier_id IS NULL OR EXISTS (SELECT 1 FROM effective_membership($2) m WHERE m.id=p.tier_id))
+         AND (starts_at IS NULL OR starts_at<=now()) AND (ends_at IS NULL OR ends_at>now())",
+    )
+    .bind(&requested).bind(user).fetch_all(&mut *tx).await?;
+    if eligible.len() != requested.len() {
+        return Err(INVALID);
+    }
+    sqlx::query("DELETE FROM cart_promotion_codes WHERE user_id=$1")
         .bind(user)
-        .bind(id)
         .execute(&mut *tx)
         .await?;
-    } else {
-        sqlx::query("DELETE FROM cart_promotion_codes WHERE user_id=$1")
-            .bind(user)
-            .execute(&mut *tx)
-            .await?;
-    }
+    sqlx::query(
+        "INSERT INTO cart_promotion_codes(user_id,promotion_id)
+         SELECT $1,id FROM unnest($2::uuid[]) AS eligible(id)",
+    )
+    .bind(user)
+    .bind(&eligible)
+    .execute(&mut *tx)
+    .await?;
     tx.commit().await?;
     Ok(StatusCode::NO_CONTENT)
 }
@@ -164,6 +200,17 @@ async fn save_rule(
     origin(&h)?;
     let actor = staff::permission(&db, &h, "promotions.manage").await?;
     input.code = normalize(&input.code)?;
+    input.stacking_group = input
+        .stacking_group
+        .as_deref()
+        .filter(|group| !group.trim().is_empty())
+        .map(normalize)
+        .transpose()?;
+    if (!input.stackable && input.stacking_group.is_some())
+        || !(-1000..=1000).contains(&input.stack_priority)
+    {
+        return Err(bad());
+    }
     input.scopes.sort_unstable();
     input.scopes.dedup();
     if input.scopes.is_empty()
@@ -197,16 +244,19 @@ async fn save_rule(
     }
     let mut tx = db.begin().await?;
     let saved=sqlx::query("INSERT INTO promotion_codes(id,code,enabled,kind,amount,customer_id,tier_id,product_id,
-        membership_stack,starts_at,ends_at,max_uses,max_per_customer,actor,scopes,refund_restores_use)
-        VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16)
+        membership_stack,starts_at,ends_at,max_uses,max_per_customer,actor,scopes,refund_restores_use,
+        stackable,stacking_group,stack_priority)
+        VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19)
         ON CONFLICT(id) DO UPDATE SET code=excluded.code,enabled=excluded.enabled,kind=excluded.kind,
           amount=excluded.amount,customer_id=excluded.customer_id,tier_id=excluded.tier_id,product_id=excluded.product_id,
           membership_stack=excluded.membership_stack,starts_at=excluded.starts_at,ends_at=excluded.ends_at,
-          max_uses=excluded.max_uses,max_per_customer=excluded.max_per_customer,actor=excluded.actor,scopes=excluded.scopes,refund_restores_use=excluded.refund_restores_use")
+          max_uses=excluded.max_uses,max_per_customer=excluded.max_per_customer,actor=excluded.actor,scopes=excluded.scopes,refund_restores_use=excluded.refund_restores_use,
+          stackable=excluded.stackable,stacking_group=excluded.stacking_group,stack_priority=excluded.stack_priority")
         .bind(input.id).bind(&input.code).bind(input.enabled).bind(&input.kind).bind(input.amount)
         .bind(input.customer_id).bind(input.tier_id).bind(input.product_id).bind(input.membership_stack)
         .bind(input.starts_at).bind(input.ends_at).bind(input.max_uses).bind(input.max_per_customer)
-        .bind(actor).bind(&input.scopes).bind(input.refund_restores_use).execute(&mut *tx).await;
+        .bind(actor).bind(&input.scopes).bind(input.refund_restores_use)
+        .bind(input.stackable).bind(&input.stacking_group).bind(input.stack_priority).execute(&mut *tx).await;
     if let Err(err) = saved {
         if err
             .as_database_error()
@@ -229,53 +279,80 @@ pub(super) async fn review(
     shipping: bool,
     reserve: bool,
 ) -> Result<Option<Applied>> {
-    let id: Option<Uuid> =
+    let ids: Vec<Uuid> =
         sqlx::query_scalar("SELECT promotion_id FROM cart_promotion_codes WHERE user_id=$1")
             .bind(user)
-            .fetch_optional(&mut **tx)
+            .fetch_all(&mut **tx)
             .await?;
-    let Some(id) = id else {
-        return Ok(None);
-    };
-    let rule = active_rule(tx, user, id, "catalog", reserve).await?;
-    let product = rule.product_id;
-    if !shipping && rule.kind == "free_shipping" {
-        return Err(INVALID);
-    }
-    let eligible: Vec<i64> = items
+    let rules = active_rules(tx, user, &ids, "catalog", reserve).await?;
+    let prices = items
         .iter()
-        .map(|i| {
-            if product.is_none_or(|p| p == i.product_id) {
-                i.unit_cents.unwrap_or_default() * i64::from(i.quantity)
-            } else {
-                0
-            }
-        })
+        .map(|item| item.unit_cents.unwrap_or_default() * i64::from(item.quantity))
         .collect();
-    if !items
-        .iter()
-        .any(|item| product.is_none_or(|id| id == item.product_id))
-    {
-        return Err(INVALID);
-    }
-    Ok(Some(apply(rule, eligible)))
+    apply_rules(
+        rules,
+        prices,
+        0,
+        |rule, index| {
+            rule.product_id
+                .is_none_or(|id| id == items[index].product_id)
+        },
+        shipping,
+    )
 }
 
-async fn active_rule(
+async fn active_rules(
     tx: &mut Tx<'_>,
     user: Uuid,
-    id: Uuid,
+    ids: &[Uuid],
     scope: &str,
     reserve: bool,
-) -> Result<ActiveRule> {
-    if reserve {
-        sqlx::query("SELECT id FROM promotion_codes WHERE id=$1 FOR UPDATE")
-            .bind(id)
-            .fetch_one(&mut **tx)
-            .await?;
+) -> Result<Vec<ActiveRule>> {
+    if ids.len() > MAX_CODES {
+        return Err(INVALID);
     }
+    if reserve && !ids.is_empty() {
+        let locked: Vec<Uuid> = sqlx::query_scalar(
+            "SELECT id FROM promotion_codes WHERE id=ANY($1) ORDER BY id FOR UPDATE",
+        )
+        .bind(ids)
+        .fetch_all(&mut **tx)
+        .await?;
+        if locked.len() != ids.len() {
+            return Err(INVALID);
+        }
+    }
+    let mut result = Vec::with_capacity(ids.len());
+    for id in ids {
+        result.push(active_rule(tx, user, *id, scope).await?);
+    }
+    result.sort_unstable_by(|first, second| {
+        second
+            .stack_priority
+            .cmp(&first.stack_priority)
+            .then_with(|| first.code.cmp(&second.code))
+    });
+    if result.len() > 1 {
+        let mut groups = std::collections::HashSet::new();
+        if result.iter().any(|rule| {
+            !rule.stackable
+                || rule
+                    .stacking_group
+                    .as_ref()
+                    .is_some_and(|group| !groups.insert(group))
+        }) {
+            return Err(Error(
+                StatusCode::CONFLICT,
+                "The selected promotion codes cannot be combined",
+            ));
+        }
+    }
+    Ok(result)
+}
+
+async fn active_rule(tx: &mut Tx<'_>, user: Uuid, id: Uuid, scope: &str) -> Result<ActiveRule> {
     let row: ActiveRule = sqlx::query_as(
-        "SELECT p.id,p.code,p.kind,p.amount,p.actor,p.membership_stack,p.product_id,p.max_uses,p.max_per_customer,p.refund_restores_use FROM promotion_codes p
+        "SELECT p.id,p.code,p.kind,p.amount,p.actor,p.membership_stack,p.product_id,p.max_uses,p.max_per_customer,p.refund_restores_use,p.stackable,p.stacking_group,p.stack_priority FROM promotion_codes p
          LEFT JOIN effective_membership($2) m ON true
          WHERE p.id=$1 AND p.enabled AND $3=ANY(p.scopes) AND (p.customer_id IS NULL OR p.customer_id=$2)
            AND (p.tier_id IS NULL OR p.tier_id=m.id)
@@ -334,7 +411,82 @@ fn apply(rule: ActiveRule, eligible: impl IntoIterator<Item = i64>) -> Applied {
         refund_restores_use: rule.refund_restores_use,
         discount_cents: line_discounts.iter().sum(),
         line_discounts,
+        entries: Vec::new(),
     }
+}
+
+fn apply_rules(
+    rules: Vec<ActiveRule>,
+    mut remaining: Vec<i64>,
+    floor: i64,
+    can_apply: impl Fn(&ActiveRule, usize) -> bool,
+    shipping: bool,
+) -> Result<Option<Applied>> {
+    let stacked = rules.len() > 1;
+    let mut entries = Vec::with_capacity(rules.len());
+    let mut limit = (remaining.iter().sum::<i64>() - floor).max(0);
+    let mut free_shipping = false;
+    for rule in rules {
+        if (rule.kind == "free_shipping" && (!shipping || free_shipping))
+            || !(0..remaining.len()).any(|index| can_apply(&rule, index))
+        {
+            return Err(INVALID);
+        }
+        let eligible: Vec<i64> = remaining
+            .iter()
+            .enumerate()
+            .map(
+                |(index, amount)| {
+                    if can_apply(&rule, index) { *amount } else { 0 }
+                },
+            )
+            .collect();
+        let mut applied = apply(rule, eligible);
+        if applied.discount_cents > limit {
+            let mut left = limit;
+            for discount in &mut applied.line_discounts {
+                *discount = (*discount).min(left);
+                left -= *discount;
+            }
+            applied.discount_cents = limit;
+        }
+        if (stacked || floor > 0)
+            && applied.discount_cents == 0
+            && applied.credits == 0
+            && !applied.free_shipping
+        {
+            return Err(INVALID);
+        }
+        free_shipping |= applied.free_shipping;
+        limit -= applied.discount_cents;
+        for (amount, discount) in remaining.iter_mut().zip(&applied.line_discounts) {
+            *amount -= *discount;
+        }
+        entries.push(applied);
+    }
+    if !stacked {
+        return Ok(entries.pop());
+    }
+    let mut result = entries[0].clone();
+    result.code = entries
+        .iter()
+        .map(|entry| entry.code.as_str())
+        .collect::<Vec<_>>()
+        .join(", ");
+    result.kind = "stack".into();
+    result.discount_cents = entries.iter().map(|entry| entry.discount_cents).sum();
+    result.credits = entries.iter().map(|entry| entry.credits).sum();
+    result.free_shipping = free_shipping;
+    result.line_discounts = (0..remaining.len())
+        .map(|index| {
+            entries
+                .iter()
+                .map(|entry| entry.line_discounts[index])
+                .sum()
+        })
+        .collect();
+    result.entries = entries;
+    Ok(Some(result))
 }
 
 pub(super) async fn review_service(
@@ -374,31 +526,21 @@ pub(super) async fn review_service_price(
     price: ServicePrice,
     reserve: bool,
 ) -> Result<Option<Applied>> {
-    let Some(code) = code.filter(|code| !code.trim().is_empty()) else {
-        return Ok(None);
-    };
-    let id: Uuid = sqlx::query_scalar("SELECT id FROM promotion_codes WHERE code=$1")
-        .bind(normalize(code)?)
-        .fetch_optional(&mut **tx)
-        .await?
-        .ok_or(INVALID)?;
-    let rule = active_rule(tx, user, id, service.scope(), reserve).await?;
-    if rule.kind == "free_shipping"
-        || rule.product_id.is_some()
-        || (price.membership_discount && !rule.membership_stack)
-    {
+    let requested = codes(code)?;
+    let ids: Vec<Uuid> = sqlx::query_scalar("SELECT id FROM promotion_codes WHERE code=ANY($1)")
+        .bind(&requested)
+        .fetch_all(&mut **tx)
+        .await?;
+    if ids.len() != requested.len() {
         return Err(INVALID);
     }
-    let mut applied = apply(rule, [price.subtotal]);
-    let cap = (price.subtotal - price.floor).max(0);
-    if applied.discount_cents > cap {
-        applied.line_discounts[0] = cap;
-        applied.discount_cents = cap;
-    }
-    if applied.discount_cents == 0 && applied.credits == 0 && price.floor > 0 {
+    let rules = active_rules(tx, user, &ids, service.scope(), reserve).await?;
+    if rules.iter().any(|rule| {
+        rule.product_id.is_some() || (price.membership_discount && !rule.membership_stack)
+    }) {
         return Err(INVALID);
     }
-    Ok(Some(applied))
+    apply_rules(rules, vec![price.subtotal], price.floor, |_, _| true, false)
 }
 
 pub(super) fn version(applied: Option<&Applied>) -> Result<Option<String>> {
@@ -419,7 +561,12 @@ pub(super) async fn record_redemption(
     order: Uuid,
     applied: Option<&Applied>,
 ) -> Result<()> {
-    if let Some(promo) = applied {
+    let entries = match applied {
+        Some(promo) if promo.entries.is_empty() => std::slice::from_ref(promo),
+        Some(promo) => &promo.entries,
+        None => return Ok(()),
+    };
+    for promo in entries {
         sqlx::query(
             "INSERT INTO commerce_promotion_redemptions(order_id,promotion_id,user_id,snapshot)
             VALUES($1,$2,$3,$4::jsonb)",
@@ -479,55 +626,51 @@ pub(super) fn priced_lines(
 }
 
 pub(super) async fn paid(tx: &mut Tx<'_>, order: Uuid) -> Result<()> {
-    let award: Option<(Uuid, Uuid, i32)> = sqlx::query_as(
-        "SELECT user_id,(snapshot->>'actor')::uuid,
+    let awards: Vec<(Uuid, Uuid, Uuid, i32)> = sqlx::query_as(
+        "SELECT promotion_id,user_id,(snapshot->>'actor')::uuid,
         (snapshot->>'credits')::integer FROM commerce_promotion_redemptions
-        WHERE order_id=$1 AND grant_id IS NULL AND (snapshot->>'credits')::integer>0",
+        WHERE order_id=$1 AND grant_id IS NULL AND (snapshot->>'credits')::integer>0
+        ORDER BY promotion_id",
     )
     .bind(order)
-    .fetch_optional(&mut **tx)
+    .fetch_all(&mut **tx)
     .await?;
-    let Some((user, actor, amount)) = award else {
+    if awards.is_empty() {
         return Ok(());
-    };
+    }
     studio::cost::policy_lock(tx).await?;
-    let grant = Uuid::new_v4();
-    sqlx::query(
-        "INSERT INTO studio_credit_grants(id,user_id,actor,amount,reason,expires_at)
-        VALUES($1,$2,$3,$4,'Order promotion',now()+interval '30 days')",
-    )
-    .bind(grant)
-    .bind(user)
-    .bind(actor)
-    .bind(amount)
-    .execute(&mut **tx)
-    .await?;
-    sqlx::query("UPDATE commerce_promotion_redemptions SET grant_id=$2 WHERE order_id=$1")
-        .bind(order)
+    for (promotion, user, actor, amount) in awards {
+        let grant = Uuid::new_v4();
+        sqlx::query(
+            "INSERT INTO studio_credit_grants(id,user_id,actor,amount,reason,expires_at)
+            VALUES($1,$2,$3,$4,'Order promotion',now()+interval '30 days')",
+        )
         .bind(grant)
+        .bind(user)
+        .bind(actor)
+        .bind(amount)
         .execute(&mut **tx)
         .await?;
+        sqlx::query("UPDATE commerce_promotion_redemptions SET grant_id=$3 WHERE order_id=$1 AND promotion_id=$2")
+            .bind(order).bind(promotion).bind(grant).execute(&mut **tx).await?;
+    }
     Ok(())
 }
 
 pub(super) async fn revoke_if_refunded(tx: &mut Tx<'_>, order: Uuid) -> Result<()> {
-    let grant: Option<Uuid> = sqlx::query_scalar(
+    let grants: Vec<Uuid> = sqlx::query_scalar(
         "SELECT r.grant_id FROM commerce_promotion_redemptions r
         JOIN commerce_orders o ON o.id=r.order_id WHERE r.order_id=$1 AND r.grant_id IS NOT NULL
         AND (SELECT coalesce(sum(f.amount_cents),0) FROM commerce_refunds f
              WHERE f.order_id=o.id AND f.status='succeeded')=o.total_cents",
     )
     .bind(order)
-    .fetch_optional(&mut **tx)
+    .fetch_all(&mut **tx)
     .await?;
-    if let Some(grant) = grant {
+    if !grants.is_empty() {
         studio::cost::policy_lock(tx).await?;
-        sqlx::query(
-            "UPDATE studio_credit_grants SET revoked_at=now() WHERE id=$1 AND revoked_at IS NULL",
-        )
-        .bind(grant)
-        .execute(&mut **tx)
-        .await?;
+        sqlx::query("UPDATE studio_credit_grants SET revoked_at=now() WHERE id=ANY($1) AND revoked_at IS NULL")
+            .bind(&grants).execute(&mut **tx).await?;
     }
     Ok(())
 }

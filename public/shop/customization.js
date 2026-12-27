@@ -203,9 +203,9 @@
                     entry.append(node('p','Quote valid until '+new Date(item.quote_expires_at).toLocaleString()));
                     const review=node('button','Review collection order');
                     const payment=node('div');
-                    const codeLabel=node('label','Promotion code (optional)');
+                    const codeLabel=node('label','Promotion codes, separated by commas (optional)');
                     const promoCode=node('input');
-                    promoCode.maxLength=32;
+                    promoCode.maxLength=168;
                     promoCode.autocomplete='off';
                     promoCode.addEventListener('input',()=>payment.replaceChildren());
                     codeLabel.append(promoCode);

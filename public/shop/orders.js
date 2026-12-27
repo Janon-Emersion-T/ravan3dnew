@@ -344,7 +344,7 @@ import { stages as manufacturingStages } from '/manufacturing/stages.js';
             if(!await request('/api/cart/promotion',{code},'PUT'))return;
             const saved=await request('/api/cart/promotion');
             promotionForm.elements.code.value=saved?.code??'';
-            promotionStatus.textContent=saved?.code?'Code saved. Review checkout to see eligibility and pricing.':'Code removed.';
+            promotionStatus.textContent=saved?.code?'Review checkout to see eligible discounts.':'Promotion codes removed.';
             cartRevision++;
             attempt=undefined;
             deliveryAttempt=undefined;

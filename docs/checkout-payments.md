@@ -67,3 +67,9 @@ Professional design deposits use the original quoted amount. When a customer app
 In Commerce → Promotions, select **Partner-priced Studio manufacturing** on a fixed or percentage discount or bonus credit rule. A customer can enter the code when reviewing collection payment for an accepted, partner-priced manufacturing quotation. The order captures the applied promotion independently of the accepted quotation and supplier costs.
 
 A discount stops at the cost recovery floor captured by the accepted quotation, including the originally configured fees and minimum selling price. If the quote already includes a membership discount, enable **Stack with membership discounts** on an eligible rule. The discounted subtotal determines collection tax. Redemptions and bonus credit use the shared order promotion ledger.
+
+## Combining promotion codes
+
+Customers can enter up to five comma-separated codes in a supported order checkout. Every selected code must allow combinations, and each exclusive stacking group can contribute one code. The highest-priority code applies first. When priorities match, codes apply in alphabetical order. Percentage and fixed discounts run against the remaining eligible subtotal. An individual price floor still applies, and an order can use one free-delivery code.
+
+Each code retains its own eligibility, spending and membership rules, redemption limits and refund behavior. The order reserves the selected codes together and records separate redemptions. Bonus credits are issued once per code after payment. Refunds reconcile each code and its credit grant independently. Existing codes require staff to enable combinations before customers can stack them.
