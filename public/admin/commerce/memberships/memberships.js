@@ -70,6 +70,40 @@ formAction($('reconcile'),async form=>{
     show('Subscription reconciled against Stripe.');
 });
 const invoices=$('subscription-invoices');
+function refundForm(path,payment){
+    const form=node('form');
+    const request=payment.active_request;
+    const remaining=payment.paid_cents-payment.refunded_cents;
+    if(!request&&remaining<=0)return null;
+    const [amountLabel,amount]=input('Refund amount (CAD cents)','number',{
+        min:1,max:remaining,step:1,value:request?.amount_cents??remaining,required:true,readOnly:!!request,
+    });
+    const [reasonLabel,reason]=input('Staff reason','text',{
+        maxLength:300,value:request?.reason??'',required:true,readOnly:!!request,
+    });
+    const [passwordLabel,password]=input('Current staff password','password',{
+        autocomplete:'current-password',required:true,
+    });
+    const button=node('button',request?'Resume refund':'Issue Stripe sandbox refund');
+    form.append(amountLabel,reasonLabel,passwordLabel,button);
+    let attempt=request??null;
+    formAction(form,async()=>{
+        const amountCents=Number(amount.value);
+        const note=reason.value.trim();
+        if(!attempt||attempt.amount_cents!==amountCents||attempt.reason!==note){
+            attempt={id:crypto.randomUUID(),amount_cents:amountCents,reason:note};
+        }
+        const currentPassword=password.value;
+        password.value='';
+        const result=await api(path+'/refunds',{method:'POST',body:{
+            key:attempt.id,payment_intent:payment.payment_intent,amount_cents:attempt.amount_cents,
+            reason:attempt.reason,password:currentPassword,
+        }});
+        await loadInvoices(path.slice(0,path.lastIndexOf('/')));
+        show('Stripe refund status is '+result.status.replaceAll('_',' ')+'.', ['failed','canceled'].includes(result.status));
+    });
+    return form;
+}
 async function loadInvoices(path){
     const records=await api(path);
     invoices.replaceChildren();
@@ -84,6 +118,16 @@ async function loadInvoices(path){
             for(const refund of record.refunds)entries.append(node('li',money(refund.amount_cents)
                 +' ? '+new Date(refund.at).toLocaleDateString()+' ? '+refund.id));
             row.append(entries);
+        }
+        const invoicePath=path+'/'+encodeURIComponent(record.invoice_id);
+        for(const payment of record.payments){
+            const allocation=node('div');
+            allocation.append(node('p',payment.payment_intent+' · '+money(payment.paid_cents)
+                +' paid · '+money(payment.refunded_cents)+' refunded'
+                +(payment.active_request?' · Refund '+payment.active_request.status.replaceAll('_',' '):'')));
+            const form=refundForm(invoicePath,payment);
+            if(form)allocation.append(form);
+            row.append(allocation);
         }
         if(record.paid_cents>0){
             const form=node('form');

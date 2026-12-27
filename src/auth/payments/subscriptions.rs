@@ -389,7 +389,12 @@ pub(super) async fn webhook(
         return Ok(false);
     };
     match kind {
-        "invoice.paid" => invoice_paid(db, id, object).await?,
+        "invoice.paid" => {
+            invoice_paid(db, id, object).await?;
+            if let Some(gateway) = stripe::Stripe::configured() {
+                billing::sync_paid(db, &gateway, id, string(object, "/id")?).await?;
+            }
+        }
         "invoice.payment_failed" | "invoice.voided" => {
             plan_changes::record_failure(db, id, object, kind).await?
         }
@@ -549,7 +554,10 @@ async fn reconcile_subscription(
     }
     plan_changes::recover_binding(db, record.id, &invoice).await?;
     match invoice["status"].as_str() {
-        Some("paid") => invoice_paid(db, record.id, &invoice).await?,
+        Some("paid") => {
+            invoice_paid(db, record.id, &invoice).await?;
+            billing::sync_paid(db, stripe, record.id, invoice_id).await?;
+        }
         Some("void") => {
             plan_changes::record_failure(db, record.id, &invoice, "invoice.voided").await?
         }
@@ -638,6 +646,16 @@ async fn reconcile_imports_only_the_enrollment_bound_to_stripe(pool: PgPool) {
             Json(json!({"id":"sub_Fixture","customer":"cus_Fixture","status":"active","cancel_at_period_end":false,
                 "livemode":false,"metadata":{"ravan_membership":attempt},"latest_invoice":"in_Fixture"}))
         }))
+        .route("/v1/invoice_payments",get(|| async {
+            Json(json!({"has_more":false,"data":[{"invoice":"in_Fixture","livemode":false,
+                "status":"paid","currency":"cad","amount_paid":1050,
+                "payment":{"type":"payment_intent","payment_intent":"pi_Recovery"}}]}))
+        }))
+        .route("/v1/payment_intents/pi_Recovery",get(|| async {
+            Json(json!({"id":"pi_Recovery","livemode":false,"status":"succeeded","currency":"cad",
+                "customer":"cus_Fixture","amount_received":1050}))
+        }))
+        .route("/v1/refunds",get(|| async { Json(json!({"has_more":false,"data":[]})) }))
         .route("/v1/invoices/in_Fixture",get(move || async move {
             Json(json!({"id":"in_Fixture","customer":"cus_Fixture","status":"paid","amount_paid":1050,"livemode":false,
                 "currency":"cad","parent":{"subscription_details":{"subscription":"sub_Fixture",
@@ -684,5 +702,9 @@ async fn reconcile_imports_only_the_enrollment_bound_to_stripe(pool: PgPool) {
     .await
     .unwrap();
     assert_eq!(invoices, 1);
+    let allocation: (String, i32) = sqlx::query_as(
+        "SELECT stripe_payment_intent,paid_cents FROM membership_subscription_payments WHERE invoice_id='in_Fixture'",
+    ).fetch_one(&pool).await.unwrap();
+    assert_eq!(allocation, ("pi_Recovery".into(), 1050));
     handler.abort();
 }

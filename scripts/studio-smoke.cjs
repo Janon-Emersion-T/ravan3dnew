@@ -909,7 +909,8 @@ async function subscriptionSmoke(customer, staff) {
     assert.deepEqual((await call('/api/admin/membership/subscriptions/'+randomUUID()+'/invoices',{cookie:staff.cookie})).result,[]);
     await call(historyPath+'/in_Unknown/reconcile',{method:'POST',cookie:staff.cookie,body:{},status:404});
     const paymentIntent='pi_'+suffix;
-    sql("UPDATE membership_subscription_invoices SET stripe_payment_intent='"+paymentIntent+"' WHERE invoice_id='"+invoice+"'");
+    sql("INSERT INTO membership_subscription_payments(stripe_payment_intent,invoice_id,paid_cents)"
+        +" VALUES('"+paymentIntent+"','"+invoice+"',1130)");
     const partial={id:'re_'+suffix,amount:130,currency:'cad',payment_intent:paymentIntent,created:now,status:'succeeded'};
     await Promise.all([deliver('refund.created',partial),deliver('refund.updated',partial)]);
     const refunded=(await call(historyPath,{cookie:staff.cookie})).result.find(row=>row.invoice_id===invoice);
