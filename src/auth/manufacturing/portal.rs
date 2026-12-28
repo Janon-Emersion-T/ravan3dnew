@@ -222,11 +222,56 @@ pub(super) async fn attachment(
         .into_response())
 }
 
+async fn alerts(State(db): State<PgPool>, h: HeaderMap) -> Result<Response> {
+    let user = customer(&db, &h).await?.0;
+    let mut tx = db.begin().await?;
+    let partner = scope(&mut tx, user).await?;
+    let raw: String = sqlx::query_scalar(
+        "SELECT coalesce(jsonb_agg(to_jsonb(n) ORDER BY created_at DESC,id),'[]')::text FROM (
+            SELECT n.id,n.body,n.created_at,n.read_at FROM studio_notifications n
+            JOIN manufacturing_assignments a ON a.id=n.assignment_id
+            JOIN manufacturing_partner_offers o ON o.id=a.offer_id
+            WHERE n.user_id=$1 AND n.audience='partner' AND o.partner_id=$2
+            ORDER BY n.created_at DESC,n.id LIMIT 50
+        ) n",
+    )
+    .bind(user)
+    .bind(partner)
+    .fetch_one(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(delivery::private(delivery::decode(&raw)?))
+}
+
+async fn read_alert(
+    State(db): State<PgPool>,
+    h: HeaderMap,
+    Path(id): Path<Uuid>,
+) -> Result<StatusCode> {
+    origin(&h)?;
+    let user = customer(&db, &h).await?.0;
+    let mut tx = db.begin().await?;
+    let partner = scope(&mut tx, user).await?;
+    sqlx::query(
+        "UPDATE studio_notifications n SET read_at=coalesce(read_at,now())
+         FROM manufacturing_assignments a JOIN manufacturing_partner_offers o ON o.id=a.offer_id
+         WHERE n.id=$1 AND n.user_id=$2 AND n.audience='partner' AND n.assignment_id=a.id AND o.partner_id=$3",
+    )
+    .bind(id).bind(user).bind(partner).execute(&mut *tx).await?;
+    tx.commit().await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
 pub(super) fn routes() -> Router<PgPool> {
     Router::new()
         .route(
             "/api/admin/manufacturing/partners/{partner}/accounts",
             get(accounts).post(save_account),
+        )
+        .route("/api/manufacturing/partner/notifications", get(alerts))
+        .route(
+            "/api/manufacturing/partner/notifications/{id}/read",
+            post(read_alert),
         )
         .route("/api/manufacturing/partner/assignments", get(assignments))
         .route(

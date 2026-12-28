@@ -515,8 +515,51 @@ pub(super) async fn add_event(
     note: &str,
     actor: Uuid,
 ) -> Result<()> {
-    sqlx::query("INSERT INTO manufacturing_assignment_events(assignment_id,state,note,actor) VALUES($1,$2,$3,$4)")
-        .bind(id).bind(state).bind(note).bind(actor).execute(&mut **tx).await?;
+    add_event_with_estimate(tx, id, state, note, actor, None).await
+}
+
+pub(super) async fn add_event_with_estimate(
+    tx: &mut Tx<'_>,
+    id: Uuid,
+    state: &str,
+    note: &str,
+    actor: Uuid,
+    estimate: Option<chrono::DateTime<chrono::Utc>>,
+) -> Result<()> {
+    let (event,order,destination):(i64,Uuid,String)=sqlx::query_as(
+        "WITH added AS (
+            INSERT INTO manufacturing_assignment_events(assignment_id,state,note,actor,estimated_completion)
+            VALUES($1,$2,$3,$4,$5) RETURNING id,assignment_id
+         )
+         SELECT e.id,r.order_id,a.destination FROM added e JOIN manufacturing_assignments a ON a.id=e.assignment_id
+         JOIN manufacturing_requests r ON r.id=a.request_id",
+    )
+    .bind(id).bind(state).bind(note).bind(actor).bind(estimate).fetch_one(&mut **tx).await?;
+    if state == "issued" {
+        notifications::for_partner(
+            tx,
+            id,
+            "partner_assignment",
+            format!("partner_assignment:{id}"),
+            "issued",
+        )
+        .await?;
+    }
+    let public_state = match (state, destination.as_str()) {
+        ("issued", _) => "awaiting partner acceptance".into(),
+        ("cancelled" | "rejected", _) => "under staff review".into(),
+        ("dispatched", "ravan") => "in transit to Ravan3D".into(),
+        ("delivered", "ravan") => "received by Ravan3D".into(),
+        _ => state.replace('_', " "),
+    };
+    notifications::for_order(
+        tx,
+        order,
+        "production_updated",
+        format!("production_updated:{event}"),
+        &public_state,
+    )
+    .await?;
     Ok(())
 }
 

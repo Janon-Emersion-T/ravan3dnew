@@ -4,6 +4,7 @@ import { inspections } from '/manufacturing/inspections.js';
 import { shipments } from '/manufacturing/shipments.js';
 import { financeHistory, invoiceLedger } from '/manufacturing/finance.js';
 import { assignmentMessages } from '/manufacturing/messages.js';
+import { loadNotices } from '/account/notifications/account-notifications.js';
 
 const root='/api/manufacturing/partner/assignments';
 const destinations={ravan:'Deliver to Ravan3D',direct:'Direct delivery',collection:'Collection'};
@@ -76,3 +77,9 @@ async function load(){
 load().then(()=>{
     $('finance-history').replaceChildren(financeHistory('/api/manufacturing/partner/finance'));
 }).catch(error=>show(error.message,true));
+
+
+$('partner-notices').addEventListener('toggle',event=>{
+    if(event.target.open)loadNotices($('partner-notification-list'),'/api/manufacturing/partner/notifications')
+        .catch(error=>show(error.message,true));
+});

@@ -108,6 +108,16 @@ async fn post_message(
     if result.rows_affected() != 1 {
         return Err(CONFLICT);
     }
+    if matches!(side, Side::Staff) {
+        notifications::for_partner(
+            &mut tx,
+            assignment,
+            "partner_message",
+            format!("partner_message:{}", input.id),
+            "message",
+        )
+        .await?;
+    }
     tx.commit().await?;
     Ok(StatusCode::NO_CONTENT)
 }

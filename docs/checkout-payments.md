@@ -81,3 +81,11 @@ The isolated Stripe test key needs coupon write access in addition to the existi
 Customers can enter up to five comma-separated codes in a supported order checkout. Every selected code must allow combinations, and each exclusive stacking group can contribute one code. The highest-priority code applies first. When priorities match, codes apply in alphabetical order. Percentage and fixed discounts run against the remaining eligible subtotal. An individual price floor still applies, and an order can use one free-delivery code.
 
 Each code retains its own eligibility, spending and membership rules, redemption limits and refund behavior. The order reserves the selected codes together and records separate redemptions. Bonus credits are issued once per code after payment. Refunds reconcile each code and its credit grant independently. Existing codes require staff to enable combinations before customers can stack them.
+
+## Commerce notifications
+
+Payment confirmation, fulfillment, refunds and production events create account notifications. Portal assignments and staff messages create scoped partner notices. The same event key is used on retries so users receive one notice per event. Unread state is stored per recipient.
+
+Staff with `notifications.manage` can edit template subjects and bodies, and enable website and email delivery under Commerce > Notifications. Production templates can use `{status}`. Customers and printing partners opt into the relevant email category from Account > Notifications. Commerce email is disabled by default at both levels.
+
+Email uses the existing SMTP worker. Configure `SMTP_HOST`, `SMTP_PORT`, `SMTP_USERNAME`, `SMTP_PASSWORD` and `SMTP_FROM_EMAIL` for an authorized relay. The Commerce delivery summary shows pending, sent and exhausted entries. Delivery retries use the existing exponential backoff and stop after eight attempts. Browser push and VAPID configuration remain open.

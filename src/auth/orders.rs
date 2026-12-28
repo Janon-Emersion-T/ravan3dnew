@@ -328,6 +328,14 @@ pub(super) async fn set_status(
         .bind(status)
         .execute(&mut **tx)
         .await?;
+    let event = match status {
+        "paid" => Some("order_paid"),
+        "fulfilled" => Some("order_fulfilled"),
+        _ => None,
+    };
+    if let Some(event) = event {
+        notifications::for_order(tx, id, event, format!("{event}:{id}"), status).await?;
+    }
     sqlx::query(
         "INSERT INTO auth_audit_logs(user_id, event, details)
          VALUES ($1, 'commerce.order.status',

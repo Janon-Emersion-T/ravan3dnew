@@ -186,7 +186,7 @@ async fn deliver(db: &PgPool) -> std::result::Result<(), sqlx::Error> {
                 .execute(&mut *tx)
                 .await?;
         } else {
-            sqlx::query("UPDATE email_outbox SET attempts=attempts+1,next_attempt_at=now()+interval '1 minute' * power(2,attempts) WHERE id=$1").bind(id).execute(&mut *tx).await?;
+            sqlx::query("UPDATE email_outbox SET attempts=attempts+1,last_failed_at=now(),next_attempt_at=now()+interval '1 minute' * power(2,attempts) WHERE id=$1").bind(id).execute(&mut *tx).await?;
         }
     }
     tx.commit().await?;

@@ -304,7 +304,7 @@ async fn notifications(State(db): State<PgPool>, h: HeaderMap) -> Result<Respons
     let owner = owner(&db, &h).await?;
     let rows:String=sqlx::query_scalar(
         "SELECT coalesce(json_agg(n),'[]')::text FROM (
-           SELECT id,project_id,event,body,read_at,created_at FROM studio_notifications WHERE user_id=$1
+           SELECT id,project_id,event,body,read_at,created_at FROM studio_notifications WHERE user_id=$1 AND audience='customer' AND project_id IS NOT NULL
            ORDER BY created_at DESC LIMIT 50) n",
     ).bind(owner).fetch_one(&db).await?;
     Ok(private(parse(&rows)?))
@@ -316,7 +316,7 @@ async fn read_notification(
 ) -> Result<StatusCode> {
     origin(&h)?;
     let owner = owner(&db, &h).await?;
-    sqlx::query("UPDATE studio_notifications SET read_at=coalesce(read_at,now()) WHERE user_id=$1 AND id=$2")
+    sqlx::query("UPDATE studio_notifications SET read_at=coalesce(read_at,now()) WHERE user_id=$1 AND id=$2 AND audience='customer' AND project_id IS NOT NULL")
         .bind(owner).bind(id).execute(&db).await?;
     Ok(StatusCode::NO_CONTENT)
 }

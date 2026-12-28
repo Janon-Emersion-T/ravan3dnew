@@ -151,6 +151,9 @@ async function chromium(customer, staff, project, partner, manufacturingOrder, o
         await waitFor("document.documentElement.scrollWidth <= 390");
         await cdp('Page.navigate', { url: app.origin + '/account/membership/' });
         await waitFor("document.getElementById('benefits')?.textContent.includes('Fixture member')");
+        await cdp('Page.navigate', { url:app.origin+'/account/notifications/' });
+        await waitFor("document.getElementById('notification-list')?.textContent.includes('Fixture payment notice.')");
+        await waitFor("document.documentElement.scrollWidth <= 390");
         await setSession(staff);
         await cdp('Emulation.clearDeviceMetricsOverride');
         await cdp('Page.navigate', { url: app.origin + '/admin/commerce/memberships/' });
@@ -601,6 +604,15 @@ async function portalSmoke(customer,operator,staff,partner,other,order,project,f
     await message(staffThread+'/read',staff,{through:staffView[1].sequence});
     assert.equal((await call(route,{cookie:staff.cookie})).result.items[0].assignments.find(row=>row.id===issued).unread_messages,0);
     assert.equal(JSON.stringify((await call('/api/orders/'+order,{cookie:customer.cookie})).result).includes(schedule.body),false);
+    const notices='/api/manufacturing/partner/notifications';
+    const partnerNotices=(await call(notices,{cookie:operator.cookie})).result;
+    const messageNotice=partnerNotices.find(row=>row.body.includes('sent a message'));
+    assert.ok(messageNotice);
+    assert.equal((await call(notices,{cookie:outsider.cookie})).result.some(row=>row.id===messageNotice.id),false);
+    await call(notices+'/'+messageNotice.id+'/read',{cookie:outsider.cookie,method:'POST',status:204});
+    assert.equal((await call(notices,{cookie:operator.cookie})).result.find(row=>row.id===messageNotice.id).read_at,null);
+    await call(notices+'/'+messageNotice.id+'/read',{cookie:operator.cookie,method:'POST',status:204});
+    assert.ok((await call(notices,{cookie:operator.cookie})).result.find(row=>row.id===messageNotice.id).read_at);
     console.log('Partner message smoke passed for scoped threads, idempotent sends and persistent unread counters.');
     console.log('Partner portal smoke passed for scoped files, private inspection photos, quality-controlled rework and customer tracking.');
     return {operator, outsider, issued};
@@ -646,6 +658,40 @@ async function quotedReassignmentSmoke(customer,staff,previous,order,otherPartne
     await call(portal+winner.key+'/file',{cookie:previous.outsider.cookie,method:'POST'});
     assert.equal((await call('/api/orders/'+order,{cookie:customer.cookie})).result.total_cents,paid.total_cents);
     console.log('Quoted reassignment smoke passed for scoped files, current capabilities, concurrency and frozen retail prices.');
+}
+
+async function notificationSmoke(customer,stranger,staff,order){
+    const cookie=customer.cookie;
+    const templates='/api/admin/notifications/templates';
+    const prefs='/api/account/notification-preferences';
+    const notices='/api/account/notifications';
+    await call(templates,{cookie,status:401});
+    assert.equal((await call(prefs,{cookie})).result.order_email,false);
+    const template=(await call(templates,{cookie:staff.cookie})).result.find(row=>row.event==='order_paid');
+    const updated={...template,email_enabled:true,body:'Fixture payment notice.'};
+    const configure=body=>call(templates,{cookie:staff.cookie,method:'POST',status:204,body});
+    await configure(updated);
+    try {
+        await call(prefs,{cookie,method:'POST',status:204,body:{order_email:true,partner_email:false}});
+        for(let index=0;index<2;index++){
+            await call('/api/admin/orders/'+order,{cookie:staff.cookie,method:'POST',status:204,body:'confirm_payment'});
+        }
+        const matching=(await call(notices,{cookie})).result.filter(row=>row.order_id===order&&row.event==='order_paid');
+        assert.equal(matching.length,1);
+        assert.equal(matching[0].body,updated.body);
+        const id=matching[0].id;
+        assert.equal(sql("SELECT count(*) FROM email_outbox WHERE id='"+id+"'"),'1');
+        assert.equal((await call(notices,{cookie:stranger.cookie})).result.some(row=>row.id===id),false);
+        await call(notices+'/'+id+'/read',{cookie:stranger.cookie,method:'POST',status:204});
+        assert.equal((await call(notices,{cookie})).result.find(row=>row.id===id).read_at,null);
+        await call(notices+'/'+id+'/read',{cookie,method:'POST',status:204});
+        assert.ok((await call(notices,{cookie})).result.find(row=>row.id===id).read_at);
+        const metrics=(await call('/api/admin/notifications/email-status',{cookie:staff.cookie})).result;
+        assert.ok(Number.isInteger(metrics.queued)&&Number.isInteger(metrics.failed));
+    } finally {
+        await configure(template);
+    }
+    console.log('Commerce notification smoke passed for payment replay, email opt-in and private read state.');
 }
 
 async function additionalModelFormats(customer){
@@ -1625,6 +1671,7 @@ async function main() {
         ? await portalSmoke(customer,stranger,staff,partner,otherPartner,order.id,created.id,upload.id,offer)
         : null;
     await additionalModelFormats(customer);
+    await notificationSmoke(customer,stranger,staff,customOrder.id);
     const { result: disposable } = await call('/api/studio/projects', { cookie, method: 'POST', body: { title: 'Disposable', method: 'text' } });
     await call('/api/studio/projects/' + disposable.id + '/state', { cookie, method: 'PATCH', status: 204, body: { state: 'deleted' } });
     await call('/api/studio/projects/' + disposable.id, { cookie, status: 404 });

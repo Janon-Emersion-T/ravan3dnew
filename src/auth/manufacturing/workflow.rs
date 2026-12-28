@@ -210,9 +210,7 @@ pub(super) async fn record(
     .bind(input.confirm_unproduced)
     .execute(&mut **tx)
     .await?;
-    sqlx::query("INSERT INTO manufacturing_assignment_events(assignment_id,state,note,actor,estimated_completion)
-        VALUES($1,$2,$3,$4,$5)")
-        .bind(id).bind(input.state).bind(note).bind(actor).bind(estimate).execute(&mut **tx).await?;
+    manual::add_event_with_estimate(tx, id, &input.state, &note, actor, estimate).await?;
     Ok(())
 }
 

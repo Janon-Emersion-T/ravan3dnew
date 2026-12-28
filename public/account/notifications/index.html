@@ -1,0 +1,15 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Notifications | Ravan3D</title><link rel="stylesheet" href="/auth/auth.css">
+<script type="module" src="/account/notifications/account-notifications.js"></script></head>
+<body><main>
+<nav aria-label="Account"><a href="/account/">Your account</a> · <a href="/shop/?orders=1">Your orders</a></nav>
+<h1>Notifications</h1><p id="studio-status" role="status" tabindex="-1"></p>
+<form id="notification-preferences" hidden>
+<fieldset><legend>Email updates</legend>
+<label><input name="order_email" type="checkbox"> Order, refund and production updates</label>
+<label><input name="partner_email" type="checkbox"> Printing partner assignment and message updates</label>
+<button>Save email preferences</button>
+</fieldset></form>
+<div id="notification-list"></div></main></body></html>

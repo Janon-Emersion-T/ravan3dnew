@@ -112,6 +112,14 @@ pub(super) async fn prepare_refund(
     .await?;
     if status == "succeeded" {
         tax_ledger::queue_refund(&mut tx, input.key).await?;
+        notifications::for_order(
+            &mut tx,
+            order,
+            "refund_confirmed",
+            format!("refund_confirmed:{}", input.key),
+            "refunded",
+        )
+        .await?;
         promotions::revoke_if_refunded(&mut tx, order).await?;
     }
     sqlx::query("INSERT INTO auth_audit_logs(user_id,event,details) VALUES($1,'commerce.refund.recorded',
@@ -198,6 +206,14 @@ pub(super) async fn apply_refund(
         .await?;
         if remote.status == "succeeded" {
             tax_ledger::queue_refund(&mut tx, id).await?;
+            notifications::for_order(
+                &mut tx,
+                order,
+                "refund_confirmed",
+                format!("refund_confirmed:{id}"),
+                "refunded",
+            )
+            .await?;
             promotions::revoke_if_refunded(&mut tx, order).await?;
         }
     }
