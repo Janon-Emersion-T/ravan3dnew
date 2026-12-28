@@ -584,6 +584,60 @@ function solidEditForm(project, version){
     return panel;
 }
 
+function hollowForm(project,version){
+    const panel=node('details');
+    panel.dataset.hollowVersion=version.id;
+    const form=node('form');
+    const [shellLabel,thickness]=input('Shell thickness (mm)','number',{
+        min:1.2,max:20,step:0.1,value:2,required:true
+    });
+    const [openingLabel,opening]=input('Base opening diameter (mm)','number',{
+        min:2,max:40,step:0.1,value:6,required:true
+    });
+    const endpoint=path(project.id,'/versions/'+version.id+'/hollow');
+    const values=()=>({revision:project.revision,shell:{
+        thickness_mm:thickness.valueAsNumber,opening_diameter_mm:opening.valueAsNumber
+    }});
+    let reviewed;
+    const save=button('Save shell as new version',async()=>{
+        if(editDirty||!reviewed)throw new Error('Save the project specification and preview the shell first.');
+        await api(endpoint,{method:'POST',body:reviewed});
+        await refresh();
+        show('Shell version awaiting manufacturing review.');
+    });
+    save.disabled=true;
+    form.oninput=()=>{save.disabled=true;reviewed=undefined;};
+    formAction(form,async()=>{
+        if(editDirty)throw new Error('Save the project specification before editing geometry.');
+        save.disabled=true;
+        reviewed=undefined;
+        const body=values();
+        const response=await fetch(endpoint,{method:'POST',cache:'no-store',headers:{'Content-Type':'application/json'},
+            body:JSON.stringify({...body,preview_only:true})});
+        if(!response.ok)throw new Error((await response.json()).error);
+        const url=URL.createObjectURL(await response.blob());
+        try{await preview(url,'Shell preview with a base opening. Save to create a version.');}
+        finally{URL.revokeObjectURL(url);}
+        if(JSON.stringify(body)===JSON.stringify(values())){
+            reviewed=body;
+            save.disabled=false;
+        }
+    });
+    form.append(shellLabel,openingLabel,node('button','Preview shell'),save);
+    panel.append(node('summary','Hollow a rectangular solid'),form);
+    if(config.professional){
+        panel.append(button('Request professional hollowing',async()=>{
+            if(!form.reportValidity())return;
+            if(editDirty)throw new Error('Save the project specification before requesting professional design.');
+            await api(path(project.id,'/services'),{method:'POST',body:{kind:'professional',source_version:version.id,
+                instructions:`Hollow this model with a ${thickness.value} mm shell and a ${opening.value} mm opening. Review access and drainage for the intended manufacturing process.`}});
+            await refresh();
+            show('Professional hollowing request submitted.');
+        }));
+    }
+    return panel;
+}
+
 function drawLogoContours(canvas, rings){
     const coordinates=rings.flat();
     const xs=coordinates.map(([x])=>x), ys=coordinates.map(([,y])=>y);
@@ -923,7 +977,7 @@ function versions(project){
                 if(options)entry.append(options);
             }
             if(version.geometry?.coordinate_units==='mm' && version.geometry?.solid_volume
-                && version.geometry?.triangles<=4000)entry.append(solidEditForm(project,version));
+                && version.geometry?.triangles<=4000)entry.append(solidEditForm(project,version),hollowForm(project,version));
             if(version.geometry?.coordinate_units==='mm')entry.append(positioningForm(project,version));
             entry.append(printableReliefForm(project,version),printableReliefForm(project,version,true));
         }

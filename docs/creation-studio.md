@@ -156,6 +156,10 @@ Use surface placement to wrap printable text or a logo onto a supported regular 
 
 The wall-thickness panel samples inward rays at up to 128 positions on a closed millimetre mesh. It reports the smallest usable measurement, coverage, and the number of samples below the chosen threshold. Staff can view the coordinates of thin samples. The worker marks low coverage, thin measurements, and multiple boundary shells for review. Multiple shells alone do not distinguish separate parts from internal cavities. Sampling can miss narrow or unsampled features, and the report cannot certify a global minimum thickness. If the worker cannot verify the input mesh, use professional review.
 
+### Hollow rectangular solids
+
+Studio can turn an approved, axis-aligned rectangular solid into a shell with a centered circular opening on its base. Set the wall thickness and opening diameter, preview the shell, and save it as a new version for review. The worker verifies the original shape, remaining wall dimensions, cavity and opening volume, and the exported mesh. The resulting geometry drives subsequent volume, weight and slicing estimates. Review the opening and drainage requirements for the intended production process. Other shapes and custom opening placements go through professional design review.
+
 ### Manufacturing estimates
 
 Catalog customization and Studio use the same estimation module. Catalog customization uses the configured reference weight, duration, and retail price scaled to the requested dimensions. The catalog preview file is not assumed to be manufacturing geometry. Studio uses mesh volume, surface area, material parameters, and the selected options. Versions normalized to millimetres supply their physical bounds. Other versions need target dimensions.

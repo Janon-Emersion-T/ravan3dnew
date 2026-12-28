@@ -11,6 +11,8 @@ use std::{
 };
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
+mod hollow;
+pub(in crate::auth::studio) use hollow::Shell;
 mod limits;
 mod surface;
 mod wall;
@@ -26,6 +28,7 @@ enum Work {
     Contours(surface::ContourEdit),
     ExtractComponent(u8),
     WallThickness(f64),
+    Hollow(Shell),
 }
 
 pub(crate) const WORKER_ARG: &str = "studio-solid-worker";
@@ -212,6 +215,7 @@ fn calculate(bytes: &[u8], work: impl Into<Work>) -> Result<Vec<u8>> {
         Work::Surface(edit) => edit.modify(&source, &triangles)?,
         Work::Contours(edit) => edit.modify(&source, &triangles)?,
         Work::WallThickness(_) => unreachable!(),
+        Work::Hollow(input) => hollow::modify(&source, &triangles, input)?,
         Work::ExtractComponent(index) => {
             let mut components = source.decompose();
             if !(2..=16).contains(&components.len())
@@ -457,6 +461,14 @@ fn run_meshes(
     Ok((bytes, geometry))
 }
 
+pub(in crate::auth::studio) fn hollow_solid(
+    source: &[u8],
+    units: &str,
+    input: Shell,
+) -> Result<(Vec<u8>, Geometry)> {
+    run(source, units, Work::Hollow(input))
+}
+
 pub(in crate::auth::studio) fn wall_report(source: &[u8], threshold: f64) -> Result<WallReport> {
     let bytes = run_work(source, &[], "mm", Work::WallThickness(threshold))?;
     serde_json::from_slice(&bytes).map_err(|_| UNAVAILABLE)
@@ -621,6 +633,35 @@ mod tests {
         assert!(calculate(&bytes, surface([0., 0., 0.], normal, true)).is_err());
         let thin = glb_fixture(&Manifold::cylinder_centered(2., 12., 12., 64, true));
         assert!(calculate(&thin, surface([0., 0., 1.], [0., 0., 1.], false)).is_err());
+    }
+
+    #[test]
+    fn hollows_rectangular_solids_with_a_clear_opening() {
+        let model = glb_fixture(&Manifold::cube(Vec3::new(40., 20., 30.), true));
+        let work = |thickness_mm, opening_diameter_mm| {
+            Work::Hollow(Shell {
+                thickness_mm,
+                opening_diameter_mm,
+            })
+        };
+        let output = calculate(&model, work(2., 6.)).unwrap();
+        let (_, geometry) = checked(&output, MAX_RESULT_FACES).unwrap();
+        let opening_volume = 32. * 9. * (std::f64::consts::TAU / 64.).sin() * 2.;
+        assert_eq!(geometry.dimensions, [40., 20., 30.]);
+        assert!(geometry.closed_edges && binary_stl_in_mm(&output).is_ok());
+        assert!(
+            (geometry.solid_volume.unwrap() - (24_000. - 36. * 16. * 26. - opening_volume)).abs()
+                < 0.001
+        );
+        let sampled = calculate(&output, Work::WallThickness(1.5)).unwrap();
+        let sampled: WallReport = serde_json::from_slice(&sampled).unwrap();
+        assert_eq!(sampled.boundary_shells, 1);
+        assert!((sampled.sampled_min_mm.unwrap() - 2.).abs() < 0.001);
+        for unsupported in [work(0.5, 6.), work(10., 6.), work(2., 35.)] {
+            assert!(calculate(&model, unsupported).is_err());
+        }
+        let cylinder = glb_fixture(&Manifold::cylinder_centered(30., 16., 16., 64, true));
+        assert!(calculate(&cylinder, work(2., 6.)).is_err());
     }
 
     #[test]

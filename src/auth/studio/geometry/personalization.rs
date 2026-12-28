@@ -88,7 +88,7 @@ fn glyph(c: u8) -> Option<[u8; 7]> {
     })
 }
 
-fn rectangular_solid(mesh: &Triangles) -> Result<(Point, Point, f64)> {
+pub(super) fn rectangular_solid(mesh: &Triangles) -> Result<(Point, Point, f64)> {
     let (low, high) = bounds(mesh);
     let model = analyse(mesh, "mm")?;
     let volume: f64 = model.dimensions.iter().product();

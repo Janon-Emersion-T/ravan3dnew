@@ -2396,7 +2396,37 @@ async function printablePersonalization(customer,stranger,staff){
 
     console.log('Manufacturing options passed for palette validation, separate premiums, partner listings and frozen quotation choices.');
     console.log('Printable text, logos and local model editing passed for private geometry, contour extraction, measured output and review gating.');
-    return {project,version:scaled,font:fixtureFont,manufacturingVersion:extracted,profile:profile.id,swatches,material,cut};
+    const beforeShell=(await call(path,{cookie})).result;
+    const hollowPath=path+'/versions/'+scaled+'/hollow';
+    const shell={revision:beforeShell.revision,shell:{thickness_mm:2,opening_diameter_mm:6}};
+    await call(hollowPath,{cookie:stranger.cookie,method:'POST',body:shell,status:404});
+    await call(hollowPath,{cookie,method:'POST',body:{...shell,shell:{...shell.shell,thickness_mm:4}},status:422});
+    const shellPreview=await call(hollowPath,{cookie,method:'POST',body:{...shell,preview_only:true}});
+    assert.equal(shellPreview.headers.get('cache-control'),'private, no-store');
+    assert.ok(shellPreview.result.startsWith('glTF'));
+    assert.equal((await call(path,{cookie})).result.revision,beforeShell.revision);
+    const {result:hollow}=await call(hollowPath,{cookie,method:'POST',body:shell});
+    await call(hollowPath,{cookie,method:'POST',body:shell,status:409});
+    const shellProject=(await call(path,{cookie})).result;
+    const hollowVersion=shellProject.versions.find(row=>row.id===hollow.version);
+    assert.equal(hollowVersion.parent_id,scaled);
+    assert.equal(hollowVersion.review,null);
+    assert.equal(hollowVersion.geometry.closed_edges,true);
+    assert.deepEqual(hollowVersion.geometry.dimensions,[60,8,35]);
+    assert.ok(Math.abs(hollowVersion.geometry.solid_volume-(16800-56*4*31-2*32*9*Math.sin(2*Math.PI/64)))<0.001);
+    await approve(hollow.version);
+    for(const version of [scaled,hollow.version]){
+        const current=(await call(path,{cookie})).result;
+        await call(optionPath,{cookie,method:'POST',body:{
+            revision:current.revision,version,profile:profile.id,colors:[swatches[0]],finish:'Matte'
+        }});
+    }
+    const estimateFor=async version=>(await call(path+'/versions/'+version+'/estimate',{cookie})).result;
+    const [solidEstimate,shellEstimate]=await Promise.all([estimateFor(scaled),estimateFor(hollow.version)]);
+    assert.ok(shellEstimate.estimated_weight_g>0);
+    assert.notEqual(shellEstimate.estimated_weight_g,solidEstimate.estimated_weight_g);
+    console.log('Hollowing passed for private previews, actual cavity volume, review gating and revised weight estimates.');
+    return {project,version:scaled,font:fixtureFont,manufacturingVersion:extracted,profile:profile.id,swatches,material,cut,hollow:hollow.version};
 }
 
 async function recoveryAccount(user) {
@@ -3067,6 +3097,7 @@ async function main() {
                 ['raised cylinder',curved.project,curved.lettering],
                 ['drilled solid',reliefProject.project,reliefProject.cut],
                 ['extracted component',reliefProject.project,reliefProject.manufacturingVersion],
+                ['hollow shell',reliefProject.project,reliefProject.hollow],
             ]){
                 const job={id:randomUUID(),profile:body.id,profile_revision:1};
                 const base='/api/admin/studio/projects/'+projectId;

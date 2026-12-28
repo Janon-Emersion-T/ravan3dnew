@@ -736,6 +736,33 @@ async fn edit_solid(
     .await
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct HollowModel {
+    revision: i64,
+    #[serde(default)]
+    preview_only: bool,
+    shell: geometry::solid::Shell,
+}
+
+async fn hollow_model(
+    State(db): State<PgPool>,
+    h: HeaderMap,
+    Path(source): Path<(Uuid, Uuid)>,
+    Json(input): Json<HollowModel>,
+) -> Result<Response> {
+    derive_geometry(
+        db,
+        h,
+        source,
+        input.revision,
+        "Hollow rectangular model.glb",
+        input.preview_only,
+        move |contents, units| geometry::solid::hollow_solid(contents, units, input.shell),
+    )
+    .await
+}
+
 const LOGO_CONTOUR_BODY_LIMIT: usize = 352_000;
 
 async fn preview_contours(
@@ -1018,6 +1045,10 @@ pub(super) fn routes() -> Router<PgPool> {
         .route(
             "/api/studio/projects/{project}/versions/{id}/position",
             post(position_model),
+        )
+        .route(
+            "/api/studio/projects/{project}/versions/{id}/hollow",
+            post(hollow_model).layer(DefaultBodyLimit::max(4096)),
         )
         .route(
             "/api/studio/projects/{project}/versions/{id}/solid-edit",
