@@ -469,6 +469,7 @@ impl Printability {
 }
 
 pub(super) struct Task {
+    pub kind: Option<String>,
     pub printability: Option<Printability>,
     pub no_charge: bool,
     pub status: String,
@@ -507,6 +508,10 @@ fn decode_task(raw: &Value, id: Uuid) -> Upstream<Task> {
         ),
     };
     Ok(Task {
+        kind: value["type"]
+            .as_str()
+            .filter(|kind| kind.len() <= 64)
+            .map(str::to_owned),
         printability: value
             .pointer("/output/printable")
             .and_then(Printability::decode),

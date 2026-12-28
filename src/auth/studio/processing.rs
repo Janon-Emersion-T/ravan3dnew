@@ -2,12 +2,16 @@ use super::*;
 use axum::extract::Path;
 use serde::Serialize;
 
+pub(super) mod parts;
+
 pub(super) const OPERATIONS: &[&str] = &[
     "retopology",
     "texturing",
     "format_conversion",
     "smart_uv",
     "print_repair",
+    "mesh_segmentation",
+    "mesh_completion",
 ];
 
 #[derive(Clone, Copy, Deserialize, Serialize)]
@@ -46,6 +50,13 @@ pub(super) enum Operation {
     SmartUv {
         bake: bool,
     },
+    MeshSegmentation {
+        granularity: parts::Granularity,
+        split_by_connectivity: bool,
+    },
+    MeshCompletion {
+        mode: parts::Mode,
+    },
     Retopology {
         face_limit: i32,
     },
@@ -67,6 +78,8 @@ impl Operation {
             Self::SmartUv { .. } => "smart_uv",
             Self::PrintCheck { .. } => "print_check",
             Self::PrintRepair { .. } => "print_repair",
+            Self::MeshSegmentation { .. } => "mesh_segmentation",
+            Self::MeshCompletion { .. } => "mesh_completion",
         }
     }
 
@@ -82,9 +95,11 @@ impl Operation {
             Self::FormatConversion {
                 longest_side_mm, ..
             } if !(1..=10_000).contains(longest_side_mm) => Err(bad()),
-            Self::Retopology { .. } | Self::FormatConversion { .. } | Self::SmartUv { .. } => {
-                Ok(())
-            }
+            Self::Retopology { .. }
+            | Self::FormatConversion { .. }
+            | Self::SmartUv { .. }
+            | Self::MeshSegmentation { .. }
+            | Self::MeshCompletion { .. } => Ok(()),
             Self::Texturing { texture_prompt } => {
                 *texture_prompt = clean(texture_prompt, 500, false)?.to_owned();
                 Ok(())
@@ -126,6 +141,9 @@ impl Operation {
             let mesh = geometry::read_uv_glb(&bytes)?;
             Ok((bytes, geometry::analyse(&mesh, "model units")?, None))
         } else {
+            if matches!(self, Self::MeshSegmentation { .. }) {
+                parts::validate_segmented_glb(&bytes)?;
+            }
             glb_output(bytes)
         }
     }
@@ -141,6 +159,18 @@ impl Operation {
             Self::SmartUv { bake } => (
                 "/mesh/uv",
                 json!({"input":token,"model":"default","bake":bake}),
+            ),
+            Self::MeshSegmentation {
+                granularity,
+                split_by_connectivity,
+            } => (
+                "/mesh/segment",
+                json!({"input":token,"model":parts::SEGMENTATION_MODEL,"segmentation_mode":"part",
+                    "segmentation_granularity":granularity,"split_by_connectivity":split_by_connectivity}),
+            ),
+            Self::MeshCompletion { mode } => (
+                "/mesh/complete",
+                json!({"input":token,"model":parts::COMPLETION_MODEL,"completion_mode":mode}),
             ),
             Self::Retopology { face_limit } => (
                 "/mesh/decimate",
@@ -224,6 +254,17 @@ pub(super) async fn approved(tx: &mut Tx<'_>, project: Uuid, model: &Model) -> R
             StatusCode::UNPROCESSABLE_ENTITY,
             "Smart UV requires an approved mesh with at most 80,000 triangles",
         ));
+    }
+    if matches!(model.operation, Operation::MeshSegmentation { .. })
+        && !triangles.is_some_and(|count| (1..=160_000).contains(&count))
+    {
+        return Err(Error(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "Segmentation needs an approved triangle mesh",
+        ));
+    }
+    if matches!(model.operation, Operation::MeshCompletion { .. }) {
+        parts::completion_source(&mut **tx, project, model.version, None).await?;
     }
     Ok(())
 }

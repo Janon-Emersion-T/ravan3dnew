@@ -168,6 +168,11 @@ pub(super) async fn detail(
                 WHERE j.project_id=p.id ORDER BY j.created_at DESC,j.id LIMIT 30) j),'[]'),
             'versions',coalesce((SELECT jsonb_agg(v ORDER BY v.created_at DESC) FROM (
                 SELECT x.id,x.parent_id,x.file_id,x.snapshot,x.geometry,x.created_at,
+                       EXISTS(SELECT 1 FROM studio_jobs j JOIN studio_usage u ON u.id=j.usage_id AND u.provider='tripo'
+                            JOIN studio_providers t ON t.name='tripo' AND t.credential_version=u.credential_version
+                            WHERE j.id=x.job_id AND j.project_id=x.project_id AND j.operation='mesh_segmentation'
+                              AND j.status='approved' AND j.provider_task IS NOT NULL
+                              AND j.created_at>now()-interval '7 days') AS can_complete_mesh,
                        EXISTS(SELECT 1 FROM studio_removable_versions d WHERE d.id=x.id) AS can_delete,
                        (SELECT jsonb_build_object('price_cents',CASE WHEN d.membership_discount THEN greatest(d.price_floor_cents,membership_unit_cents(d.price_cents,coalesce((SELECT discount_basis_points FROM effective_membership(p.user_id)),0))) ELSE d.price_cents END,'license',d.license)
                         FROM studio_digital_policies d WHERE d.version_id=x.id AND d.enabled AND d.artifact_id IS NOT NULL AND btrim(d.license_terms)<>''
@@ -330,6 +335,7 @@ async fn options(State(db): State<PgPool>, h: HeaderMap) -> Result<Response> {
           'tripo',t.enabled AND t.credential_version IS NOT NULL,
           'text',t.text_enabled,'image',t.image_enabled,'multiview',t.multiview_enabled,
           'retopology',t.retopology_enabled,'texturing',t.texturing_enabled,'format_conversion',t.format_conversion_enabled,'smart_uv',t.smart_uv_enabled,'print_check',t.print_check_enabled,'print_repair',t.print_repair_enabled,
+          'mesh_segmentation',t.mesh_segmentation_enabled,'mesh_completion',t.mesh_completion_enabled,
           'professional_policy',(SELECT to_jsonb(policy)-'singleton' FROM studio_professional_policy policy))::text
          FROM studio_settings s JOIN studio_providers o ON o.name='openai' JOIN studio_providers t ON t.name='tripo'",
     ).bind(user).fetch_one(&mut *tx).await?;

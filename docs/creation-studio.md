@@ -138,6 +138,14 @@ Use PostgreSQL 15 or newer and a disposable PostgreSQL database for tests. Studi
 
 ## Scope boundaries
 
+### Tripo mesh segmentation and completion
+
+Staff can enable **Mesh segmentation** and **Mesh completion** separately and enter an operation-specific credit price. The capability switches are disabled after migration 0080. A price, configured Tripo and safety credentials, and adequate provider budgets are required before customer submission.
+
+Segmentation uploads an approved GLB through a private Tripo file token, then submits the documented part-segmentation request with the chosen granularity and connectivity setting. Studio checks the returned GLB for named mesh parts and stores it privately as a new version for staff review. Completion accepts a reviewed segmentation from the same provider credential within the local seven-day eligibility window. It submits the segmentation task ID and the chosen AI completion or quick hole-fill mode. The current Studio workflow completes all parts. Credits, submission recovery and review use the existing processing ledger. [Tripo segmentation](https://developers.tripo3d.ai/en/docs/mesh-segment) [Tripo mesh completion](https://developers.tripo3d.ai/en/docs/mesh-complete)
+
+Local loopback fixtures exercise these documented requests and state transitions. Live processing needs configured credentials and a separate authorized provider verification.
+
 ### Solid geometry edits
 
 Open **Edit solid geometry** on an approved millimetre model. Choose a box, cylinder or another approved millimetre model version from the same project. Set the tool's centre and rotation in model coordinates. A cylinder starts along the local Z axis. A second model uses its saved coordinates with the requested offset and rotation. Add material, cut or drill, or keep the intersection. The private preview renders the computed geometry. Saving creates an immutable child version for staff review and uses zero AI credits. The generated mesh carries geometry only. Use professional design when a job requires the original textures or material assignments.

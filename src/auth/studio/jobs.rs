@@ -481,7 +481,9 @@ async fn submission_allowed(db: &PgPool, work: &Work) -> Result<bool> {
                         WHEN 'format_conversion' THEN t.format_conversion_enabled
                         WHEN 'smart_uv' THEN t.smart_uv_enabled
                         WHEN 'print_check' THEN t.print_check_enabled
-                        WHEN 'print_repair' THEN t.print_repair_enabled ELSE false END
+                        WHEN 'print_repair' THEN t.print_repair_enabled
+                        WHEN 'mesh_segmentation' THEN t.mesh_segmentation_enabled
+                        WHEN 'mesh_completion' THEN t.mesh_completion_enabled ELSE false END
            AND EXISTS(SELECT 1 FROM users WHERE id=$1 AND status='active' AND email_verified_at IS NOT NULL)
            AND NOT EXISTS(SELECT 1 FROM studio_customer_overrides WHERE user_id=$1 AND suspended)
          FROM studio_settings s JOIN studio_providers t ON t.name='tripo'
@@ -614,18 +616,45 @@ async fn start(db: &PgPool, work: &Work, snapshot: &Snapshot, model: Reserved) -
     drop(refs);
     let api = provider::Api::tripo(&tripo_key, model.timeout_seconds);
     let prepared = if let Some(input) = snapshot.processing.as_ref() {
-        match processing::source(db, work.project_id, input.version).await {
-            Ok(source) => api.prepare_processing(&input.operation, source).await,
-            Err(_) => {
-                return fail(
-                    db,
-                    work,
-                    snapshot,
-                    false,
-                    "accounted",
-                    "The approved model is unavailable",
-                )
-                .await;
+        if matches!(
+            input.operation,
+            processing::Operation::MeshCompletion { .. }
+        ) {
+            match processing::parts::completion_source(
+                db,
+                work.project_id,
+                input.version,
+                Some(model.credential_version),
+            )
+            .await
+            {
+                Ok(task) => Ok(input.operation.payload(&task.to_string())),
+                Err(_) => {
+                    return fail(
+                        db,
+                        work,
+                        snapshot,
+                        false,
+                        "accounted",
+                        "The reviewed segmentation is unavailable or has expired",
+                    )
+                    .await;
+                }
+            }
+        } else {
+            match processing::source(db, work.project_id, input.version).await {
+                Ok(source) => api.prepare_processing(&input.operation, source).await,
+                Err(_) => {
+                    return fail(
+                        db,
+                        work,
+                        snapshot,
+                        false,
+                        "accounted",
+                        "The approved model is unavailable",
+                    )
+                    .await;
+                }
             }
         }
     } else {
@@ -986,6 +1015,20 @@ async fn poll(db: &PgPool, work: &Work, snapshot: &Snapshot, model: Reserved) ->
             .await;
         }
     };
+    let part_processing = matches!(
+        work.operation.as_str(),
+        "mesh_segmentation" | "mesh_completion"
+    );
+    if part_processing && task.kind.as_deref() != Some(work.operation.as_str()) {
+        return retry_poll(
+            db,
+            work,
+            snapshot,
+            model.retry_limit,
+            "Tripo returned a different task type",
+        )
+        .await;
+    }
     match task.status.as_str() {
         "queued" | "running" | "processing" | "pending" | "generating" => {
             let mut tx = db.begin().await?;
@@ -1022,9 +1065,17 @@ async fn poll(db: &PgPool, work: &Work, snapshot: &Snapshot, model: Reserved) ->
             }
             let mut tx = db.begin().await?;
             if owns_lease(&mut tx, work).await? {
-                // The provider accepted the task. Preserve accounting even when it failed.
-                cost::settle(&mut tx, work.usage_id, "accounted", None, Some(&task)).await?;
-                cost::credit(&mut tx, work.id, "spend", None, None).await?;
+                // Only release a part-processing credit when Tripo explicitly reports no charge.
+                let free_failure = part_processing
+                    && task.no_charge
+                    && (task.credits.is_some() || task.cost.is_some());
+                let (usage, credit) = if free_failure {
+                    ("released", "release")
+                } else {
+                    ("accounted", "spend")
+                };
+                cost::settle(&mut tx, work.usage_id, usage, None, Some(&task)).await?;
+                cost::credit(&mut tx, work.id, credit, None, None).await?;
                 change(
                     &mut tx,
                     work,

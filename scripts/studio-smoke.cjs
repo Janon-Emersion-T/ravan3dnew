@@ -256,8 +256,9 @@ async function chromium(customer, staff, project, partner, manufacturingOrder, o
         })()`);
         assert.ok(point.hit,'The fixture surface picker must be visible at the interaction point');
         delete point.hit;
-        await cdp('Input.dispatchMouseEvent',{type:'mousePressed',button:'left',clickCount:1,...point});
-        await cdp('Input.dispatchMouseEvent',{type:'mouseReleased',button:'left',clickCount:1,...point});
+        await cdp('Input.dispatchMouseEvent',{type:'mouseMoved',buttons:0,...point});
+        await cdp('Input.dispatchMouseEvent',{type:'mousePressed',button:'left',buttons:1,clickCount:1,...point});
+        await cdp('Input.dispatchMouseEvent',{type:'mouseReleased',button:'left',buttons:0,clickCount:1,...point});
         await waitFor("Array.from(document.querySelectorAll('#versions [aria-live]')).some(node=>node.textContent.startsWith('Placement point'))");
         await evaluate(`document.querySelector('[data-printable-version="${reliefProject.version}"] form').requestSubmit()`);
         await waitFor("document.getElementById('model-status')?.textContent.startsWith('Printable text geometry preview')");
@@ -2155,6 +2156,24 @@ async function printablePersonalization(customer,stranger,staff){
     assert.equal(piece.parent_id,copied);
     assert.deepEqual(piece.geometry.dimensions,[60,8,35]);
     assert.ok(Math.abs(piece.geometry.solid_volume-16800)<0.0001);
+    const adminRoot='/api/admin/studio';
+    const provider=(await call(adminRoot+'/configuration',{cookie:staff.cookie})).result.providers.find(item=>item.name==='tripo');
+    assert.equal(provider.enabled,false);
+    await call(adminRoot+'/providers/tripo',{cookie:staff.cookie,method:'POST',status:204,
+        body:{...provider,mesh_segmentation_enabled:true,mesh_completion_enabled:true}});
+    const controls=(await call(adminRoot+'/configuration',{cookie:staff.cookie})).result.providers.find(item=>item.name==='tripo');
+    assert.equal(controls.mesh_segmentation_enabled,true);
+    assert.equal(controls.mesh_completion_enabled,true);
+    for(const [operation,credit_units] of [['mesh_segmentation',2],['mesh_completion',3]]){
+        await call(adminRoot+'/generation-prices',{cookie:staff.cookie,method:'POST',status:204,
+            body:{user_id:customer.id,operation,credit_units}});
+    }
+    const revision=(await call(path,{cookie})).result.revision;
+    await call(path+'/processing',{cookie,method:'POST',status:503,body:{
+        id:randomUUID(),revision,version:scaled,operation:'mesh_segmentation',consent:true,
+        granularity:'balanced',split_by_connectivity:true,authorized_units:2}});
+    await call(adminRoot+'/providers/tripo',{cookie:staff.cookie,method:'POST',status:204,body:provider});
+    console.log('Tripo settings and separate credit prices passed authenticated HTTP with provider submission disabled.');
     console.log('Printable text, logos and local model editing passed for private geometry, contour extraction, measured output and review gating.');
     return {project,version:scaled,font:fixtureFont};
 }

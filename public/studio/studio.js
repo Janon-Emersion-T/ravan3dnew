@@ -247,11 +247,14 @@ async function preview(url, description, version){
         if(viewing===controller&&error.name!=='AbortError'){clearViewer();throw error;}
     }
 }
-const processingNames={retopology:'Retopology',texturing:'Apply texture',format_conversion:'Convert print format',smart_uv:'Smart UV unwrap',print_check:'Check printability',print_repair:'Repair for printing'};
+const processingNames={retopology:'Retopology',texturing:'Apply texture',format_conversion:'Convert print format',smart_uv:'Smart UV unwrap',print_check:'Check printability',print_repair:'Repair for printing',
+    mesh_segmentation:'Segment model into parts',mesh_completion:'Complete segmented mesh'};
 
 function processingForm(project,version){
     const available=Object.keys(processingNames).filter(operation=>config[operation]&&
-        (operation!=='smart_uv'||(version.geometry?.triangles>=1&&version.geometry.triangles<=80000)));
+        (operation!=='smart_uv'||(version.geometry?.triangles>=1&&version.geometry.triangles<=80000))&&
+        (operation!=='mesh_segmentation'||version.geometry?.triangles>=1)&&
+        (operation!=='mesh_completion'||version.can_complete_mesh));
     if(!config.tripo||!config.openai||!available.length)return null;
     const details=node('details');
     details.append(node('summary','Process this approved model'));
@@ -264,6 +267,12 @@ function processingForm(project,version){
     format.replaceChildren(new Option('STL','stl'),new Option('3MF','3mf'));
     const [sizeBox,size]=input('Longest side (mm)','number',{min:1,max:10000,step:1,value:100});
     const [bakeBox,bake]=input('Bake existing textures onto the new UV layout','checkbox',{checked:true});
+    const [granularityBox,granularity]=input('Part detail','select');
+    granularity.replaceChildren(new Option('Simple','simple'),new Option('Balanced','balanced'),new Option('Detailed','detailed'));
+    granularity.value='balanced';
+    const [connectivityBox,connectivity]=input('Split disconnected parts','checkbox',{checked:true});
+    const [completionBox,completion]=input('Completion method','select');
+    completion.replaceChildren(new Option('AI completion','ai_completion'),new Option('Quick hole fill','quick_cap'));
     const [codeBox,code]=input('Promotion codes, separated by commas (optional)','text',{maxLength:168});
     const [consentBox,consent]=input('Send this approved model to the processing provider','checkbox',{required:true});
     const submit=node('button');
@@ -278,11 +287,16 @@ function processingForm(project,version){
         codeBox.hidden=operation.value==='print_check';
         submit.textContent=operation.value==='print_check'?'Run printability check':'Review credit price';
         bakeBox.hidden=operation.value!=='smart_uv';
+        granularityBox.hidden=connectivityBox.hidden=operation.value!=='mesh_segmentation';
+        completionBox.hidden=operation.value!=='mesh_completion';
+        consentBox.firstChild.textContent=operation.value==='mesh_completion'
+            ?'Use this segmentation task for Tripo mesh completion':'Send this approved model to the processing provider';
     };
     let key=crypto.randomUUID();
     form.addEventListener('input',()=>{key=crypto.randomUUID();sync();});
     sync();
-    form.append(operationBox,facesBox,textureBox,formatBox,sizeBox,bakeBox,codeBox,consentBox,submit);
+    form.append(operationBox,facesBox,textureBox,formatBox,sizeBox,bakeBox,granularityBox,connectivityBox,
+        completionBox,codeBox,consentBox,submit);
     formAction(form,async()=>{
         if(editDirty)throw new Error('Save the specification before processing.');
         const name=operation.value;
@@ -300,6 +314,8 @@ function processingForm(project,version){
             ...(name==='texturing'?{texture_prompt:texture.value.trim()}:{}),
             ...(name==='format_conversion'?{format:format.value,longest_side_mm:Number(size.value)}:{}),
             ...(name==='smart_uv'?{bake:bake.checked}:{}),
+            ...(name==='mesh_segmentation'?{granularity:granularity.value,split_by_connectivity:connectivity.checked}:{}),
+            ...(name==='mesh_completion'?{mode:completion.value}:{}),
             ...(name==='print_check'||name==='print_repair'?{longest_side_mm:Number(size.value)}:{}),
             promo_code:promo||null,promotion_version:quote.promotion_version,authorized_units:quote.authorized_units,
         }});
@@ -599,7 +615,7 @@ function printableReliefForm(project, version, logo=false){
         const viewer=await preview(path(project.id,'/files/'+version.file_id),
             'Click or tap a flat face to position the '+subject+'. Drag to rotate.',version.id);
         if(!viewer)return;
-        $('viewer').scrollIntoView({block:'center'});
+        $('viewer').scrollIntoView({block:'center',behavior:'instant'});
         viewer.pickSurface((point_mm,outward_normal)=>{
             surface={point_mm,outward_normal};
             selection.textContent='Placement point (mm) '+point_mm.map(value=>value.toFixed(2)).join(', ');

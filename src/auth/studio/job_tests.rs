@@ -972,3 +972,203 @@ async fn processing_requires_approved_input_and_protects_converted_downloads(poo
         .await;
     server.abort();
 }
+
+#[sqlx::test(migrations = "./migrations")]
+#[ignore = "requires isolated PostgreSQL and a disposable STUDIO_MASTER_KEY"]
+async fn mesh_parts_use_private_input_and_reviewed_upstream_task(pool: PgPool) {
+    let (user, project) = provision(&pool).await;
+    sqlx::query(
+        "INSERT INTO studio_generation_prices(operation,credit_units)
+                 VALUES('mesh_segmentation',2),('mesh_completion',3)",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO studio_credit_grants(id,user_id,actor,amount,reason)
+                 VALUES(gen_random_uuid(),$1,$1,5,'Mesh parts fixture')",
+    )
+    .bind(user)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let (a, b, c, d) = ([0., 0., 0.], [1., 0., 0.], [0., 1., 0.], [0., 0., 1.]);
+    let mesh = vec![[a, c, b], [a, b, d], [a, d, c], [b, c, d]];
+    let source_bytes = geometry::encode_glb(&mesh).unwrap();
+    let mut glb = gltf::Glb::from_slice(&source_bytes).unwrap();
+    let mut json: Value = serde_json::from_slice(&glb.json).unwrap();
+    json["nodes"] = json!([{"mesh":0,"name":"tripo_part_0"},{"mesh":0,"name":"tripo_part_1","translation":[2,0,0]}]);
+    json["scenes"][0]["nodes"] = json!([0, 1]);
+    glb.json = std::borrow::Cow::Owned(serde_json::to_vec(&json).unwrap());
+    let segmented_bytes = glb.to_vec().unwrap();
+
+    let mut tx = pool.begin().await.unwrap();
+    let p = projects::lock(&mut tx, project, user).await.unwrap();
+    let file = Uuid::new_v4();
+    files::store(
+        &mut tx,
+        project,
+        file,
+        "uploaded",
+        files::File {
+            name: "Fixture.glb".into(),
+            mime: "model/gltf-binary".into(),
+            contents: source_bytes.clone(),
+        },
+    )
+    .await
+    .unwrap();
+    let version = files::version(
+        &mut tx,
+        &p,
+        file,
+        None,
+        json!({}),
+        &geometry::analyse(&mesh, "model units").unwrap(),
+    )
+    .await
+    .unwrap();
+    sqlx::query("INSERT INTO studio_reviews(version_id,actor,decision,note) VALUES($1,$2,'approved','Approved fixture')")
+        .bind(version).bind(user).execute(&mut *tx).await.unwrap();
+    tx.commit().await.unwrap();
+
+    let queue = |id, version, revision, operation, units| {
+        let mut body = json!({"id":id,"version":version,"revision":revision,
+            "operation":operation,"authorized_units":units,"consent":true});
+        if operation == "mesh_segmentation" {
+            body["granularity"] = json!("detailed");
+            body["split_by_connectivity"] = json!(true);
+        } else {
+            body["mode"] = json!("quick_cap");
+        }
+        serde_json::from_value::<processing::Request>(body).unwrap()
+    };
+    assert!(
+        enqueue_processing(
+            &pool,
+            user,
+            project,
+            queue(Uuid::new_v4(), version, 1, "mesh_segmentation", 2)
+        )
+        .await
+        .is_err()
+    );
+    sqlx::query("UPDATE studio_providers SET mesh_segmentation_enabled=true,mesh_completion_enabled=true WHERE name='tripo'")
+        .execute(&pool).await.unwrap();
+    assert!(
+        enqueue_processing(
+            &pool,
+            user,
+            project,
+            queue(Uuid::new_v4(), version, 1, "mesh_completion", 3)
+        )
+        .await
+        .is_err()
+    );
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let segment_task = Uuid::new_v4();
+    let complete_task = Uuid::new_v4();
+    let upload_calls = Arc::new(AtomicUsize::new(0));
+    let uploads = upload_calls.clone();
+    let polls = Arc::new(AtomicUsize::new(0));
+    let asset_base = base.clone();
+    let server=Router::new()
+        .route("/moderations",post(moderation))
+        .route("/responses",post(response))
+        .route("/files",post(move |bytes: axum::body::Bytes| {
+            let uploads=uploads.clone();
+            async move {
+                assert!(bytes.windows(b"approved-model.glb".len()).any(|part|part==b"approved-model.glb"));
+                uploads.fetch_add(1,Ordering::SeqCst);
+                Json(json!({"code":0,"data":{"file_token":"file_ApprovedMesh"}}))
+            }
+        }))
+        .route("/mesh/segment",post(move |Json(body):Json<Value>| async move {
+            assert_eq!(body,json!({"input":"file_ApprovedMesh","model":"v2.0-20260430",
+                "segmentation_mode":"part","segmentation_granularity":"detailed","split_by_connectivity":true}));
+            Json(json!({"code":0,"data":{"task_id":segment_task}}))
+        }))
+        .route("/mesh/complete",post(move |Json(body):Json<Value>| async move {
+            assert_eq!(body,json!({"input":segment_task,"model":"v1.0-20250506","completion_mode":"quick_cap"}));
+            Json(json!({"code":0,"data":{"task_id":complete_task}}))
+        }))
+        .route("/tasks/{id}",get(move |Path(id):Path<Uuid>| {
+            let asset_base=asset_base.clone();
+            let polls=polls.clone();
+            async move {
+                assert!([segment_task,complete_task].contains(&id));
+                let (file,kind)=if id==segment_task{("segmented","mesh_segmentation")}else{("completed","mesh_completion")};
+                if id==segment_task {
+                    let status=match polls.fetch_add(1,Ordering::SeqCst) {
+                        0=>Some(("unexpected",0)),
+                        1=>Some(("running",61)),
+                        _=>None,
+                    };
+                    if let Some((status,progress))=status {
+                        return Json(json!({"code":0,"data":{"task_id":id,"type":kind,"status":status,"progress":progress}}));
+                    }
+                }
+                Json(json!({"code":0,"data":{"task_id":id,"type":kind,"status":"success","progress":100,
+                    "output":{"model_url":format!("{asset_base}/asset?kind={file}")},
+                    "credits_consumed":40,"cost_amount":"0.40","currency":"USD"}}))
+            }
+        }))
+        .route("/asset",get(move |uri:axum::http::Uri| {
+            let bytes=if uri.query()==Some("kind=segmented"){segmented_bytes.clone()}else{source_bytes.clone()};
+            async move {bytes}
+        }));
+    let server = tokio::spawn(async move { axum::serve(listener, server).await.unwrap() });
+    provider::MOCK_BASE.scope(base,async {
+        let db=&pool;
+        let drive=|id| async move {
+            sqlx::query("UPDATE studio_jobs SET next_at=now() WHERE id=$1").bind(id).execute(db).await.unwrap();
+            let work=claim(db).await.unwrap().unwrap();
+            assert_eq!(work.id,id);
+            process(db,&work).await.unwrap();
+        };
+        let segment=enqueue_processing(&pool,user,project,queue(Uuid::new_v4(),version,1,"mesh_segmentation",2)).await.unwrap();
+        assert_eq!(enqueue_processing(&pool,user,project,queue(Uuid::new_v4(),version,1,"mesh_segmentation",2)).await.unwrap(),segment);
+        drive(segment).await;
+        drive(segment).await;
+        assert_eq!(sqlx::query_scalar::<_,i32>("SELECT failures FROM studio_jobs WHERE id=$1")
+            .bind(segment).fetch_one(&pool).await.unwrap(),1);
+        drive(segment).await;
+        assert_eq!(sqlx::query_scalar::<_,i32>("SELECT progress FROM studio_jobs WHERE id=$1")
+            .bind(segment).fetch_one(&pool).await.unwrap(),61);
+        drive(segment).await;
+        let (segmented,segmented_file,revision):(Uuid,Uuid,i64)=sqlx::query_as(
+            "SELECT v.id,v.file_id,p.revision FROM studio_versions v JOIN studio_projects p ON p.id=v.project_id
+             WHERE v.job_id=$1 AND v.parent_id=$2",
+        ).bind(segment).bind(version).fetch_one(&pool).await.unwrap();
+        assert!(enqueue_processing(&pool,user,project,queue(Uuid::new_v4(),segmented,revision,"mesh_completion",3)).await.is_err());
+        sqlx::query("INSERT INTO studio_reviews(version_id,actor,decision,note) VALUES($1,$2,'approved','Approved segmentation')")
+            .bind(segmented).bind(user).execute(&pool).await.unwrap();
+        sqlx::query("UPDATE studio_jobs SET status='approved',created_at=now()-interval '8 days' WHERE id=$1")
+            .bind(segment).execute(&pool).await.unwrap();
+        assert!(enqueue_processing(&pool,user,project,queue(Uuid::new_v4(),segmented,revision,"mesh_completion",3)).await.is_err());
+        sqlx::query("UPDATE studio_jobs SET created_at=now() WHERE id=$1")
+            .bind(segment).execute(&pool).await.unwrap();
+        let complete=enqueue_processing(&pool,user,project,queue(Uuid::new_v4(),segmented,revision,"mesh_completion",3)).await.unwrap();
+        drive(complete).await;
+        drive(complete).await;
+        let (status,settled,credit,parent,kind):(String,String,String,Uuid,String)=sqlx::query_as(
+            "SELECT j.status,u.status,j.credit_state,v.parent_id,f.kind
+             FROM studio_jobs j JOIN studio_usage u ON u.id=j.usage_id
+             JOIN studio_versions v ON v.job_id=j.id JOIN studio_files f ON f.id=v.file_id WHERE j.id=$1",
+        ).bind(complete).fetch_one(&pool).await.unwrap();
+        assert_eq!((status.as_str(),settled.as_str(),credit.as_str(),parent,kind.as_str()),
+            ("review","accounted","spent",segmented,"generated"));
+        assert!(sqlx::query_scalar::<_,bool>("SELECT EXISTS(SELECT 1 FROM studio_files WHERE id=$1)")
+            .bind(segmented_file).fetch_one(&pool).await.unwrap());
+        let states:Vec<(i32,String)>=sqlx::query_as(
+            "SELECT a.credit_units,j.credit_state FROM studio_jobs j
+             JOIN studio_job_credit_allocations a ON a.job_id=j.id
+             WHERE j.id=ANY($1) ORDER BY a.credit_units",
+        ).bind(vec![segment,complete]).fetch_all(&pool).await.unwrap();
+        assert_eq!(states,vec![(2,"spent".into()),(3,"spent".into())]);
+        assert_eq!(upload_calls.load(Ordering::SeqCst),1);
+    }).await;
+    server.abort();
+}
