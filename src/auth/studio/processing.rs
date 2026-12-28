@@ -2,8 +2,13 @@ use super::*;
 use axum::extract::Path;
 use serde::Serialize;
 
-pub(super) const OPERATIONS: &[&str] =
-    &["retopology", "texturing", "format_conversion", "smart_uv"];
+pub(super) const OPERATIONS: &[&str] = &[
+    "retopology",
+    "texturing",
+    "format_conversion",
+    "smart_uv",
+    "print_repair",
+];
 
 #[derive(Clone, Copy, Deserialize, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -35,6 +40,9 @@ pub(super) enum Operation {
     PrintCheck {
         longest_side_mm: u32,
     },
+    PrintRepair {
+        longest_side_mm: u32,
+    },
     SmartUv {
         bake: bool,
     },
@@ -58,15 +66,18 @@ impl Operation {
             Self::FormatConversion { .. } => "format_conversion",
             Self::SmartUv { .. } => "smart_uv",
             Self::PrintCheck { .. } => "print_check",
+            Self::PrintRepair { .. } => "print_repair",
         }
     }
 
     fn validate(&mut self) -> Result<()> {
         match self {
-            Self::PrintCheck { longest_side_mm } if !(1..=10_000).contains(longest_side_mm) => {
+            Self::PrintCheck { longest_side_mm } | Self::PrintRepair { longest_side_mm }
+                if !(1..=10_000).contains(longest_side_mm) =>
+            {
                 Err(bad())
             }
-            Self::PrintCheck { .. } => Ok(()),
+            Self::PrintCheck { .. } | Self::PrintRepair { .. } => Ok(()),
             Self::Retopology { face_limit } if !(500..=20_000).contains(face_limit) => Err(bad()),
             Self::FormatConversion {
                 longest_side_mm, ..
@@ -121,9 +132,11 @@ impl Operation {
 
     pub(super) fn payload(&self, token: &str) -> (&'static str, Value) {
         match self {
-            Self::PrintCheck { longest_side_mm } => (
+            Self::PrintCheck { longest_side_mm } | Self::PrintRepair { longest_side_mm } => (
                 "/mesh/print-autofix",
-                json!({"input":token,"model":"default","autofix_3d_printer":false,"max_size_3d_printer":longest_side_mm}),
+                json!({"input":token,"model":"default",
+                       "autofix_3d_printer":matches!(self, Self::PrintRepair { .. }),
+                       "max_size_3d_printer":longest_side_mm}),
             ),
             Self::SmartUv { bake } => (
                 "/mesh/uv",

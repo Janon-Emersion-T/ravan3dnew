@@ -240,7 +240,7 @@ async function preview(url, description, version){
         if(viewing===controller&&error.name!=='AbortError'){clearViewer();throw error;}
     }
 }
-const processingNames={retopology:'Retopology',texturing:'Apply texture',format_conversion:'Convert print format',smart_uv:'Smart UV unwrap',print_check:'Check printability'};
+const processingNames={retopology:'Retopology',texturing:'Apply texture',format_conversion:'Convert print format',smart_uv:'Smart UV unwrap',print_check:'Check printability',print_repair:'Repair for printing'};
 
 function processingForm(project,version){
     const available=Object.keys(processingNames).filter(operation=>config[operation]&&
@@ -266,7 +266,7 @@ function processingForm(project,version){
         textureBox.hidden=operation.value!=='texturing';
         texture.required=!textureBox.hidden;
         formatBox.hidden=operation.value!=='format_conversion';
-        sizeBox.hidden=!['format_conversion','print_check'].includes(operation.value);
+        sizeBox.hidden=!['format_conversion','print_check','print_repair'].includes(operation.value);
         size.required=!sizeBox.hidden;
         codeBox.hidden=operation.value==='print_check';
         submit.textContent=operation.value==='print_check'?'Run printability check':'Review credit price';
@@ -293,7 +293,7 @@ function processingForm(project,version){
             ...(name==='texturing'?{texture_prompt:texture.value.trim()}:{}),
             ...(name==='format_conversion'?{format:format.value,longest_side_mm:Number(size.value)}:{}),
             ...(name==='smart_uv'?{bake:bake.checked}:{}),
-            ...(name==='print_check'?{longest_side_mm:Number(size.value)}:{}),
+            ...(name==='print_check'||name==='print_repair'?{longest_side_mm:Number(size.value)}:{}),
             promo_code:promo||null,promotion_version:quote.promotion_version,authorized_units:quote.authorized_units,
         }});
         await refresh();
@@ -421,7 +421,10 @@ function versions(project){
             check.append(node('summary','Printability reports'));
             const percent=new Intl.NumberFormat(undefined,{style:'percent',maximumSignificantDigits:3});
             for(const report of version.print_checks){
+                const label=report.operation==='print_repair'
+                    ?(report.status==='completed'?'Repair returned no new model':'Repaired model'):'Print check';
                 const lines=[
+                    label,
                     report.longest_side_mm+' mm longest side',
                     report.watertight?'Watertight':'Open mesh',
                     report.non_manifold.toLocaleString()+' non-manifold elements',

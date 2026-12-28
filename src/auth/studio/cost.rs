@@ -21,6 +21,7 @@ pub(super) struct Provider {
     pub format_conversion_enabled: bool,
     pub smart_uv_enabled: bool,
     pub print_check_enabled: bool,
+    pub print_repair_enabled: bool,
 }
 
 pub(super) async fn provider(db: &PgPool, name: &str) -> Result<Provider> {
@@ -72,6 +73,7 @@ pub(super) async fn reserve(
         "format_conversion" => provider.format_conversion_enabled,
         "smart_uv" => provider.smart_uv_enabled,
         "print_check" => provider.print_check_enabled,
+        "print_repair" => provider.print_repair_enabled,
         _ => true,
     };
     let version = provider
@@ -109,7 +111,7 @@ pub(super) async fn reserve(
         "retopology" => "v3.0",
         "texturing" => "v3.5-20260815",
         "format_conversion" => "v3",
-        "smart_uv" | "print_check" => "default",
+        "smart_uv" | "print_check" | "print_repair" => "default",
         _ => &provider.model,
     };
     sqlx::query(

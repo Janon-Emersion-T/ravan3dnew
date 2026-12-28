@@ -470,6 +470,7 @@ impl Printability {
 
 pub(super) struct Task {
     pub printability: Option<Printability>,
+    pub no_charge: bool,
     pub status: String,
     pub progress: i32,
     pub model_url: Option<String>,
@@ -496,26 +497,29 @@ fn decode_task(raw: &Value, id: Uuid) -> Upstream<Task> {
         let decimal = number.parse::<f64>().ok()?;
         (number.len() <= 40 && decimal.is_finite() && decimal >= 0.0).then_some(number)
     };
+    let model_url = match value.pointer("/output/model_url") {
+        None | Some(Value::Null) => None,
+        Some(url) => Some(
+            url.as_str()
+                .filter(|text| !text.is_empty() && text.len() <= 4096)
+                .ok_or(Failure::Invalid)?
+                .to_owned(),
+        ),
+    };
     Ok(Task {
         printability: value
             .pointer("/output/printable")
-            .and_then(Printability::decode)
-            .filter(|_| {
-                ["credits_consumed", "cost_amount"]
-                    .into_iter()
-                    .all(|field| {
-                        value[field].is_null()
-                            || numeric_string(field).and_then(|amount| amount.parse::<f64>().ok())
-                                == Some(0.0)
-                    })
+            .and_then(Printability::decode),
+        no_charge: ["credits_consumed", "cost_amount"]
+            .into_iter()
+            .all(|field| {
+                value[field].is_null()
+                    || numeric_string(field).and_then(|amount| amount.parse::<f64>().ok())
+                        == Some(0.0)
             }),
         status: status.to_owned(),
         progress: value["progress"].as_i64().unwrap_or(0).clamp(0, 100) as i32,
-        model_url: value
-            .pointer("/output/model_url")
-            .and_then(Value::as_str)
-            .filter(|s| s.len() <= 4096)
-            .map(str::to_owned),
+        model_url,
         credits: numeric_string("credits_consumed"),
         cost: numeric_string("cost_amount"),
         currency: value["currency"]

@@ -609,12 +609,12 @@ async fn assistant_project_budget_reserves_tokens_before_concurrent_responses(po
 #[ignore = "requires disposable PostgreSQL and a test Studio master key"]
 async fn processing_requires_approved_input_and_protects_converted_downloads(pool: PgPool) {
     let (user, project) = provision(&pool).await;
-    sqlx::query("UPDATE studio_providers SET retopology_enabled=true,format_conversion_enabled=true,print_check_enabled=true WHERE name='tripo'")
+    sqlx::query("UPDATE studio_providers SET retopology_enabled=true,format_conversion_enabled=true,print_check_enabled=true,print_repair_enabled=true WHERE name='tripo'")
         .execute(&pool)
         .await
         .unwrap();
     sqlx::query(
-        "INSERT INTO studio_generation_prices(operation,credit_units) VALUES('retopology',3),('format_conversion',1)",
+        "INSERT INTO studio_generation_prices(operation,credit_units) VALUES('retopology',3),('format_conversion',1),('print_repair',1)",
     )
     .execute(&pool)
     .await
@@ -705,6 +705,8 @@ async fn processing_requires_approved_input_and_protects_converted_downloads(poo
     };
     let converted_task = Uuid::new_v4();
     let print_task = Uuid::new_v4();
+    let unchanged_task = Uuid::new_v4();
+    let repaired_task = Uuid::new_v4();
     let converted_stl = geometry::binary_stl_in_mm(
         &geometry::encode_glb(
             &mesh
@@ -752,14 +754,29 @@ async fn processing_requires_approved_input_and_protects_converted_downloads(poo
             Json(json!({"code":0,"data":{"task_id":converted_task}}))
         }))
         .route("/mesh/print-autofix", post(move |Json(body): Json<Value>| async move {
+            let check = body["autofix_3d_printer"].as_bool().unwrap();
+            let size = body["max_size_3d_printer"].as_u64().unwrap();
             assert_eq!(body, json!({"input":"file_ApprovedModel","model":"default",
-                "autofix_3d_printer":false,"max_size_3d_printer":75}));
-            Json(json!({"code":0,"data":{"task_id":print_task}}))
+                "autofix_3d_printer":check,"max_size_3d_printer":size}));
+            let id = match (check,size) {
+                (false,75) => print_task,
+                (true,100) => unchanged_task,
+                (true,110) => repaired_task,
+                _ => panic!("unexpected print request"),
+            };
+            Json(json!({"code":0,"data":{"task_id":id}}))
         }))
         .route("/tasks/{id}", get(move |State(f): State<Fixture>, Path(id): Path<Uuid>| async move {
-            if id == print_task {
-                Json(json!({"code":0,"data":{"task_id":id,"status":"success","progress":100,
-                    "output":{"printable":{"watertight":true,"non_manifold":0,"thinwall_ratio":0.125}}}}))
+            if [print_task, unchanged_task, repaired_task].contains(&id) {
+                let mut data = json!({"task_id":id,"status":"success","progress":100,
+                    "output":{"printable":{"watertight":true,"non_manifold":0,"thinwall_ratio":0.125}}});
+                if id == repaired_task {
+                    data["output"]["model_url"] = json!(format!("{}/asset", f.base));
+                    data["credits_consumed"] = json!(10);
+                    data["cost_amount"] = json!("0.10");
+                    data["currency"] = json!("USD");
+                }
+                Json(json!({"code":0,"data":data}))
             } else if id == converted_task {
                 Json(json!({"code":0,"data":{"task_id":id,"status":"success","progress":100,
                     "output":{"model_url":format!("{}/asset?format=stl",f.base)}}}))
@@ -902,6 +919,34 @@ async fn processing_requires_approved_input_and_protects_converted_downloads(poo
                 .find(|candidate|candidate["id"]==json!(version)).unwrap();
             assert_eq!(source["print_checks"][0]["longest_side_mm"],75);
             assert_eq!(source["print_checks"][0]["thinwall_ratio"],0.125);
+
+            for size in [100,110] {
+                let repair: processing::Request = serde_json::from_value(json!({
+                    "id":Uuid::new_v4(),"revision":1,"version":version,"operation":"print_repair",
+                    "longest_side_mm":size,"authorized_units":1,"consent":true,
+                })).unwrap();
+                let job = enqueue_processing(&pool, user, project, repair).await.unwrap();
+                process(&pool, &claim(&pool).await.unwrap().unwrap()).await.unwrap();
+                sqlx::query("UPDATE studio_jobs SET next_at=now() WHERE id=$1").bind(job).execute(&pool).await.unwrap();
+                process(&pool, &claim(&pool).await.unwrap().unwrap()).await.unwrap();
+                let (status, debit, report_version, parent): (String,String,Uuid,Option<Uuid>) = sqlx::query_as(
+                    "SELECT j.status,j.credit_state,c.version_id,v.parent_id FROM studio_jobs j
+                     JOIN studio_print_checks c ON c.job_id=j.id LEFT JOIN studio_versions v ON v.job_id=j.id
+                     WHERE j.id=$1",
+                ).bind(job).fetch_one(&pool).await.unwrap();
+                let mut tx = pool.begin().await.unwrap();
+                let (free,left) = cost::allowance(&mut tx,user).await.unwrap();
+                assert_eq!(free, credits_before.0);
+                tx.commit().await.unwrap();
+                if size==100 {
+                    assert_eq!((status.as_str(),debit.as_str(),report_version,parent,left),
+                        ("completed","released",version,None,credits_before.1));
+                } else {
+                    assert_eq!((status.as_str(),debit.as_str(),parent,left),
+                        ("review","spent",Some(version),credits_before.1-1));
+                    assert_ne!(report_version,version);
+                }
+            }
         })
         .await;
     server.abort();

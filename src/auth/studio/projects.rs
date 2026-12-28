@@ -177,8 +177,10 @@ pub(super) async fn detail(
                        (SELECT jsonb_build_object('decision',r.decision,'note',r.note) FROM studio_reviews r
                         WHERE r.version_id=x.id ORDER BY r.id DESC LIMIT 1) AS review,
                        coalesce((SELECT jsonb_agg(report ORDER BY report.created_at DESC,report.job_id) FROM (
-                           SELECT c.job_id,c.longest_side_mm,c.watertight,c.non_manifold,c.thinwall_ratio,c.created_at
-                           FROM studio_print_checks c WHERE c.project_id=p.id AND c.version_id=x.id
+                           SELECT c.job_id,c.longest_side_mm,c.watertight,c.non_manifold,c.thinwall_ratio,c.created_at,
+                                  j.operation,j.status
+                           FROM studio_print_checks c JOIN studio_jobs j ON j.id=c.job_id
+                           WHERE c.project_id=p.id AND c.version_id=x.id
                            ORDER BY c.created_at DESC,c.job_id LIMIT 5) report),'[]') AS print_checks,
                        (SELECT f.mime FROM studio_conversion_outputs o
                         JOIN studio_files f ON f.id=o.file_id AND f.project_id=o.project_id
@@ -321,7 +323,7 @@ async fn options(State(db): State<PgPool>, h: HeaderMap) -> Result<Response> {
           'openai',o.enabled AND o.credential_version IS NOT NULL,
           'tripo',t.enabled AND t.credential_version IS NOT NULL,
           'text',t.text_enabled,'image',t.image_enabled,'multiview',t.multiview_enabled,
-          'retopology',t.retopology_enabled,'texturing',t.texturing_enabled,'format_conversion',t.format_conversion_enabled,'smart_uv',t.smart_uv_enabled,'print_check',t.print_check_enabled,
+          'retopology',t.retopology_enabled,'texturing',t.texturing_enabled,'format_conversion',t.format_conversion_enabled,'smart_uv',t.smart_uv_enabled,'print_check',t.print_check_enabled,'print_repair',t.print_repair_enabled,
           'professional_policy',(SELECT to_jsonb(policy)-'singleton' FROM studio_professional_policy policy))::text
          FROM studio_settings s JOIN studio_providers o ON o.name='openai' JOIN studio_providers t ON t.name='tripo'",
     ).fetch_one(&mut *tx).await?;
