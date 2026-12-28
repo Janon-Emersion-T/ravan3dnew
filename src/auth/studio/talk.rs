@@ -55,10 +55,10 @@ async fn converse(
     }
     let available:bool=sqlx::query_scalar(
         "SELECT NOT EXISTS(SELECT 1 FROM studio_usage WHERE project_id=$2 AND operation='conversation' AND status='reserved')
-          AND conversations_per_day>(SELECT count(*) FROM studio_usage
+          AND coalesce(o.conversations_per_day,s.conversations_per_day)>(SELECT count(*) FROM studio_usage
               WHERE user_id=$1 AND operation='conversation' AND created_at>=date_trunc('day',now(),'UTC'))
-          AND (SELECT count(*) FROM studio_usage WHERE operation='conversation' AND status='reserved') < concurrency
-         FROM studio_settings",
+          AND (SELECT count(*) FROM studio_usage WHERE operation='conversation' AND status='reserved') < s.concurrency
+         FROM studio_settings s LEFT JOIN studio_customer_overrides o ON o.user_id=$1",
     ).bind(user).bind(project).fetch_one(&mut *tx).await?;
     if !available {
         return Err(Error(

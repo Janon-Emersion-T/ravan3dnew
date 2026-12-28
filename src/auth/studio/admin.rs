@@ -260,13 +260,36 @@ async fn connection(
 #[derive(Deserialize)]
 struct Allowance {
     free_allowance: Option<i32>,
-    #[serde(default, deserialize_with = "allowance_lifetime")]
+    #[serde(default, deserialize_with = "optional_customer_limit")]
     free_lifetime_days: Option<Option<i32>>,
+    #[serde(default, deserialize_with = "optional_customer_limit")]
+    generations_per_project: Option<Option<i32>>,
+    #[serde(default, deserialize_with = "optional_customer_limit")]
+    model_jobs_per_day: Option<Option<i32>>,
+    #[serde(default, deserialize_with = "optional_customer_limit")]
+    conversations_per_day: Option<Option<i32>>,
     daily_micros: Option<i64>,
     suspended: bool,
     reason: String,
 }
-fn allowance_lifetime<'de, D: serde::Deserializer<'de>>(
+async fn allowance_detail(
+    State(db): State<PgPool>,
+    h: HeaderMap,
+    Path(user): Path<Uuid>,
+) -> Result<Response> {
+    staff::permission(&db, &h, "studio.allowances").await?;
+    let row: String = sqlx::query_scalar(
+        "SELECT coalesce((to_jsonb(o)-'user_id'-'reason'-'updated_at')::text,'{}')
+         FROM users u LEFT JOIN studio_customer_overrides o ON o.user_id=u.id WHERE u.id=$1",
+    )
+    .bind(user)
+    .fetch_optional(&db)
+    .await?
+    .ok_or(MISSING)?;
+    Ok(private(parse(&row)?))
+}
+
+fn optional_customer_limit<'de, D: serde::Deserializer<'de>>(
     deserializer: D,
 ) -> std::result::Result<Option<Option<i32>>, D::Error> {
     Option::<i32>::deserialize(deserializer).map(Some)
@@ -281,6 +304,19 @@ async fn allowance(
     origin(&h)?;
     let actor = staff::permission(&db, &h, "studio.allowances").await?;
     let reason = clean(&input.reason, 1000, false)?;
+    let limits = [
+        input.generations_per_project,
+        input.model_jobs_per_day,
+        input.conversations_per_day,
+    ];
+    if limits
+        .into_iter()
+        .flatten()
+        .flatten()
+        .any(|n| !(0..=100).contains(&n))
+    {
+        return Err(bad());
+    }
     if input
         .free_allowance
         .is_some_and(|x| !(0..=1000).contains(&x))
@@ -303,19 +339,27 @@ async fn allowance(
     .fetch_optional(&mut *tx)
     .await?;
     let changed: Option<String> = sqlx::query_scalar(
-        "INSERT INTO studio_customer_overrides(user_id,free_allowance,daily_micros,suspended,reason,free_lifetime_days)
-         SELECT id,$2,$3,$4,$5,$6 FROM users WHERE id=$1
+        "INSERT INTO studio_customer_overrides(user_id,free_allowance,daily_micros,suspended,reason,
+             free_lifetime_days,generations_per_project,model_jobs_per_day,conversations_per_day)
+         SELECT id,$2,$3,$4,$5,$6,$8,$10,$12 FROM users WHERE id=$1
          ON CONFLICT(user_id) DO UPDATE SET free_allowance=EXCLUDED.free_allowance,daily_micros=EXCLUDED.daily_micros,
              suspended=EXCLUDED.suspended,reason=EXCLUDED.reason,updated_at=now(),
-             free_lifetime_days=CASE WHEN $7 THEN EXCLUDED.free_lifetime_days ELSE studio_customer_overrides.free_lifetime_days END
+             free_lifetime_days=CASE WHEN $7 THEN EXCLUDED.free_lifetime_days ELSE studio_customer_overrides.free_lifetime_days END,
+             generations_per_project=CASE WHEN $9 THEN EXCLUDED.generations_per_project ELSE studio_customer_overrides.generations_per_project END,
+             model_jobs_per_day=CASE WHEN $11 THEN EXCLUDED.model_jobs_per_day ELSE studio_customer_overrides.model_jobs_per_day END,
+             conversations_per_day=CASE WHEN $13 THEN EXCLUDED.conversations_per_day ELSE studio_customer_overrides.conversations_per_day END
          RETURNING to_jsonb(studio_customer_overrides)::text",
     ).bind(user).bind(input.free_allowance).bind(input.daily_micros).bind(input.suspended).bind(reason)
         .bind(input.free_lifetime_days.flatten()).bind(input.free_lifetime_days.is_some())
+        .bind(input.generations_per_project.flatten()).bind(input.generations_per_project.is_some())
+        .bind(input.model_jobs_per_day.flatten()).bind(input.model_jobs_per_day.is_some())
+        .bind(input.conversations_per_day.flatten()).bind(input.conversations_per_day.is_some())
         .fetch_optional(&mut *tx).await?;
     let after = parse(&changed.ok_or(MISSING)?)?;
     audit(&mut tx,actor,"studio.allowance.override",json!({"user":user,"before":before.as_deref().map(parse).transpose()?,
       "free":input.free_allowance,"budget_micros":input.daily_micros,"suspended":input.suspended,"reason":reason,
-      "free_lifetime_days":after["free_lifetime_days"]})).await?;
+      "free_lifetime_days":after["free_lifetime_days"],"generations_per_project":after["generations_per_project"],
+      "model_jobs_per_day":after["model_jobs_per_day"],"conversations_per_day":after["conversations_per_day"]})).await?;
     tx.commit().await?;
     Ok(StatusCode::NO_CONTENT)
 }
@@ -846,7 +890,10 @@ pub(super) fn routes() -> Router<PgPool> {
             post(credential),
         )
         .route("/api/admin/studio/providers/{name}/test", post(connection))
-        .route("/api/admin/studio/customers/{user}", post(allowance))
+        .route(
+            "/api/admin/studio/customers/{user}",
+            get(allowance_detail).post(allowance),
+        )
         .route("/api/admin/studio/customers/{user}/grants", post(grant))
         .route("/api/admin/studio/projects", get(queue))
         .route("/api/admin/studio/projects/{project}", get(project))

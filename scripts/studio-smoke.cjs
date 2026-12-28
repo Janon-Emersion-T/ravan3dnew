@@ -1638,6 +1638,31 @@ async function main() {
             await updatePolicy({...policy,revision:current.revision});
         }
         console.log('Studio allowance expiry smoke passed for the verified-account window, overrides and independent grants.');
+        const {result: limitedProject}=await call('/api/studio/projects',{
+            cookie:ageAccount.cookie,method:'POST',body:{title:'Customer-limit fixture',method:'text'},
+        });
+        const projectUrl='/api/studio/projects/'+limitedProject.id;
+        const {result: projectPolicy}=await call(projectUrl,{cookie:ageAccount.cookie});
+        const updateLimits=body=>override({...baseOverride,...body});
+        const customerLimits='/api/admin/studio/customers/'+ageAccount.id;
+        const generate=()=>call(projectUrl+'/generate',{cookie:ageAccount.cookie,method:'POST',status:429,body:{
+            id:randomUUID(),revision:projectPolicy.revision,operation:'text',prompt:'A pen tray',confirmed:true,
+        }});
+        await override({...baseOverride,model_jobs_per_day:101},400);
+        await updateLimits({generations_per_project:0,model_jobs_per_day:null,conversations_per_day:0});
+        await generate();
+        await call(projectUrl+'/conversation',{cookie:ageAccount.cookie,method:'POST',status:429,body:{
+            id:randomUUID(),revision:projectPolicy.revision,text:'A tray for pens',
+        }});
+        await updateLimits({generations_per_project:null,model_jobs_per_day:0});
+        await generate();
+        await call(customerLimits,{cookie:ageAccount.cookie,status:401});
+        const {result: savedLimits}=await call(customerLimits,{cookie:admin});
+        assert.equal(savedLimits.generations_per_project,null);
+        assert.equal(savedLimits.model_jobs_per_day,0);
+        assert.equal(savedLimits.conversations_per_day,0);
+        assert.equal(savedLimits.reason,undefined);
+        console.log('Studio customer service limits smoke passed for distinct zero quotas and staff-only configuration.');
     }
     console.log('Studio HTTP smoke passed with local fixtures. Project ' + created.id);
 }

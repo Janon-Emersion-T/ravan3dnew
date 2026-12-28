@@ -61,11 +61,24 @@ async function list(){
 function clearViewer(){
     viewport?.abort();viewport=undefined;$('viewer').hidden=true;$('viewer').replaceChildren();$('viewer-tools').replaceChildren();
 }
+async function loadCustomerAllowance(){
+    const form=$('allowances');
+    const id=form.elements.customer.value.trim();
+    if(!id)throw new Error('Enter a customer ID.');
+    const result=await api(root+'/customers/'+encodeURIComponent(id));
+    if(form.elements.customer.value.trim()!==id)return;
+    for(const field of form.elements){
+        if(!field.name||field.name==='customer')continue;
+        if(field.type==='checkbox')field.checked=Boolean(result[field.name]);
+        else field.value=result[field.name]??'';
+    }
+    form.elements.free_allowance.focus();
+}
 function copyCustomer(item){
     $('allowances').elements.customer.value=item.user_id;
     $('grants').elements.customer.value=item.user_id;
     $('allowances').closest('details').open=true;
-    $('allowances').elements.free_allowance.focus();
+    return loadCustomerAllowance();
 }
 async function refreshProject(){
     if(selected)await openProject(selected);
@@ -322,7 +335,10 @@ formAction($('settings'),async form=>{
 });
 formAction($('material'),async form=>{await api(root+'/materials',{method:'POST',body:values(form)});show('Material saved.');await config();});
 formAction($('professional'),async form=>{await api(root+'/professional-policy',{method:'POST',body:values(form)});show('Service pricing saved.');});
-fieldset($('allowances'),[['customer','text'],['free_allowance','number'],['free_lifetime_days','number'],['daily_micros','number'],['suspended','checkbox'],['reason','textarea']],{},'Save override');
+fieldset($('allowances'),[['customer','text'],['free_allowance','number'],['free_lifetime_days','number'],
+    ['daily_micros','number'],['generations_per_project','number'],['model_jobs_per_day','number'],
+    ['conversations_per_day','number'],['suspended','checkbox'],['reason','textarea']],{},'Save override');
+$('allowances').append(button('Load customer limits',loadCustomerAllowance));
 fieldset($('grants'),[['customer','text'],['amount','number'],['expires_days','number'],['reason','textarea']],{},'Grant credits');
 formAction($('allowances'),async form=>{
     const {customer,...body}=values(form);

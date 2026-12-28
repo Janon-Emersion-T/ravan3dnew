@@ -237,12 +237,15 @@ async fn enqueue(db: &PgPool, user: Uuid, project: Uuid, input: Generate) -> Res
         }
     }
     let limits:bool=sqlx::query_scalar(
-        "SELECT queue_limit>(SELECT count(*) FROM studio_jobs WHERE status IN ('queued','submitting','submitted','generating','processing'))
-         AND project_generations>(SELECT count(*) FROM studio_jobs WHERE project_id=$1 AND credit_state<>'released')
-         AND versions_limit>(SELECT count(*) FROM studio_versions WHERE project_id=$1)
+        "SELECT s.queue_limit>(SELECT count(*) FROM studio_jobs WHERE status IN ('queued','submitting','submitted','generating','processing'))
+         AND ($3='print_check' OR (
+             coalesce(o.generations_per_project,s.project_generations)>(SELECT count(*) FROM studio_jobs WHERE project_id=$1 AND credit_state<>'released')
+             AND s.versions_limit>(SELECT count(*) FROM studio_versions WHERE project_id=$1)))
+         AND (o.model_jobs_per_day IS NULL OR o.model_jobs_per_day>(SELECT count(*) FROM studio_jobs
+              WHERE user_id=$2 AND created_at>=date_trunc('day',now(),'UTC')))
          AND NOT EXISTS(SELECT 1 FROM studio_jobs WHERE user_id=$2 AND status IN ('queued','submitting','submitted','generating','processing','reconcile'))
-         FROM studio_settings",
-    ).bind(project).bind(user).fetch_one(&mut *tx).await?;
+         FROM studio_settings s LEFT JOIN studio_customer_overrides o ON o.user_id=$2",
+    ).bind(project).bind(user).bind(&input.operation).fetch_one(&mut *tx).await?;
     if !limits {
         return Err(Error(
             StatusCode::TOO_MANY_REQUESTS,
