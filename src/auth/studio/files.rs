@@ -460,19 +460,69 @@ async fn orient(
     Path((project, id)): Path<(Uuid, Uuid)>,
     Json(input): Json<Orientation>,
 ) -> Result<Response> {
-    origin(&h)?;
-    let user = owner(&db, &h).await?;
     if !(1..=3).contains(&input.quarter_turns) {
         return Err(bad());
     }
-    static ROTATIONS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
-    let permit = ROTATIONS.try_acquire().map_err(|_| {
+    derive_geometry(
+        db,
+        h,
+        (project, id),
+        input.revision,
+        "Oriented model.glb",
+        false,
+        move |contents, units| {
+            geometry::rotate_glb(contents, input.axis, input.quarter_turns, units)
+        },
+    )
+    .await
+}
+
+#[derive(Deserialize)]
+struct Personalization {
+    revision: i64,
+    #[serde(default)]
+    preview_only: bool,
+    #[serde(flatten)]
+    text: geometry::personalization::Text,
+}
+
+async fn personalize(
+    State(db): State<PgPool>,
+    h: HeaderMap,
+    Path(source): Path<(Uuid, Uuid)>,
+    Json(input): Json<Personalization>,
+) -> Result<Response> {
+    derive_geometry(
+        db,
+        h,
+        source,
+        input.revision,
+        "Printable text.glb",
+        input.preview_only,
+        move |contents, units| geometry::personalization::apply(contents, units, &input.text),
+    )
+    .await
+}
+
+async fn derive_geometry(
+    db: PgPool,
+    h: HeaderMap,
+    (project, id): (Uuid, Uuid),
+    revision: i64,
+    name: &'static str,
+    preview_only: bool,
+    operation: impl FnOnce(&[u8], &str) -> Result<(Vec<u8>, geometry::Geometry)> + Send + 'static,
+) -> Result<Response> {
+    origin(&h)?;
+    let user = owner(&db, &h).await?;
+    static GEOMETRY_EDITS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
+    let permit = GEOMETRY_EDITS.try_acquire().map_err(|_| {
         Error(
             StatusCode::TOO_MANY_REQUESTS,
-            "Studio is processing other model rotations",
+            "Studio is processing other geometry edits",
         )
     })?;
-    let (contents, units, saved, revision): (Vec<u8>, String, String, i64) = sqlx::query_as(
+    let (contents, units, saved, current_revision): (Vec<u8>, String, String, i64) = sqlx::query_as(
         "SELECT f.contents,coalesce(v.geometry->>'coordinate_units','model units'),
                 coalesce(v.snapshot->'specification',v.snapshot)::text,p.revision
          FROM studio_versions v
@@ -482,19 +532,29 @@ async fn orient(
            AND f.mime='model/gltf-binary'
            AND (SELECT decision FROM studio_reviews WHERE version_id=v.id ORDER BY id DESC LIMIT 1)='approved'",
     ).bind(project).bind(user).bind(id).fetch_optional(&db).await?.ok_or(MISSING)?;
-    if revision != input.revision {
+    if current_revision != revision {
         return Err(CHANGED);
     }
     let (contents, geometry) = tokio::task::spawn_blocking(move || {
         let _permit = permit;
-        geometry::rotate_glb(&contents, input.axis, input.quarter_turns, &units)
+        operation(&contents, &units)
     })
     .await
     .map_err(|_| UNAVAILABLE)??;
+    if preview_only {
+        return Ok((
+            [
+                ("cache-control", "private, no-store"),
+                ("content-type", "model/gltf-binary"),
+            ],
+            contents,
+        )
+            .into_response());
+    }
     let mut tx = db.begin().await?;
     cart::lock_account(&mut tx, user).await?;
     let mut p = projects::lock(&mut tx, project, user).await?;
-    if p.revision != input.revision {
+    if p.revision != revision {
         return Err(CHANGED);
     }
     processing::approved_version(&mut tx, project, id).await?;
@@ -505,7 +565,7 @@ async fn orient(
         file,
         "design",
         File {
-            name: "Oriented model.glb".into(),
+            name: name.into(),
             mime: "model/gltf-binary".into(),
             contents,
         },
@@ -681,6 +741,10 @@ pub(super) fn routes() -> Router<PgPool> {
         .route(
             "/api/studio/projects/{project}/versions/{id}/orient",
             post(orient),
+        )
+        .route(
+            "/api/studio/projects/{project}/versions/{id}/personalize",
+            post(personalize),
         )
         .route(
             "/api/studio/projects/{project}/versions/{id}/resize",

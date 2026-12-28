@@ -4,6 +4,8 @@ use axum::extract::{Path, Query};
 #[derive(Deserialize)]
 struct Service {
     kind: String,
+    source_version: Option<Uuid>,
+    instructions: Option<String>,
 }
 async fn request(
     State(db): State<PgPool>,
@@ -18,6 +20,30 @@ async fn request(
     }
     let mut tx = db.begin().await?;
     let p = projects::lock(&mut tx, project, user).await?;
+    if input.kind != "professional"
+        && (input.source_version.is_some() || input.instructions.is_some())
+    {
+        return Err(bad());
+    }
+    let explicit_revision = input.source_version.is_some() || input.instructions.is_some();
+    let mut snapshot = parse(&p.specification)?;
+    if let Some(instructions) = input.instructions {
+        snapshot["professional_instructions"] =
+            json!(addresses::clean(&instructions, 1000, false)?);
+    }
+    let source = input.source_version.or(p.active_version);
+    if let Some(version) = input.source_version {
+        let owned: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM studio_versions WHERE id=$1 AND project_id=$2)",
+        )
+        .bind(version)
+        .bind(project)
+        .fetch_one(&mut *tx)
+        .await?;
+        if !owned {
+            return Err(MISSING);
+        }
+    }
     let permitted:bool=sqlx::query_scalar(
         "SELECT enabled AND CASE WHEN $1='professional' THEN professional ELSE $2::uuid IS NOT NULL END FROM studio_settings",
     ).bind(&input.kind).bind(p.active_version).fetch_one(&mut *tx).await?;
@@ -29,9 +55,14 @@ async fn request(
         "INSERT INTO studio_service_requests(id,project_id,kind,version_id,specification)
          VALUES($1,$2,$3,$4,$5::jsonb)
          ON CONFLICT(project_id,kind) WHERE state IN ('requested','assigned','quoted','changes') DO NOTHING RETURNING id",
-    ).bind(id).bind(project).bind(&input.kind).bind(p.active_version).bind(p.specification).fetch_optional(&mut *tx).await?;
+    ).bind(id).bind(project).bind(&input.kind).bind(source).bind(encode(&snapshot)?).fetch_optional(&mut *tx).await?;
     let result = if let Some(id) = saved {
         id
+    } else if explicit_revision {
+        return Err(Error(
+            StatusCode::CONFLICT,
+            "This project already has an open professional design request",
+        ));
     } else {
         sqlx::query_scalar(
             "SELECT id FROM studio_service_requests WHERE project_id=$1 AND kind=$2

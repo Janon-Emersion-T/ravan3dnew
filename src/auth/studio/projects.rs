@@ -196,6 +196,7 @@ pub(super) async fn detail(
                 FROM studio_versions x JOIN studio_files f ON f.id=x.file_id WHERE x.project_id=p.id) v),'[]'),
             'requests',coalesce((SELECT jsonb_agg(r ORDER BY r.created_at DESC) FROM (
                 SELECT s.id,s.kind,s.state,s.version_id,s.created_at,
+                       s.specification->>'professional_instructions' AS professional_instructions,
                        CASE WHEN $2::uuid IS NULL THEN s.assigned_to END AS assigned_to,
                        CASE WHEN $2::uuid IS NULL THEN s.private_note END AS private_note,
                        (SELECT jsonb_build_object(

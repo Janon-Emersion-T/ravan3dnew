@@ -138,6 +138,12 @@ Use PostgreSQL 15 or newer and a disposable PostgreSQL database for tests. Studi
 
 ## Scope boundaries
 
+### Printable text on rectangular solids
+
+Open **Printable text** on an approved GLB version with millimetre dimensions. The built-in dot-matrix lettering supports A–Z, digits, spaces and hyphens, up to 16 characters. Set the dot pitch, relief depth and offsets from the centre of the top face. **Preview printable text** generates and displays the actual edited mesh privately. **Save printable version** creates a new version that requires staff review. The source stays available, and neither action uses AI credits.
+
+The local mesher supports raised dots and engraved pockets on axis-aligned rectangular solids. It leaves a minimum 1.5 mm edge margin and a minimum 1.5 mm floor under recessed text. These limits are geometry checks. Use staff and partner manufacturing review to confirm process-specific requirements. For other shapes or lettering, request professional design from the placement panel. The request records the source version and placement instructions.
+
 Automatic generation applies to eligible text projects. Image and multiview jobs require explicit confirmation and the selection of reference views. Archives outside supported model formats, arbitrary mesh edits, external glTF dependencies, additional provider conversions, alternate providers and browser push are outside the current implementation. Human design intake handles unsupported changes. Browser push activation would require HTTPS, service-worker registration, a VAPID key pair protected as application secrets, expiring push subscriptions and explicit user consent.
 
 This implementation does not sell credits, take Stripe payments, grant digital downloads, or calculate actual manufacturing profit. Production verification of the provider contracts requires provisioned provider accounts, an active encrypted key, enabled spending limits and a controlled provider verification window. SMTP delivery requires a real configured mail relay.

@@ -18,7 +18,7 @@ This matrix tracks the numbered consolidated brief. A partially delivered sectio
 | 6. Complete OpenAI design intelligence | External provider verification open | OpenAI Responses validates design specifications and readiness. Staff configure reply locale, per-intake templates and required specification questions. Configurable default and per-project overrides cap design conversation tokens. Local fixtures exercise exact input counting, bounded response requests and concurrency. External provider verification requires configured credentials. |
 | 7. Complete Tripo processing capabilities | Incomplete | Text, single-image and multiview mock contracts are covered. Reviewed-model retopology, texturing and Smart UV use documented Tripo APIs. Smart UV validates the approved input triangle count and returned texture coordinates. Local fixtures verify the processing payload and retopology lifecycle. STL and standalone 3MF conversions verify target dimensions and expose approved downloads. Tripo printability check saves the report against the model and intended size without spending credits. Print repair saves reviewed branches for usable assets and releases reserved credits when Tripo confirms no model and no charge. Further formats, processing operations and external verification remain open. |
 | 8. Expanded model format support | Incomplete | Private GLB, self-contained glTF, binary and ASCII STL, triangular OBJ and core 3MF intake normalize to private GLB. Core 3MF units and build transforms are applied in millimetres. Approved solid geometry dimensioned in millimetres supports scoped STL export. Extended 3MF and other conversions remain open. |
-| 9. Deterministic model customization | Incomplete | Reviewed deterministic dimensional scaling exists. Printable text, logo and arbitrary geometry changes remain open. |
+| 9. Deterministic model customization | Incomplete | Reviewed dimensional scaling, rotation and raised or engraved dot-matrix text on supported rectangular solids are implemented. Logos, additional fonts, additional placements and general geometry edits remain open. |
 | 10. Model version management | Incomplete | Model list, restore and eligible deletion exist. Processing branches from the selected reviewed version. Customers can select any two previewable versions, inspect lineage and compare geometry using paired previews and a measurement table. Customers can start an unreviewed branch from a saved previewable version and keep the original history intact. |
 | 11. Generation allowance system | Incomplete | Free allowances and grants are reserved transactionally. Staff can set free allowance expiry relative to account verification, with individual overrides and independent grant expiry. Additional policy rules remain open. |
 | 12. Individual customer configuration | Incomplete | Staff can read and change individual free allowance amounts and expiry, daily spending cap, daily model job and conversation caps, and jobs per project. Credit grants, suspension and operation-specific credit prices are available. Other service-specific controls remain open. |
@@ -127,6 +127,8 @@ This matrix tracks the numbered consolidated brief. A partially delivered sectio
 
 ## Resume order
 
+- Prioritize Custom 3D Studio. Next, extend the validated relief mesher to bounded customer-supplied logo masks with private preview and source-linked professional fallback. General payment infrastructure remains paused during the Studio phase.
+
 - Implement configurable payment eligibility and audited manual partial settlements. Lock the order when recording each verified payment, cap receipts at the outstanding balance, and update aging and fulfillment only from verified amounts. Use payment eligibility to extend mixed digital orders to collection. Add per-category provider tax verification for mixed delivery with configured sandbox credentials. Continue with refund requests and dispute tracking.
 - Verify subscription refund initiation and event delivery externally when Stripe sandbox credentials and the webhook endpoint are configured.
 - Add other documented Tripo processing operations with validated outputs.
@@ -157,6 +159,23 @@ Migration 0072 passed all 50 Rust tests with PostgreSQL 18. Local signed HTTP fi
 Migration 0073 passed the 50 Rust tests and local signed HTTP smoke for professional design, digital, credit and membership pricing. The pricing forms passed JavaScript syntax checks.
 
 Migration 0074 passed 50 Rust tests and local signed HTTP fixtures covering private and public digital sales, publication rights, buyer access, withdrawal, replay, download limits and refunds. Existing desktop and mobile Edge smoke passed.
+
+## Custom 3D Studio completion
+
+| Requirement | Status and remaining work |
+| --- | --- |
+| Creation methods and dashboard | Text, single image, multiview, model upload, catalog modification, and professional intake share saved projects and version history. Full acceptance for each method and dashboard consolidation remain open. |
+| Assistant, generation and controls | Design specifications, configurable instructions, model selection, credits, budgets, consent and asynchronous jobs are implemented in the existing Studio. Additional readiness, operation-specific auto-generation coverage and failure notifications remain open. Live credentials and provider verification are external. |
+| Tripo processing and file formats | Existing retopology, texturing, Smart UV, analysis, repair and STL/standalone 3MF conversion remain available as configured. GLB, embedded glTF, STL, triangular OBJ and supported 3MF intake are implemented. Additional documented operations and reliably supported formats need evaluation. |
+| Viewer and versions | Existing orbit, view controls, projections, bounds and side-by-side comparison remain available. Independent preview settings, remaining responsive checks, version descriptions and retention coverage are open. |
+| Deterministic geometry | Reviewed version scaling and quarter-turn rotation are implemented. Other affine edits, unit handling and general solid operations remain open. Unsupported edits can be referred to professional design. |
+| Printable text and logos | Local 5×7 raised and engraved dot-matrix text supports 16 characters and adjustable pitch, depth and placement on approved millimetre rectangular solids. Physical geometry, GLB preview and immutable saves use the existing review gates. Non-planar targets, customer fonts, logo inputs and general CSG remain unsupported by this mesher. Professional design accepts a source version and placement instructions. |
+| Materials, colors, finishes and pricing | Existing estimate, centralized pricing and partner capability configuration remain available. Central material profiles, swatch and finish availability, compatibility validation and associated premiums remain open. |
+| Manufacturing preparation and partners | Existing local mesh diagnostics, slicer fixtures, partner quotations, assignments, progress, quality and dispatch remain available. General wall analysis, shared catalog/Studio estimates, additional capability matching and live slicer or partner integration verification remain open. |
+| Professional design and notifications | Staff assignment, fees, customer requests and model review remain available. Revision exchange, final customer approval, and missing Studio and administrative notifications remain open. |
+| Safety, security and acceptance | Preserve private assets, provider budgets, mandatory reviews and version lineage. Verify the remaining mock scenarios and resource/security limits as each feature is added. Raw material inventory and internal printer management are intentionally excluded. |
+
+Printable text passed 51 Rust tests, the authenticated HTTP suite, and desktop/mobile Edge smoke. The geometry fixture measured added and removed material, checked closed edges and verified STL export. The HTTP fixture checked private preview, stale revisions, source lineage, staff approval and the professional handoff. All 78 migrations remain applicable.
 
 ## End-to-end acceptance
 

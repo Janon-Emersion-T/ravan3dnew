@@ -184,6 +184,7 @@ async function openProject(item){
     }
     for(const req of project.requests){
         const block=node('article');block.append(node('h3',title(req.kind)),node('p',req.state));
+        if(req.professional_instructions)block.append(node('p',req.professional_instructions));
         if(req.quote)block.append(node('p',money(req.quote.amount_cents)+' · '+req.quote.note));
         if(['requested','assigned','changes'].includes(req.state))block.append(quickForm([
             ['staff_id','text'],['note','textarea'],

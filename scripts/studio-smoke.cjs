@@ -89,7 +89,7 @@ const mesh = Buffer.from([
 ].join('\n'));
 
 
-async function chromium(customer, staff, project, partner, manufacturingOrder, operator, service, paidOrder, subscriber, deliverySources, stockItem) {
+async function chromium(customer, staff, project, partner, manufacturingOrder, operator, service, paidOrder, subscriber, deliverySources, stockItem, reliefProject) {
     const debug = new URL(process.env.STUDIO_SMOKE_BROWSER);
     assert.equal(debug.hostname, '127.0.0.1');
     const opened=await fetch(new URL('/json/new?about:blank',debug),{method:'PUT'});
@@ -174,6 +174,19 @@ async function chromium(customer, staff, project, partner, manufacturingOrder, o
                 await call('/api/cart/items/'+stockItem,{cookie:customer.cookie,method:'PUT',body:{quantity:0},status:204});
             }
         }
+        await cdp('Emulation.clearDeviceMetricsOverride');
+        await cdp('Page.navigate',{url:app.origin+'/studio/?project='+reliefProject.project});
+        await waitFor("document.getElementById('project-title')?.textContent === 'Fixture printable text'");
+        await waitFor("[...document.querySelectorAll('#versions summary')].some(item=>item.textContent==='Printable text')");
+        await cdp('Emulation.setDeviceMetricsOverride',{width:390,height:844,deviceScaleFactor:1,mobile:true});
+        await evaluate(`(()=>{
+            const panel=document.querySelector('[data-printable-version="${reliefProject.version}"]');
+            panel.open=true;
+            panel.querySelector('input[type=text]').value='A1';
+            panel.querySelector('form').requestSubmit();
+        })()`);
+        await waitFor("document.getElementById('model-status')?.textContent.startsWith('Printable text geometry preview') && document.querySelector('#viewer canvas')");
+        await waitFor('document.documentElement.scrollWidth <= 390');
         await cdp('Emulation.clearDeviceMetricsOverride');
         await cdp('Page.navigate', { url: app.origin + '/studio/?project=' + project });
         await waitFor("document.getElementById('project-title')?.textContent === 'Desk tray smoke'");
@@ -1860,6 +1873,45 @@ async function studioServiceSales(customer,stranger,staff,request,project,versio
     console.log('Digital sales smoke passed for payment gating, ownership, concurrent download cap and refund revocation.');
 }
 
+async function printablePersonalization(customer,stranger,staff){
+    const cookie=customer.cookie;
+    const project=(await call('/api/studio/projects',{cookie,method:'POST',body:{title:'Fixture printable text',method:'upload'}})).result.id;
+    const path='/api/studio/projects/'+project;
+    const points=[[0,0,0],[60,0,0],[60,0,35],[0,0,35],[0,8,0],[60,8,0],[60,8,35],[0,8,35]];
+    const quads=[[0,1,2,3],[4,7,6,5],[0,4,5,1],[1,5,6,2],[2,6,7,3],[3,7,4,0]];
+    const facets=quads.flatMap(([a,b,c,d])=>[[a,b,c],[a,c,d]].flatMap(face=>[
+        'facet normal 0 0 0','outer loop',...face.map(i=>'vertex '+points[i].join(' ')),'endloop','endfacet',
+    ]));
+    const source=(await call(path+'/files',{cookie,method:'PUT',file:{name:'box.stl',bytes:Buffer.from(['solid box',...facets,'endsolid box'].join('\n'))}})).result.version;
+    const approve=version=>call('/api/admin/studio/projects/'+project+'/versions/'+version+'/review',{cookie:staff.cookie,method:'POST',status:204,body:{decision:'approved',note:'Verified box fixture.'}});
+    await approve(source);
+    const scaled=(await call(path+'/versions/'+source+'/resize',{cookie,method:'POST',body:{width_mm:60,height_mm:8,depth_mm:35}})).result.version;
+    await approve(scaled);
+    const before=(await call(path,{cookie})).result;
+    const endpoint=path+'/versions/'+scaled+'/personalize';
+    const body={revision:before.revision,text:'A1',relief:'raised',pixel_pitch_mm:2,depth_mm:1,offset_x_mm:0,offset_z_mm:0};
+    await call(endpoint,{cookie:stranger.cookie,method:'POST',body,status:404});
+    await call(endpoint,{cookie,method:'POST',body:{...body,offset_x_mm:100},status:422});
+    assert.ok((await call(endpoint,{cookie,method:'POST',body:{...body,preview_only:true}})).result.startsWith('glTF'));
+    assert.equal((await call(path,{cookie})).result.revision,before.revision);
+    const saved=(await call(endpoint,{cookie,method:'POST',body})).result.version;
+    const after=(await call(path,{cookie})).result;
+    const shaped=after.versions.find(version=>version.id===saved);
+    assert.equal(shaped.parent_id,scaled);
+    assert.deepEqual(shaped.geometry.dimensions,[60,9,35]);
+    assert.equal(shaped.geometry.closed_edges,true);
+    assert.equal(shaped.review,null);
+    await call(endpoint,{cookie,method:'POST',body,status:409});
+    await call(path+'/files/'+shaped.file_id,{cookie,status:404});
+    await approve(saved);
+    await call(path+'/files/'+shaped.file_id,{cookie});
+    await call(path+'/services',{cookie,method:'POST',body:{kind:'professional',source_version:scaled,instructions:'Place a logo on the curved attachment.'}});
+    const requests=(await call(path,{cookie})).result.requests;
+    assert.ok(requests.some(request=>request.version_id===scaled && request.professional_instructions==='Place a logo on the curved attachment.'));
+    console.log('Printable text passed for private geometry previews, physical dimensions, revision conflicts and review gating.');
+    return {project,version:scaled};
+}
+
 async function recoveryAccount(user) {
     await call('/api/auth/forgot', { method: 'POST', body: { email: user.email }, status: 202 });
     const message = sql("SELECT body FROM email_outbox WHERE recipient='" + user.email
@@ -2220,6 +2272,7 @@ async function main() {
     await call('/api/studio/projects/' + disposable.id + '/state', { cookie, method: 'PATCH', status: 204, body: { state: 'deleted' } });
     await call('/api/studio/projects/' + disposable.id, { cookie, status: 404 });
     await call('/api/studio/notifications', { cookie });
+    const reliefProject=await printablePersonalization(customer,stranger,staff);
     if (process.env.STUDIO_SMOKE_BROWSER) {
         const browserQuote=randomUUID();
         await call('/api/catalog/customization/'+product+'/requests/'+browserQuote,{cookie,method:'POST',status:204,
@@ -2227,7 +2280,7 @@ async function main() {
         await call('/api/admin/customization/requests/'+customer.id+'/'+browserQuote,{cookie:admin,method:'POST',status:204,
             body:{quoted_cents:10000,note:'Fixture saved offer',validity_days:14}});
         await chromium(customer, staff, created.id, partner, manufacturingOrder, portalRun?.operator, request.id, customOrder.id, stranger,
-            [{customization:browserQuote},{manufacturing:shippingQuote.id}],stockItem);
+            [{customization:browserQuote},{manufacturing:shippingQuote.id}],stockItem,reliefProject);
     }
     if(portalRun)await quotedReassignmentSmoke(customer,staff,portalRun,order.id,otherPartner);
     const beforeBranch=(await call(path,{cookie})).result;

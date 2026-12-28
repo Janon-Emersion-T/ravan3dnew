@@ -326,6 +326,54 @@ function orientationForm(project,version){
     return panel;
 }
 
+function printableTextForm(project, version){
+    const panel=node('details');
+    panel.dataset.printableVersion=version.id;
+    panel.append(node('summary','Printable text'));
+    const form=node('form');
+    const [textLabel,text]=input('Text (A–Z, 0–9, spaces and hyphens)','text',{required:true,maxLength:16});
+    const [reliefLabel,relief]=input('Relief','select');
+    relief.replaceChildren(new Option('Raised dots','raised'),new Option('Engraved dots','recessed'));
+    const [sizeLabel,size]=input('Dot pitch (mm)','number',{min:2,max:15,step:0.1,value:2,required:true});
+    const [depthLabel,depth]=input('Relief depth (mm)','number',{min:0.6,max:5,step:0.1,value:1,required:true});
+    const [xLabel,x]=input('Width offset from centre (mm)','number',{step:0.1,value:0,required:true});
+    const [zLabel,z]=input('Depth offset from centre (mm)','number',{step:0.1,value:0,required:true});
+    const endpoint=path(project.id,'/versions/'+version.id+'/personalize');
+    const values=()=>({revision:project.revision,text:text.value,relief:relief.value,
+        pixel_pitch_mm:Number(size.value),depth_mm:Number(depth.value),offset_x_mm:Number(x.value),offset_z_mm:Number(z.value)});
+    const save=button('Save printable version',async()=>{
+        if(editDirty)throw new Error('Save the project specification before editing geometry.');
+        await api(endpoint,{method:'POST',body:values()});
+        await refresh();
+        show('Printable text version created for review.');
+    });
+    save.disabled=true;
+    form.oninput=()=>{save.disabled=true;};
+    formAction(form,async()=>{
+        if(editDirty)throw new Error('Save the project specification before editing geometry.');
+        save.disabled=true;
+        const placement=values();
+        const response=await fetch(endpoint,{method:'POST',cache:'no-store',headers:{'Content-Type':'application/json'},
+            body:JSON.stringify({...placement,preview_only:true})});
+        if(!response.ok)throw new Error((await response.json()).error);
+        const url=URL.createObjectURL(await response.blob());
+        try {await preview(url,'Printable text geometry preview. Save to create a version.');}
+        finally {URL.revokeObjectURL(url);}
+        save.disabled=JSON.stringify(placement)!==JSON.stringify(values());
+    });
+    form.append(textLabel,reliefLabel,sizeLabel,depthLabel,xLabel,zLabel,node('button','Preview printable text'),save);
+    panel.append(node('p','Dot-matrix text is supported on the top of an approved rectangular solid measured in millimetres.'),form);
+    if(config.professional)panel.append(button('Request professional design for this placement',async()=>{
+        if(!form.reportValidity())return;
+        if(editDirty)throw new Error('Save the project specification before requesting professional design.');
+        await api(path(project.id,'/services'),{method:'POST',body:{kind:'professional',source_version:version.id,
+            instructions:`Printable ${relief.value} text: ${text.value}. Dot pitch ${size.value} mm, depth ${depth.value} mm. Width offset ${x.value} mm, depth offset ${z.value} mm.`}});
+        await refresh();
+        show('Professional design request submitted.');
+    }));
+    return panel;
+}
+
 function versionLabel(project,version){
     const number=project.versions.length-project.versions.indexOf(version);
     const suffix=version.id===project.active_version?' (current)':'';
@@ -445,6 +493,7 @@ function versions(project){
             const panel=processingForm(project,version);
             if(panel)entry.append(panel);
             entry.append(orientationForm(project,version));
+            entry.append(printableTextForm(project,version));
         }
         if(version.can_preview) entry.append(button('Preview',async()=>{
             await preview(path(project.id,'/files/'+version.file_id),
