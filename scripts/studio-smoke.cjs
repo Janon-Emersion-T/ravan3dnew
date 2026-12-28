@@ -2014,6 +2014,69 @@ async function studioServiceSales(customer,stranger,staff,request,project,versio
     console.log('Digital sales smoke passed for payment gating, ownership, concurrent download cap and refund revocation.');
 }
 
+async function curvedPersonalization(customer,stranger,staff){
+    const cookie=customer.cookie;
+    const radius=20, height=40, segments=64;
+    const rows=[];
+    for(const z of [-height/2,height/2]){
+        for(let i=0;i<segments;i++){
+            const angle=i*2*Math.PI/segments;
+            rows.push('v '+[radius*Math.cos(angle),radius*Math.sin(angle),z].join(' '));
+        }
+    }
+    for(let i=0;i<segments;i++){
+        const j=(i+1)%segments;
+        rows.push('f '+[i+1,j+1,segments+i+1].join(' '),'f '+[j+1,segments+j+1,segments+i+1].join(' '));
+    }
+    for(let i=1;i<segments-1;i++){
+        rows.push('f '+[1,i+2,i+1].join(' '),'f '+[segments+1,segments+i+1,segments+i+2].join(' '));
+    }
+    const project=(await call('/api/studio/projects',{cookie,method:'POST',body:{method:'upload',title:'Fixture cylinder relief'}})).result.id;
+    const path='/api/studio/projects/'+project;
+    const model=(await call(path+'/files',{cookie,method:'PUT',file:{name:'cylinder.obj',bytes:Buffer.from(rows.join('\n'))}})).result;
+    const admin='/api/admin/studio/projects/'+project+'/versions/';
+    const approve=id=>call(admin+id+'/review',{cookie:staff.cookie,method:'POST',status:204,
+        body:{decision:'approved',note:'Fixture cylindrical solidity'}});
+    await approve(model.version);
+    const version=(await call(path+'/versions/'+model.version+'/resize',{cookie,method:'POST',body:{
+        width_mm:40,height_mm:40,depth_mm:40
+    }})).result.version;
+    await approve(version);
+    const read=async()=>(await call(path,{cookie})).result;
+    const before=await read();
+    const bounds=before.versions.find(row=>row.id===version).geometry;
+    const angle=Math.PI/segments;
+    const outward_normal=[Math.cos(angle),Math.sin(angle),0];
+    const point_mm=outward_normal.map(value=>value*radius*Math.cos(angle));
+    const surface={point_mm,outward_normal,rotation_deg:17};
+    const base={revision:before.revision,relief:'raised',pixel_pitch_mm:2,depth_mm:1,offset_x_mm:0,offset_z_mm:0,surface};
+    const logo=path+'/versions/'+version+'/personalize-logo';
+    const artwork={...base,relief:'recessed',quarter_turns:0,rights_confirmed:true,png_base64:logoPng};
+    await call(logo,{cookie:stranger.cookie,method:'POST',body:artwork,status:404});
+    const result=(await call(logo,{cookie,method:'POST',body:{...artwork,preview_only:true}}));
+    assert.ok(result.result.startsWith('glTF'));
+    assert.equal((await read()).revision,before.revision);
+    const child=(await call(logo,{cookie,method:'POST',body:artwork})).result.version;
+    const preview=await read();
+    const saved=preview.versions.find(row=>row.id===child);
+    assert.equal(saved.parent_id,version);
+    assert.equal(saved.geometry.closed_edges,true);
+    assert.ok(saved.geometry.solid_volume<bounds.solid_volume);
+    assert.equal(saved.review,null);
+    await call(path+'/files/'+saved.file_id,{cookie,status:404});
+    await approve(child);
+    const planar=path+'/versions/'+version+'/personalize';
+    await call(planar,{cookie,method:'POST',status:422,body:{...base,revision:preview.revision,text:'I',preview_only:true,
+        surface:{...surface,point_mm:[...point_mm.slice(0,2),19.5]}}});
+    const lettering=(await call(planar,{cookie,method:'POST',body:{...base,revision:preview.revision,text:'I',surface:{...surface,rotation_deg:0}}})).result.version;
+    const raised=(await read()).versions.find(row=>row.id===lettering);
+    assert.equal(raised.geometry.closed_edges,true);
+    assert.ok(raised.geometry.solid_volume>bounds.solid_volume);
+    await approve(lettering);
+    console.log('Cylinder relief passed private preview, text and logo volume, review gating and end clearance.');
+    return {project,version,lettering};
+}
+
 async function printablePersonalization(customer,stranger,staff){
     const cookie=customer.cookie;
     const project=(await call('/api/studio/projects',{cookie,method:'POST',body:{title:'Fixture printable text',method:'upload'}})).result.id;
@@ -2322,7 +2385,7 @@ async function printablePersonalization(customer,stranger,staff){
 
     console.log('Manufacturing options passed for palette validation, separate premiums, partner listings and frozen quotation choices.');
     console.log('Printable text, logos and local model editing passed for private geometry, contour extraction, measured output and review gating.');
-    return {project,version:scaled,font:fixtureFont,manufacturingVersion:extracted,profile:profile.id,swatches,material};
+    return {project,version:scaled,font:fixtureFont,manufacturingVersion:extracted,profile:profile.id,swatches,material,cut};
 }
 
 async function recoveryAccount(user) {
@@ -2881,6 +2944,7 @@ async function main() {
     await call('/api/studio/projects/' + disposable.id, { cookie, status: 404 });
     await call('/api/studio/notifications', { cookie });
     const reliefProject=await printablePersonalization(customer,stranger,staff);
+    const curved=await curvedPersonalization(customer,stranger,staff);
     if (process.env.STUDIO_SMOKE_BROWSER) {
         const browserQuote=randomUUID();
         await call('/api/catalog/customization/'+product+'/requests/'+browserQuote,{cookie,method:'POST',status:204,
@@ -2987,6 +3051,26 @@ async function main() {
             sql("UPDATE studio_materials SET infill_percent=21 WHERE name='"+reliefProject.material+"'");
             assert.equal((await call(estimateUrl,{cookie})).result.basis,'formula');
             console.log('Shared estimator passed operational result selection and formula fallback.');
+            for(const [label,projectId,versionId] of [
+                ['cylinder',curved.project,curved.version],
+                ['raised cylinder',curved.project,curved.lettering],
+                ['drilled solid',reliefProject.project,reliefProject.cut],
+                ['extracted component',reliefProject.project,reliefProject.manufacturingVersion],
+            ]){
+                const job={id:randomUUID(),profile:body.id,profile_revision:1};
+                const base='/api/admin/studio/projects/'+projectId;
+                await call(base+'/versions/'+versionId+'/slices',{cookie:admin,method:'POST',body:job});
+                let sliced;
+                for(let poll=0;poll<150;poll++){
+                    sliced=(await call(base+'/slices',{cookie:admin})).result.find(row=>row.id===job.id);
+                    if(sliced&&['complete','failed'].includes(sliced.status))break;
+                    await new Promise(resolve=>setTimeout(resolve,300));
+                }
+                assert.equal(sliced?.status,'complete',label+' '+JSON.stringify(sliced));
+                assert.equal(sliced.profile_revision,1);
+                assert.ok(sliced.seconds>0&&sliced.material_mg>0);
+                console.log('PrusaSlicer '+label+': '+sliced.seconds+' seconds, '+sliced.material_mg+' mg.');
+            }
         }else{
             assert.equal(record.seconds,4812);
             assert.equal(record.material_mg,12346);

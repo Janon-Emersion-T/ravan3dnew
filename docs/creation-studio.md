@@ -148,6 +148,10 @@ Studio reviewers can issue an additional revision quotation under the existing p
 
 ## Scope boundaries
 
+### Supported cylinder-side personalization
+
+Use surface placement to wrap printable text or a logo onto a supported regular cylinder. The geometry worker verifies that the source is an axis-aligned solid cylinder with matching cap rings. It bounds the wrap width, checks end and backing clearance, and verifies the added or removed material. Raised relief and engraving use the same private preview and reviewed new-version workflow as planar relief. Tilted cylinder sides, tapered cylinders, curved shells, and arbitrary convex or concave surfaces remain review-assisted. If a placement fails, use the professional design option to send the selected source model and placement details.
+
 ### Manufacturing estimates
 
 Catalog customization and Studio use the same estimation module. Catalog customization uses the configured reference weight, duration, and retail price scaled to the requested dimensions. The catalog preview file is not assumed to be manufacturing geometry. Studio uses mesh volume, surface area, material parameters, and the selected options. Versions normalized to millimetres supply their physical bounds. Other versions need target dimensions.

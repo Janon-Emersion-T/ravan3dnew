@@ -668,7 +668,7 @@ function printableReliefForm(project, version, logo=false){
     surfaceMode.add(new Option('Rectangular solid top','rectangular'));
     const supportsSurface=version.geometry?.coordinate_units==='mm' && version.geometry?.solid_volume &&
         version.geometry?.triangles<=4000;
-    if(supportsSurface)surfaceMode.add(new Option('Pick a flat face','surface'));
+    if(supportsSurface)surfaceMode.add(new Option('Pick a face or supported cylinder side','surface'));
     if(!logo&&supportsSurface)for(const item of printFonts)font.add(new Option(item.label,item.id));
     fontLabel.hidden=font.options.length===1;
     logoModeLabel.hidden=!supportsSurface;
@@ -679,7 +679,7 @@ function printableReliefForm(project, version, logo=false){
     let surface;
     const pick=button('Open model to pick a surface',async()=>{
         const viewer=await preview(path(project.id,'/files/'+version.file_id),
-            'Click or tap a flat face to position the '+subject+'. Drag to rotate.',version.id);
+            'Click or tap a flat face or supported cylinder side to position the '+subject+'. Drag to rotate.',version.id);
         if(!viewer)return;
         $('viewer').scrollIntoView({block:'center',behavior:'instant'});
         viewer.pickSurface((point_mm,outward_normal)=>{
@@ -742,7 +742,7 @@ function printableReliefForm(project, version, logo=false){
     formAction(form,async()=>{
         if(editDirty)throw new Error('Save the project specification before editing geometry.');
         save.disabled=true;
-        if(surfaceMode.value==='surface'&&!surface)throw new Error('Pick a flat face before previewing.');
+        if(surfaceMode.value==='surface'&&!surface)throw new Error('Pick a flat face or supported cylinder side before previewing.');
         const placement=values();
         const artwork=file.files[0];
         const previewEndpoint=endpoint();
@@ -770,7 +770,7 @@ function printableReliefForm(project, version, logo=false){
         [fontLabel,textLabel,...vectorFields.map(([label])=>label)]),reliefLabel,sizeLabel,depthLabel,
         surfaceLabel,xLabel,zLabel,angleLabel,pick,selection,
         node('button','Preview printable '+subject),save);
-    panel.append(node('p',logo?'Use black artwork on a white or transparent PNG up to 24 × 24 pixels.':'Dot-matrix text is supported on the top of an approved rectangular solid measured in millimetres.'),form);
+    panel.append(node('p',logo?'Use black artwork on a white or transparent PNG up to 24 × 24 pixels.':'Choose a supported surface on an approved model measured in millimetres, then preview the printable text.'),form);
     if(config.professional)panel.append(button('Request professional design for this placement',async()=>{
         if(!form.reportValidity())return;
         if(editDirty)throw new Error('Save the project specification before requesting professional design.');

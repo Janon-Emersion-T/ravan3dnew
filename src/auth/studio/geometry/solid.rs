@@ -244,6 +244,17 @@ fn calculate(bytes: &[u8], work: impl Into<Work>) -> Result<Vec<u8>> {
     {
         return Err(REJECTED);
     }
+    let bytes = encode_solid(&result)?;
+    let (_, geometry) = checked(&bytes, MAX_RESULT_FACES)?;
+    if (geometry.solid_volume.ok_or(REJECTED)? - result.volume()).abs()
+        > (result.volume() * 1e-5).max(1e-5)
+    {
+        return Err(REJECTED);
+    }
+    Ok(bytes)
+}
+
+fn encode_solid(result: &Manifold) -> Result<Vec<u8>> {
     let output = result.get_mesh_gl64(-1);
     let positions = output
         .vert_properties
@@ -262,14 +273,7 @@ fn calculate(bytes: &[u8], work: impl Into<Work>) -> Result<Vec<u8>> {
             })
         })
         .collect();
-    let bytes = encode_glb(&triangles)?;
-    let (_, geometry) = checked(&bytes, MAX_RESULT_FACES)?;
-    if (geometry.solid_volume.ok_or(REJECTED)? - result.volume()).abs()
-        > (result.volume() * 1e-5).max(1e-5)
-    {
-        return Err(REJECTED);
-    }
-    Ok(bytes)
+    encode_glb(&triangles)
 }
 
 pub(crate) fn worker() -> io::Result<()> {
@@ -595,13 +599,66 @@ mod tests {
             assert!((geometry.solid_volume.unwrap() - before - change).abs() < 1e-4);
         }
         assert!(calculate(&bytes, surface([0., 0., 0.], normal, true)).is_err());
-        let side = glb_fixture(&base);
-        let a = std::f64::consts::PI / 64.;
-        let side_normal = [a.cos(), a.sin(), 0.];
-        let side_center = side_normal.map(|x| x * 12. * a.cos());
-        assert!(calculate(&side, surface(side_center, side_normal, false)).is_err());
         let thin = glb_fixture(&Manifold::cylinder_centered(2., 12., 12., 64, true));
         assert!(calculate(&thin, surface([0., 0., 1.], [0., 0., 1.], false)).is_err());
+    }
+
+    #[test]
+    fn wraps_closed_contours_on_regular_cylinder_sides() {
+        let model = Manifold::cylinder_centered(30., 16., 16., 64, true);
+        let bytes = glb_fixture(&model);
+        let (_, before) = checked(&bytes, MAX_SOURCE_FACES).unwrap();
+        let angle = std::f64::consts::PI / 64.;
+        let normal = [angle.cos(), angle.sin(), 0.];
+        let point = normal.map(|value| value * 16. * angle.cos());
+        let rings = vec![
+            vec![[-3., -2.], [3., -2.], [3., 2.], [-3., 2.]],
+            vec![[-1., -1.], [-1., 1.], [1., 1.], [1., -1.]],
+        ];
+        let work = |center, raised| {
+            Work::Contours(surface::ContourEdit {
+                placement: serde_json::from_value(json!({
+                    "point_mm": center, "outward_normal": normal, "rotation_deg": 17.
+                }))
+                .unwrap(),
+                depth: 1.,
+                raised,
+                rings: rings.clone(),
+            })
+        };
+        for raised in [true, false] {
+            let output = calculate(&bytes, work(point, raised)).unwrap();
+            let (_, after) = checked(&output, MAX_RESULT_FACES).unwrap();
+            assert!(after.closed_edges);
+            assert!(binary_stl_in_mm(&output).is_ok());
+            let change = after.solid_volume.unwrap() - before.solid_volume.unwrap();
+            assert!(if raised {
+                (15. ..25.).contains(&change)
+            } else {
+                (-25. ..-15.).contains(&change)
+            });
+        }
+        let mut near_edge = point;
+        near_edge[2] = 14.5;
+        assert!(calculate(&bytes, work(near_edge, false)).is_err());
+        let model = Manifold::cylinder_centered(40., 20., 20., 64, true);
+        let bytes = glb_fixture(&model);
+        let mask = [31_u8, 4, 4, 4, 4, 4, 31]
+            .map(|line| (0..5).map(|col| line & (1 << (4 - col)) != 0).collect())
+            .to_vec();
+        let dot = Work::Surface(surface::SurfaceEdit {
+            placement: serde_json::from_value(json!({
+                "point_mm":normal.map(|value|value*20.*angle.cos()),
+                "outward_normal":normal,"rotation_deg":17.
+            }))
+            .unwrap(),
+            raised: true,
+            pitch: 2.,
+            depth: 1.,
+            mask,
+        });
+        let output = calculate(&bytes, dot).unwrap();
+        assert!(binary_stl_in_mm(&output).is_ok());
     }
 
     #[test]

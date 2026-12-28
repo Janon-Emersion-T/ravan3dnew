@@ -2,6 +2,8 @@ use super::*;
 use manifold_rust::linalg::{Mat3x4, Vec2, cross, dot, length};
 use manifold_rust::{cross_section::CrossSection, types::Polygons};
 
+mod cylinder;
+
 #[derive(Clone, Copy, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(in crate::auth::studio) struct Placement {
@@ -203,12 +205,7 @@ fn modify(
     depth: f64,
     artwork: Artwork,
 ) -> Result<(Manifold, f64)> {
-    let Artwork {
-        polygons,
-        width,
-        height,
-        ..
-    } = artwork;
+    let Artwork { width, height, .. } = &artwork;
     // Require a picked point on a real outward-facing triangle.
     let frame = placement.frame()?;
     let coords = |[x, y, z]: Point| Vec3::new(x, y, z);
@@ -244,12 +241,12 @@ fn modify(
         || (full.volume() - interior.volume()).abs() > interior.volume() * 1e-8
         || clear.volume().abs() > 1e-6
     {
-        return Err(REJECTED);
+        return cylinder::modify(source, triangles, placement, raised, depth, artwork);
     }
 
     let overlap = 0.1;
     let start = if raised { -overlap } else { -depth };
-    let tool = Manifold::extrude(&polygons, depth + overlap, 0, 0., Vec2::new(1., 1.))
+    let tool = Manifold::extrude(&artwork.polygons, depth + overlap, 0, 0., Vec2::new(1., 1.))
         .translate(Vec3::new(0., 0., start))
         .transform(&frame);
     if !positive(&tool) {
