@@ -41,6 +41,21 @@
                 <button type="button" id="previous" disabled>Previous page</button>
                 <button type="button" id="next" disabled>Next page</button>
             </section>
+            <section><h2>Profitability</h2>
+                <form id="profit-filters">
+                    <label>From (UTC)<input name="start" type="date" required></label>
+                    <label>Through (UTC)<input name="end" type="date" required></label>
+                    <label>Group by<select name="group"><option value="order">Order</option><option value="product">Product</option>
+                        <option value="variant">Variant</option><option value="customer">Customer</option><option value="service">Service</option></select></label>
+                    <label>Group ID or service<input name="dimension"></label>
+                    <label>Customer ID<input name="customer"></label>
+                    <button>Load profitability</button><button type="button" id="profit-download" disabled>Export CSV</button>
+                </form>
+                <div id="profit" class="financial-table"></div>
+                <button type="button" id="profit-previous" disabled>Previous page</button>
+                <button type="button" id="profit-next" disabled>Next page</button>
+                <h3>Unallocated project costs</h3><div id="unallocated" class="financial-table"></div>
+            </section>
             <section><h2>Shared project expenses</h2>
                 <form id="shared-project"><label>Project ID<input name="project" required></label><button>Load project</button></form>
                 <div id="shared-history"></div>

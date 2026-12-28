@@ -77,18 +77,54 @@ function selected() {
 formAction(form, () => load(selected(), 0));
 $('previous').addEventListener('click', () => load(query, page - 1).catch(error => show(error.message, true)));
 $('next').addEventListener('click', () => load(query, page + 1).catch(error => show(error.message, true)));
-$('download').addEventListener('click', async () => {
+async function downloadCsv(path, filename) {
     try {
-        const response = await fetch(endpoint + '.csv?' + query, { cache: 'no-store' });
+        const response = await fetch(path, { cache: 'no-store' });
         if (!response.ok) throw new Error((await response.json()).error ?? 'Unable to export the report.');
         const url = URL.createObjectURL(await response.blob());
         const link = document.createElement('a');
         link.href = url;
-        link.download = 'financial-activity.csv';
+        link.download = filename;
         link.click();
         setTimeout(() => URL.revokeObjectURL(url), 1000);
     } catch (error) {
         show(error.message, true);
     }
-});
-load(selected(), 0).catch(error => show(error.message, true));
+}
+$('download').addEventListener('click', () => downloadCsv(endpoint + '.csv?' + query, 'financial-activity.csv'));
+
+const profitForm = $('profit-filters');
+const profitEndpoint = endpoint + '/profitability';
+profitForm.elements.start.value = form.elements.start.value;
+profitForm.elements.end.value = today;
+let profitQuery;
+let profitPage = 0;
+async function loadProfit(filters, page) {
+    const params = new URLSearchParams(filters);
+    params.set('page', page);
+    const data = await api(profitEndpoint + '?' + params);
+    const cents = value => value === null ? 'Unknown' : amount(BigInt(value) * 10000n, 'CAD');
+    const margin = value => value === null ? 'Unknown' : value / 100 + '%';
+    table('profit', ['Group', 'Orders', 'Incomplete', 'Missing estimates', 'Net revenue', 'Estimated contribution',
+        'Actual contribution', 'Variance', 'Estimated margin', 'Actual margin', 'Supplier estimate', 'Supplier actual',
+        'Supplier variance', 'Allocated AI'], data.entries.map(row => [
+        labels[row.dimension] ?? row.dimension, row.orders, row.incomplete, row.missing_estimates,
+        cents(row.revenue_cents), cents(row.estimated_cents), cents(row.actual_cents), cents(row.variance_cents),
+        margin(row.estimated_margin_bps), margin(row.actual_margin_bps), cents(row.manufacturing_estimate_cents),
+        cents(row.manufacturing_actual_cents), cents(row.manufacturing_variance_cents), cents(row.allocated_ai_cents)
+    ]));
+    table('unallocated', ['Currency', 'Charges', 'Unresolved', 'Reported cost', 'Converted cost'],
+        data.unallocated.map(row => [row.currency ?? 'Unknown', row.charges, row.unresolved,
+            amount(row.amount_micros, row.currency), cents(row.converted_cents)]));
+    profitPage = page;
+    profitQuery = filters;
+    $('profit-previous').disabled = page === 0;
+    $('profit-next').disabled = !data.more;
+    $('profit-download').disabled = false;
+    show('Profitability page ' + (page + 1));
+}
+formAction(profitForm, () => loadProfit(new URLSearchParams([...new FormData(profitForm)].filter(([, value]) => value)), 0));
+for (const [id, offset] of [['profit-previous', -1], ['profit-next', 1]]) {
+    $(id).onclick = () => loadProfit(profitQuery, profitPage + offset).catch(error => show(error.message, true));
+}
+$('profit-download').onclick = () => downloadCsv(profitEndpoint + '.csv?' + profitQuery, 'profitability.csv');

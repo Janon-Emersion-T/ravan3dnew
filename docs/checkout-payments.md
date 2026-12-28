@@ -123,3 +123,11 @@ Review each category as unknown, confirmed zero, not applicable, or complete wit
 Open **Shared project expenses** in Financial Activity and enter a Studio project ID. Select a settled provider usage record, including a released charge, or enter a professional design invoice against its request. Choose paid project lines to split the converted amount by price. Leave all unchecked to classify the charge as unallocated. A provider charge without an amount or currency remains unresolved. For foreign costs supply the documented CAD rate per source unit, source and effective date. The system rounds once to the nearest cent with halves rounded up before allocating the remainder.
 
 Use the latest snapshot to correct a rate or allocation. Enter the reason and reselect the intended lines. Earlier snapshots remain available for audit. Affected orders require a fresh review. Financial Activity counts provider costs once in the original currency. Design references are unique across project and order expenses.
+
+### Profitability
+
+Select a payment confirmation date range of up to 366 days, a grouping and optional customer or group ID. Service keys include catalog, customized, studio_manufacturing, design, digital and credits. Product and variant reports include lines with the corresponding ID. The CSV covers the entire filtered result up to 10,000 groups.
+
+Net revenue uses the actual paid total less tax and successful refunds, including verified refund tax. The report counts the whole order once when all lines belong to the same group. For mixed groups it only uses line prices when they reconcile to the net order amount without shipping or adjustments. A missing review or unreconciled allocation leaves actual contribution blank. The supplier comparison uses the approved quote including shipping and the approved invoices less credit notes. Settlement payments and credit transfers do not change costs.
+
+The unallocated panel covers the period and customer filter independently of the selected group. A missing conversion leaves its currency total unresolved. Estimates use original Studio manufacturing terms. The variance is actual less estimated.

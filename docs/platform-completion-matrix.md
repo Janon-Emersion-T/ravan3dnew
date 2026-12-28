@@ -61,7 +61,7 @@ This matrix tracks the numbered consolidated brief. A partially delivered sectio
 | 49. Manufacturing cost components | Incomplete | Approved quotes freeze estimated costs. Approved partner invoice charges and credit notes give staff an assignment-level actual expense comparison. Financial Activity attributes approval movements and credit notes to the originating order customer and supplier without duplicating settlements and transfers. Actual packaging and non-partner shipping attribution remain open. |
 | 50. Profitability formulas | Incomplete | The manufacturing pricing snapshot freezes estimated contribution and separates markup from margin. Actual contribution, additional service coverage and report attribution remain open. |
 | 51. Customer pricing transparency | Incomplete | Studio supports audited customer-specific total, basic and detailed estimate visibility with a global fallback. The estimate price is unchanged and private manufacturing costs and margins stay staff-only. Broader per-component policy across commerce services remains open. |
-| 52. Actual profitability | Incomplete | Staff can review order costs as unknown, confirmed zero, not applicable or complete against current evidence. Directed and price-weighted line allocations preserve exact cents and reverse with the source expense. Order contribution excludes tax and uses verified refund tax or remains incomplete. Original partner quote estimates and margins remain available. Shared AI and professional design costs support explicit project line attribution, immutable exchange snapshots and audited corrections. Product, variant, customer, service and order rollups remain open. |
+| 52. Actual profitability | Incomplete | Staff can review order costs as unknown, confirmed zero, not applicable or complete against current evidence. Directed and price-weighted line allocations preserve exact cents and reverse with the source expense. Order contribution excludes tax and uses verified refund tax or remains incomplete. Original partner quote estimates and margins remain available. Shared AI and professional design costs support explicit project line attribution, immutable exchange snapshots and audited corrections. Profitability groups verified sales by product, variant, customer, service and order with cost review checks, estimates, margins, variances and CSV. Partial refunds without a verified tax split and missing line evidence leave contributions incomplete. |
 | 53. Complete professional design workflow | Incomplete | Professional intake, assignment, staff messages, private notes, revisions and quotes exist. Completion and approval extensions remain open. |
 | 54. Professional service configuration | Incomplete | Professional pricing terms and enablement exist. Additional service configuration remains open. |
 | 55. Configurable partner production workflows | Incomplete | Staff can require preparation, post-processing and packaging and control scoped partner updates. Rework, quality review and completion use recorded production transitions. Administrators can require a staff inspection decision per production cycle. Dispatch and delivery stages remain open. |
@@ -80,7 +80,7 @@ This matrix tracks the numbered consolidated brief. A partially delivered sectio
 | 68. Customer account completion | Incomplete | Customer authentication, account, orders, Studio and refund history exist. Remaining account sections remain open. |
 | 69. Customer support and reviews | Incomplete | Support tickets and reviews remain open. |
 | 70. AI usage reporting | Incomplete | Provider request cost and usage reporting exist. Expanded profitability and analytics remain open. |
-| 71. Financial reporting | Incomplete | Financial Activity provides permissioned summaries, pagination and CSV export with date, customer, partner and activity filters. Sources include confirmed orders, recorded membership invoices, successful refunds, promotion discounts, supplier expense movements and reported provider costs by currency. HTTP fixtures verify exact order and refund amounts, supplier totals, transfer exclusion and CSV access. Detailed product profitability, outstanding payment aging, fee attribution and consolidated operating reports remain open. |
+| 71. Financial reporting | Incomplete | Financial Activity provides permissioned summaries, pagination and CSV export with date, customer, partner and activity filters. Sources include confirmed orders, recorded membership invoices, successful refunds, promotion discounts, supplier expense movements and reported provider costs by currency. HTTP fixtures verify exact order and refund amounts, supplier totals, transfer exclusion and CSV access. Outstanding payment aging, fee attribution and consolidated operating reports remain open. |
 | 72. Manufacturing reporting | Incomplete | Track partner performance, turnaround, quality, quoted costs and actual costs. |
 | 73. Administration overview | Incomplete | Existing administration overview retained. Expanded operational and financial overview remains open. |
 | 74. RBAC expansion | Incomplete | Distinct payment configuration, reconciliation and refund permissions added. Remaining RBAC subdivisions remain open. |
@@ -127,12 +127,14 @@ This matrix tracks the numbered consolidated brief. A partially delivered sectio
 
 ## Resume order
 
-- Build product, variant, customer, service and order contribution rollups over verified sales, line allocations and current cost reviews. Then complete customer and partner payment aging and centralized pricing.
+- Complete customer and partner payment aging with configurable periods, disputes and settlement detail. Then extend centralized pricing across remaining checkout and quotation flows.
 - Verify subscription refund initiation and event delivery externally when Stripe sandbox credentials and the webhook endpoint are configured.
 - Add other documented Tripo processing operations with validated outputs.
 - Verify the Stripe Tax journal and reversals against a configured external sandbox. External sandbox verification is independent of remaining application work.
 
 Migration 0070 passed fresh PostgreSQL 18 migration and authenticated HTTP smoke checks for shared expense permissions, concurrent retries, released usage, exchange corrections and exact splits. The 50 Rust tests passed during this batch. Edge desktop and mobile Studio and administrator smoke checks passed on the local fixture.
+
+Migration 0071 moved the order cost evidence query into PostgreSQL for reuse by profitability. The isolated HTTP suite verified all five groupings, access control, CSV and exact order contribution and margin. Desktop and mobile Edge smoke passed.
 
 ## End-to-end acceptance
 

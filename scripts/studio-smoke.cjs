@@ -814,6 +814,19 @@ async function documentSmoke(customer, stranger, staff, order) {
     for (const kind of ['ai','manufacturing','shipping','processing','design','other']) await review(kind, 'not_applicable');
     await review('packaging', 'confirmed_zero');
     assert.equal((await staffReport()).actual_contribution_cents, '899');
+    const day = new Date().toISOString().slice(0,10);
+    const profit = '/api/admin/commerce/financial-activity/profitability';
+    const params = new URLSearchParams({start:day,end:day,group:'order',dimension:order});
+    const profits = async () => (await call(profit+'?'+params,{cookie:staff.cookie})).result.entries[0];
+    await call(profit+'?'+params,{cookie:customer.cookie,status:401});
+    assert.equal((await profits()).actual_cents,'899');
+    assert.equal((await profits()).actual_margin_bps,'10000');
+    const csv = await call(profit+'.csv?'+params,{cookie:staff.cookie});
+    assert.ok(csv.result.includes(order));
+    for (const group of ['service','product','variant','customer']) {
+        const filter = new URLSearchParams({start:day,end:day,group,customer:customer.id});
+        await call(profit+'?'+filter,{cookie:staff.cookie});
+    }
     const refundId = randomUUID();
     await call(documents, { cookie: customer.cookie, method: 'POST', status: 404,
         body: { kind: 'credit_note', refund_id: refundId } });

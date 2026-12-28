@@ -104,7 +104,7 @@ async fn report(
     .fetch_optional(&mut *tx)
     .await?
     .ok_or(MISSING)?;
-    let costs: Vec<Cost> = sqlx::query_as(include_str!("contribution_inputs.sql"))
+    let costs: Vec<Cost> = sqlx::query_as("SELECT * FROM commerce_cost_evidence($1)")
         .bind(order)
         .fetch_all(&mut *tx)
         .await?;
@@ -169,7 +169,7 @@ async fn review(
             Err(CONFLICT)
         };
     }
-    let cost = sqlx::query_as::<_, Cost>(include_str!("contribution_inputs.sql"))
+    let cost = sqlx::query_as::<_, Cost>("SELECT * FROM commerce_cost_evidence($1)")
         .bind(order)
         .fetch_all(&mut *tx)
         .await?
