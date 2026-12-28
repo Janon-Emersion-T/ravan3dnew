@@ -3,6 +3,16 @@ use crate::auth::{customize::collection, studio::services};
 
 pub(super) enum Lines {
     Cart(Vec<checkout::Offer>),
+    Quoted(QuotedLines),
+}
+
+pub(super) struct QuotedLines {
+    source: Quotation,
+    cart: Option<Vec<checkout::Offer>>,
+    quote_promotion: bool,
+}
+
+enum Quotation {
     Customization(Uuid, collection::Quote),
     Studio(Uuid, services::Payable),
 }
@@ -14,20 +24,29 @@ impl Lines {
         selection: &Selection,
         reserve: bool,
     ) -> Result<Self> {
-        match (selection.customization, selection.manufacturing) {
-            (Some(id), None) => Ok(Self::Customization(
-                id,
-                collection::terms(tx, user, id).await?,
-            )),
-            (None, Some(id)) => Ok(Self::Studio(id, services::payable(tx, id, user).await?)),
-            (None, None) if selection.promo_code.is_none() => {
-                if reserve {
-                    checkout::lock_inventory(tx, user).await?;
-                }
-                Ok(Self::Cart(checkout::offers(tx, user).await?))
+        let source = match (selection.customization, selection.manufacturing) {
+            (Some(id), None) => {
+                Quotation::Customization(id, collection::terms(tx, user, id).await?)
             }
-            _ => Err(bad()),
-        }
+            (None, Some(id)) => Quotation::Studio(id, services::payable(tx, id, user).await?),
+            (None, None) if selection.promo_code.is_none() && !selection.include_cart => {
+                return Ok(Self::Cart(cart_items(tx, user, reserve).await?));
+            }
+            _ => return Err(bad()),
+        };
+        let cart = if selection.include_cart {
+            Some(cart_items(tx, user, reserve).await?)
+        } else {
+            None
+        };
+        Ok(Self::Quoted(QuotedLines {
+            source,
+            cart,
+            quote_promotion: selection
+                .promo_code
+                .as_ref()
+                .is_some_and(|code| !code.trim().is_empty()),
+        }))
     }
 
     pub(super) async fn review(
@@ -38,14 +57,17 @@ impl Lines {
         policy: &Policy,
         reserve: bool,
     ) -> Result<(DeliveryQuote, String)> {
-        let code = selection.promo_code.as_deref();
-        let (amount, promotion, parcels, source) = match self {
+        let quoted = match self {
+            Self::Quoted(quoted) => quoted,
             Self::Cart(items) => {
                 let review = quote(tx, user, selection, policy, items, reserve).await?;
                 let hash = version(items, &review)?;
                 return Ok((review, hash));
             }
-            Self::Customization(id, q) => {
+        };
+        let code = selection.promo_code.as_deref();
+        let (mut amount, mut promotion, mut parcels, source) = match &quoted.source {
+            Quotation::Customization(id, q) => {
                 let spec = decode(&q.snapshot)?;
                 let dimensions = spec["dimensions_mm"]
                     .as_array()
@@ -85,7 +107,7 @@ impl Lines {
                     json!({"customization":id,"quote":q}),
                 )
             }
-            Self::Studio(id, q) => {
+            Quotation::Studio(id, q) => {
                 let snapshot = decode(&q.snapshot)?;
                 let spec = &snapshot["specification"];
                 let weight = snapshot["approved_weight_g"]
@@ -112,8 +134,22 @@ impl Lines {
                 )
             }
         };
+        if let Some(items) = &quoted.cart {
+            amount = checked(i128::from(amount) + i128::from(checkout::subtotal(items)?))?;
+            parcels.extend(cart_parcels(items)?);
+            let cart_promotion =
+                promotions::review(tx, user, items, true, reserve && !quoted.quote_promotion)
+                    .await?;
+            if quoted.quote_promotion && cart_promotion.is_some() {
+                return Err(Error(
+                    StatusCode::CONFLICT,
+                    "Remove the cart promotion before applying a quotation promotion",
+                ));
+            }
+            promotion = promotion.or(cart_promotion);
+        }
         let review = calculate(tx, user, selection, policy, amount, promotion, parcels).await?;
-        let hash = version(&source, &review)?;
+        let hash = version(&(source, &quoted.cart, quoted.quote_promotion), &review)?;
         Ok((review, hash))
     }
 
@@ -124,7 +160,6 @@ impl Lines {
         order: Uuid,
         review: &DeliveryQuote,
     ) -> Result<()> {
-        let subtotal = review.subtotal_cents;
         let promo = review.promotion.as_ref();
         match self {
             Self::Cart(items) => {
@@ -132,11 +167,44 @@ impl Lines {
                 checkout::store_lines(tx, user, order, promotions::priced_lines(items, promo))
                     .await?;
             }
-            Self::Customization(id, q) => {
-                collection::store_lines(tx, order, id, &q, subtotal).await?
+            Self::Quoted(quoted) => {
+                let mut subtotal = review.subtotal_cents;
+                if let Some(items) = quoted.cart {
+                    let cart_promo = promo.filter(|_| !quoted.quote_promotion);
+                    subtotal -= checkout::subtotal(&items)?
+                        - cart_promo.map_or(0, |promo| promo.discount_cents);
+                    promotions::record(tx, user, order, promo).await?;
+                    checkout::store_lines(
+                        tx,
+                        user,
+                        order,
+                        promotions::priced_lines(items, cart_promo),
+                    )
+                    .await?;
+                } else {
+                    promotions::record_redemption(tx, user, order, promo).await?;
+                }
+                match quoted.source {
+                    Quotation::Customization(id, q) => {
+                        collection::store_lines(tx, order, id, &q, subtotal).await?
+                    }
+                    Quotation::Studio(id, q) => {
+                        services::store_line(tx, order, id, &q, subtotal).await?
+                    }
+                }
             }
-            Self::Studio(id, q) => services::store_line(tx, order, id, &q, subtotal).await?,
         }
         Ok(())
     }
+}
+
+async fn cart_items(
+    tx: &mut Transaction<'_, Postgres>,
+    user: Uuid,
+    reserve: bool,
+) -> Result<Vec<checkout::Offer>> {
+    if reserve {
+        checkout::lock_inventory(tx, user).await?;
+    }
+    checkout::offers(tx, user).await
 }

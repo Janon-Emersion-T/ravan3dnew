@@ -53,6 +53,7 @@ async fn destination_checkout_freezes_addresses_tax_and_stock(pool: PgPool) {
         customization: None,
         manufacturing: None,
         promo_code: None,
+        include_cart: false,
     };
     let mut tx = pool.begin().await.unwrap();
     let settings = policy(&mut tx).await.unwrap();

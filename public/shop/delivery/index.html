@@ -5,6 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>Quote delivery | Ravan3D</title>
     <link rel="stylesheet" href="/auth/auth.css">
+    <style>#include-cart-label input{display:inline;width:auto}</style>
     <script type="module" src="/shop/delivery/quote.js"></script>
 </head>
 <body>
@@ -17,6 +18,7 @@
         <label>Shipping address<select id="shipping" name="shipping" required></select></label>
         <label>Billing address<select id="billing" name="billing"><option value="">Same as shipping</option></select></label>
         <label>Promotion codes<input name="promo_code" maxlength="168" autocomplete="off"></label>
+        <div id="include-cart-label" hidden><label><input type="checkbox" name="include_cart" value="true"> Include physical items from my cart</label></div>
         <button>Calculate delivery and tax</button>
     </form>
     <section id="review"></section>

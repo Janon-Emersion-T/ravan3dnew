@@ -84,6 +84,8 @@ struct Selection {
     customization: Option<Uuid>,
     manufacturing: Option<Uuid>,
     promo_code: Option<String>,
+    #[serde(default)]
+    include_cart: bool,
 }
 
 #[derive(Deserialize)]
@@ -92,6 +94,15 @@ struct Confirmation {
     quote_version: String,
     #[serde(flatten)]
     selection: Selection,
+}
+
+#[derive(FromRow)]
+struct PreviousOrder {
+    id: Uuid,
+    delivery_method: String,
+    catalog_request_id: Option<Uuid>,
+    studio_quote_id: Option<Uuid>,
+    quote_with_cart: bool,
 }
 
 #[derive(Serialize)]
@@ -109,6 +120,8 @@ struct DeliveryQuote {
     shipping_address: addresses::Address,
     billing_address: addresses::Address,
     currency: &'static str,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    quote_with_cart: bool,
 }
 
 #[derive(Deserialize)]
@@ -225,7 +238,20 @@ async fn quote(
 ) -> Result<DeliveryQuote> {
     let merchandise = checkout::subtotal(items)?;
     let promotion = promotions::review(tx, user, items, true, reserve).await?;
-    let parcels = items
+    calculate(
+        tx,
+        user,
+        choice,
+        policy,
+        merchandise,
+        promotion,
+        cart_parcels(items)?,
+    )
+    .await
+}
+
+fn cart_parcels(items: &[checkout::Offer]) -> Result<Vec<(ItemSize, i32)>> {
+    items
         .iter()
         .map(|item| {
             let spec = item.specification.as_deref().ok_or(CONFLICT)?;
@@ -234,8 +260,7 @@ async fn quote(
                 item.quantity,
             ))
         })
-        .collect::<Result<Vec<_>>>()?;
-    calculate(tx, user, choice, policy, merchandise, promotion, parcels).await
+        .collect()
 }
 
 async fn calculate(
@@ -300,6 +325,7 @@ async fn calculate(
         shipping_address: shipping,
         billing_address: billing,
         currency: "CAD",
+        quote_with_cart: choice.include_cart,
     })
 }
 
@@ -394,8 +420,10 @@ async fn place(db: &PgPool, user: Uuid, request: Confirmation) -> Result<Uuid> {
     if custom.is_some() && studio.is_some() {
         return Err(bad());
     }
-    let previous: Option<(Uuid, String, Option<Uuid>, Option<Uuid>)> = sqlx::query_as(
-        "SELECT o.id,o.delivery_method,o.catalog_request_id,o.studio_quote_id FROM commerce_orders o
+    let previous: Option<PreviousOrder> = sqlx::query_as(
+        "SELECT o.id,o.delivery_method,o.catalog_request_id,o.studio_quote_id,
+                coalesce(o.delivery_snapshot->'quote_with_cart'='true'::jsonb,false) AS quote_with_cart
+          FROM commerce_orders o
           WHERE o.user_id=$1 AND (o.checkout_key=$2 OR EXISTS (
               SELECT 1 FROM commerce_quote_purchases p WHERE p.order_id=o.id
               AND (p.catalog_request_id=$3 OR p.studio_quote_id=$4)))
@@ -407,9 +435,13 @@ async fn place(db: &PgPool, user: Uuid, request: Confirmation) -> Result<Uuid> {
     .bind(studio)
     .fetch_optional(&mut *tx)
     .await?;
-    if let Some((id, method, existing_custom, existing_studio)) = previous {
-        return if method == "shipping" && custom == existing_custom && studio == existing_studio {
-            Ok(id)
+    if let Some(existing) = previous {
+        return if existing.delivery_method == "shipping"
+            && custom == existing.catalog_request_id
+            && studio == existing.studio_quote_id
+            && existing.quote_with_cart == request.selection.include_cart
+        {
+            Ok(existing.id)
         } else {
             Err(CONFLICT)
         };
@@ -443,11 +475,8 @@ async fn place(db: &PgPool, user: Uuid, request: Confirmation) -> Result<Uuid> {
         .bind(quote.shipping_cents).bind(snapshot).bind(quote.revision).bind(policy.transfer_instructions).bind(policy.hold_hours).bind(custom).bind(studio)
         .execute(&mut *tx).await?;
     lines.store(&mut tx, user, order, &quote).await?;
-    if custom.is_some() || studio.is_some() {
-        promotions::record_redemption(&mut tx, user, order, quote.promotion.as_ref()).await?;
-        if quote.total_cents == 0 {
-            orders::set_status(&mut tx, order, "paid", Some(user)).await?;
-        }
+    if (custom.is_some() || studio.is_some()) && quote.total_cents == 0 {
+        orders::set_status(&mut tx, order, "paid", Some(user)).await?;
     }
     tx.commit().await?;
     Ok(order)

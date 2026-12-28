@@ -6,6 +6,8 @@ Customers can review Canadian delivery from a current staff-approved catalog cus
 
 Order details expose a stable `id` for each purchased line. Quoted lines also expose a `quote_purchase_id`. When exact-cent pricing splits a customized quantity into two unit prices, both lines share that purchase ID. Manufacturing uses the quote assigned to the specific order line when locating the approved partner terms. Migration 0076 links historical quoted lines to their existing orders and excludes professional design stage payments from these manufacturing and customization links.
 
+When reviewing delivery for an approved quotation, customers with physical items in their cart can include those items in the same order. Checkout reviews all parcels and destination tax together, reserves finished stock in the order transaction and preserves the separate quote purchase. The combined checkout supports the cart promotion stack or the quotation promotion stack. Remove the saved cart codes before entering quotation codes. Cancelling an unpaid combined order releases reserved finished stock.
+
 ## Activate on isolated test data
 
 1. Set up a Stripe sandbox and a dedicated application database with test orders only.

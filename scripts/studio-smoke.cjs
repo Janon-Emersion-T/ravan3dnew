@@ -89,7 +89,7 @@ const mesh = Buffer.from([
 ].join('\n'));
 
 
-async function chromium(customer, staff, project, partner, manufacturingOrder, operator, service, paidOrder, subscriber, deliverySources) {
+async function chromium(customer, staff, project, partner, manufacturingOrder, operator, service, paidOrder, subscriber, deliverySources, stockItem) {
     const debug = new URL(process.env.STUDIO_SMOKE_BROWSER);
     assert.equal(debug.hostname, '127.0.0.1');
     const opened=await fetch(new URL('/json/new?about:blank',debug),{method:'PUT'});
@@ -148,13 +148,19 @@ async function chromium(customer, staff, project, partner, manufacturingOrder, o
         await setSession(customer);
         for (const [source, query] of deliverySources.entries()) {
             if (source === 1) {
+                await call('/api/cart/items/'+stockItem,{cookie:customer.cookie,method:'PUT',body:{quantity:1},status:204});
                 await cdp('Emulation.setDeviceMetricsOverride', {width:390,height:844,deviceScaleFactor:1,mobile:true});
             }
             await cdp('Page.navigate', {url:app.origin+'/shop/delivery/?'+new URLSearchParams(query)});
             await waitFor("location.search.includes('"+Object.keys(query)[0]+"=') && document.querySelector('#shipping')?.options.length > 0 && !document.querySelector('#delivery').hidden");
+            if (source === 1) await evaluate("document.querySelector('[name=include_cart]').click()");
             await evaluate("document.querySelector('#delivery').requestSubmit()");
             await waitFor("document.querySelector('#review button')?.textContent === 'Place delivery order'");
-            if (source === 1) await waitFor('document.documentElement.scrollWidth <= 390');
+            if (source === 1) {
+                await waitFor("document.querySelector('#review').textContent.includes('Physical cart items included')");
+                await waitFor('document.documentElement.scrollWidth <= 390');
+                await call('/api/cart/items/'+stockItem,{cookie:customer.cookie,method:'PUT',body:{quantity:0},status:204});
+            }
         }
         await cdp('Emulation.clearDeviceMetricsOverride');
         await cdp('Page.navigate', { url: app.origin + '/studio/?project=' + project });
@@ -2031,20 +2037,29 @@ async function main() {
         const {quote,quote_version}=(await call(path,{cookie})).result;
         assert.equal(quote.subtotal_cents,subtotal);
         assert.equal(quote.packages[0].quantity,quantity);
-        assert.equal(quote.shipping_cents,923*quantity);
+        assert.equal(quote.shipping_cents,923*(quantity+Number(Boolean(source.include_cart))));
         assert.equal(quote.tax_cents,Math.floor(((subtotal+quote.shipping_cents)*1300+5000)/10000));
         const data={...selection,key:randomUUID(),quote_version};
         await call(deliver,{cookie,method:'POST',body:{...data,quote_version:'stale'},status:409});
+        if (source.include_cart) {
+            await call('/api/cart/items/'+stockItem,{cookie,method:'PUT',body:{quantity:2},status:204});
+            await call(deliver,{cookie,method:'POST',body:data,status:409});
+            await call('/api/cart/items/'+stockItem,{cookie,method:'PUT',body:{quantity:1},status:204});
+        }
         const confirm=key=>call(deliver,{cookie,method:'POST',body:{...data,key}});
         const [first,second,retry]=await Promise.all([confirm(data.key),confirm(randomUUID()),confirm(data.key)]);
         assert.equal(first.result.id,second.result.id);
         assert.equal(first.result.id,retry.result.id);
+        if (source.include_cart) await call(deliver,{cookie,method:'POST',body:{...data,include_cart:false},status:409});
         const placed=(await call('/api/orders/'+first.result.id,{cookie})).result;
         assert.equal(placed.total_cents,quote.total_cents);
         assert.equal(placed.items.reduce((sum,item)=>sum+item.unit_cents*item.quantity,0),subtotal);
-        assert.ok(placed.items.every(item=>item.id && item.quote_purchase_id));
-        assert.equal(new Set(placed.items.map(item=>item.quote_purchase_id)).size,1);
+        assert.ok(placed.items.every(item=>item.id));
+        const quoteLines=placed.items.filter(item=>item.quote_purchase_id);
+        assert.ok(quoteLines.length);
+        assert.equal(new Set(quoteLines.map(item=>item.quote_purchase_id)).size,1);
         assert.equal(new Set(placed.items.map(item=>item.id)).size,placed.items.length);
+        return placed;
     };
     const customDelivery=randomUUID();
     await call('/api/catalog/customization/'+product+'/requests/'+customDelivery,{cookie,method:'POST',status:204,
@@ -2056,7 +2071,16 @@ async function main() {
     const shippingQuote=(await call('/api/admin/studio/services/'+shippingRequest.id+'/quote',{cookie:admin,method:'POST',
         body:{cents:2500,days:14,note:'Fixture shipment',version:dimensioned.version}})).result;
     await call('/api/studio/quotes/'+shippingQuote.id+'/decision',{cookie,method:'POST',status:204,body:{decision:'accepted'}});
-    await deliverQuote({manufacturing:shippingQuote.id},2500,1);
+    const stockItem=randomUUID();
+    sql("INSERT INTO catalog_products(id,category_id,name,slug,description,sku,price_cents,stock,made_to_order,published,material,color,height_mm,width_mm,depth_mm,weight_g) VALUES('"
+        +stockItem+"','"+category+"','Fixture finished stock','"+stockItem+"','','"+stockItem+"',1200,2,false,true,'PLA','Blue',120,50,80,100)");
+    await call('/api/cart/items/'+stockItem,{cookie,method:'PUT',body:{quantity:1},status:204});
+    const combined=await deliverQuote({manufacturing:shippingQuote.id,include_cart:true},3700,1);
+    assert.deepEqual(combined.items.map(item=>item.origin).sort(),['catalog_product','studio_model']);
+    assert.equal(sql("SELECT stock FROM catalog_products WHERE id='"+stockItem+"'"),'1');
+    assert.equal((await call('/api/cart',{cookie})).result.items.length,0);
+    await call('/api/orders/'+combined.id+'/cancel',{cookie,method:'POST',status:204});
+    assert.equal(sql("SELECT stock FROM catalog_products WHERE id='"+stockItem+"'"),'2');
     console.log('Quoted delivery passed for customer isolation, stale reviews, exact amounts and concurrent retries.');
     await paidCredits(customer,stranger,staff);
     await studioServiceSales(customer,stranger,staff,professional.id,created.id,upload.version,upload.id);
@@ -2102,7 +2126,7 @@ async function main() {
     await call('/api/studio/projects/' + disposable.id, { cookie, status: 404 });
     await call('/api/studio/notifications', { cookie });
     if (process.env.STUDIO_SMOKE_BROWSER) await chromium(customer, staff, created.id, partner, manufacturingOrder, portalRun?.operator, request.id, customOrder.id, stranger,
-        [{customization:customDelivery},{manufacturing:shippingQuote.id}]);
+        [{customization:customDelivery},{manufacturing:shippingQuote.id}],stockItem);
     if(portalRun)await quotedReassignmentSmoke(customer,staff,portalRun,order.id,otherPartner);
     const beforeBranch=(await call(path,{cookie})).result;
     const branchUrl=path+'/versions/'+upload.version+'/branch';
