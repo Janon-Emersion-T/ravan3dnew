@@ -65,6 +65,7 @@ struct Estimate {
     estimated_print_minutes: i64,
     quantity: i32,
     estimated_subtotal_cents: i64,
+    estimate_source: manufacturing_estimate::Source,
     target_weight_g: Option<i32>,
     instructions: String,
 }
@@ -109,13 +110,15 @@ fn estimate(base: Base, input: Request) -> Result<Estimate> {
             }
         }
     }
-    let volume = |s: [i32; 3]| s.into_iter().map(i128::from).product::<i128>();
-    let reference = volume(original);
-    let fraction = volume(dimensions);
-    let scaled_value = |value: i64| (i128::from(value) * fraction + reference - 1) / reference;
-    let subtotal = (scaled_value(base.unit_cents) + i128::from(base.surcharge_cents))
-        * i128::from(input.quantity);
-    let subtotal = i64::try_from(subtotal).map_err(|_| bad())?;
+    let estimate = manufacturing_estimate::catalog_reference(
+        original,
+        dimensions,
+        base.weight_g,
+        base.base_print_minutes,
+        base.unit_cents,
+        base.surcharge_cents,
+        input.quantity,
+    )?;
     Ok(Estimate {
         rules_revision: base.revision,
         product: base.name,
@@ -126,10 +129,11 @@ fn estimate(base: Base, input: Request) -> Result<Estimate> {
         finish: base.finish,
         original_dimensions_mm: original,
         dimensions_mm: dimensions,
-        estimated_weight_g: scaled_value(i64::from(base.weight_g)) as i64,
-        estimated_print_minutes: scaled_value(i64::from(base.base_print_minutes)) as i64,
+        estimated_weight_g: estimate.weight_g,
+        estimated_print_minutes: estimate.print_minutes,
         quantity: input.quantity,
-        estimated_subtotal_cents: subtotal,
+        estimated_subtotal_cents: estimate.subtotal_cents,
+        estimate_source: manufacturing_estimate::Source::CatalogReference,
         target_weight_g: input.target_weight_g,
         instructions,
     })
@@ -487,6 +491,10 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(result.estimated_weight_g, 150);
+        assert!(matches!(
+            result.estimate_source,
+            manufacturing_estimate::Source::CatalogReference
+        ));
         assert_eq!(result.target_weight_g, Some(140));
         assert_eq!(result.estimated_print_minutes, 90);
         assert_eq!(result.estimated_subtotal_cents, 7000);

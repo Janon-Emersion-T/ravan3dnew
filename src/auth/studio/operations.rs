@@ -127,7 +127,7 @@ pub(super) async fn maintenance(db: &PgPool) -> Result<()> {
     let quotes:Vec<(Uuid,Uuid,Uuid)>=sqlx::query_as(
         "SELECT q.id,p.id,p.user_id FROM studio_service_requests r
          JOIN studio_projects p ON p.id=r.project_id
-         JOIN LATERAL(SELECT id,expires_at FROM studio_quotes WHERE request_id=r.id ORDER BY created_at DESC LIMIT 1) q ON true
+         JOIN LATERAL(SELECT id,expires_at FROM studio_quotes WHERE request_id=r.id AND extra_revision_units IS NULL ORDER BY created_at DESC LIMIT 1) q ON true
          WHERE r.state='quoted' AND q.expires_at BETWEEN now() AND now()+interval '24 hours'
            AND NOT EXISTS(SELECT 1 FROM studio_notifications n WHERE n.user_id=p.user_id AND n.event_key='quote-expiry:'||q.id)
          ORDER BY q.expires_at LIMIT 25",

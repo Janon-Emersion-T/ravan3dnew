@@ -755,8 +755,42 @@ async fn quote(
         return Err(bad());
     }
     let quantity = supplier.as_ref().map_or(1, |price| price.quantity);
+    let geometry_snapshot = geometry.as_deref().map(parse).transpose()?;
+    let manufacturing_estimate = if kind == "manufacturing" {
+        if let Some((version, shape)) = version.zip(geometry_snapshot.as_ref()) {
+            let mut estimate_spec = specification.clone();
+            estimate_spec["quantity"] = json!(quantity);
+            let shape = serde_json::from_value(shape.clone()).map_err(|_| UNAVAILABLE)?;
+            match estimate::from_geometry(
+                &mut tx,
+                project,
+                version,
+                shape,
+                &estimate_spec,
+                specification.get("manufacturing_options"),
+            )
+            .await
+            {
+                Ok(estimate) => Some(estimate),
+                Err(error)
+                    if matches!(
+                        error.0,
+                        StatusCode::BAD_REQUEST | StatusCode::UNPROCESSABLE_ENTITY
+                    ) =>
+                {
+                    None
+                }
+                Err(error) => return Err(error),
+            }
+        } else {
+            None
+        }
+    } else {
+        None
+    };
     let record = json!({"title":title,"project":project,"kind":kind,"version":version,"quantity":quantity,"specification":specification,
-        "geometry":geometry.as_deref().map(parse).transpose()?,"approved_weight_g":approved_weight,
+        "geometry":geometry_snapshot,"approved_weight_g":approved_weight,"manufacturing_estimate":manufacturing_estimate,
+        "quotation_basis":if supplier.is_some() {"partner_quotation"} else {"staff_quotation"},
         "amount_cents":amount,"currency":"CAD","fees":fees});
     let quote = Uuid::new_v4();
     sqlx::query(

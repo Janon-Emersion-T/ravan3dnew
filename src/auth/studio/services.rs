@@ -204,7 +204,7 @@ pub(in crate::auth) struct Payable {
 }
 pub(in crate::auth) async fn payable(tx: &mut Tx<'_>, id: Uuid, user: Uuid) -> Result<Payable> {
     sqlx::query_as(
-        "SELECT r.version_id AS model,q.amount_cents AS amount,q.snapshot::text,mp.snapshot::text AS partner_price,cp.enabled,cp.revision,
+        "SELECT r.version_id AS model,q.amount_cents AS amount,(q.snapshot-'manufacturing_estimate')::text AS snapshot,mp.snapshot::text AS partner_price,cp.enabled,cp.revision,
            cp.location,cp.instructions,cp.tax_basis_points,cp.hold_hours
          FROM studio_quotes q JOIN studio_service_requests r ON r.id=q.request_id
          JOIN studio_projects p ON p.id=r.project_id JOIN studio_quote_decisions d ON d.quote_id=q.id
@@ -373,9 +373,12 @@ async fn estimated(
     let mut fields = json!({"total_cents":result.total_cents,"currency":"CAD","quantity":result.quantity,
          "width_mm":result.width_mm,"height_mm":result.height_mm,"depth_mm":result.depth_mm,
          "estimated_weight_g":result.estimated_weight_g,"print_minutes":result.print_minutes,
-         "basis":"formula","option_premium_cents":result.option_premium_cents});
+         "basis":result.source,"weight_basis":result.weight_source,"print_seconds":result.print_seconds,
+         "confidence":if result.slice.is_some() {"sliced_model"} else {"planning_estimate"},
+         "option_premium_cents":result.option_premium_cents});
     if scope == "detailed" {
         fields["model_volume_mm3"] = json!(result.model_volume_mm3);
+        fields["model_surface_mm2"] = json!(result.model_surface_mm2);
         fields["material_consumption_g"] = json!(result.material_consumption_g);
     }
     if scope == "total" {

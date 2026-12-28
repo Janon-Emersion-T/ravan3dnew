@@ -12,6 +12,7 @@ pub use finish::worker;
 mod commercial_documents;
 mod management;
 mod manufacturing;
+mod manufacturing_estimate;
 mod membership;
 mod notifications;
 mod order_contribution;

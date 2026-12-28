@@ -953,8 +953,9 @@ function versions(project){
         if(active&&version.can_preview) entry.append(button('Estimate production',async()=>{
             const estimate=await api(path(project.id,'/versions/'+version.id+'/estimate'));
             const parts=[money(estimate.total_cents)+' estimated total'];
+            if(estimate.basis==='operational_slicer')parts.push('Based on a compatible slicer profile');
             if(estimate.print_minutes!==undefined)parts.push(estimate.print_minutes+' minutes per item');
-            if(estimate.estimated_weight_g!==undefined)parts.push('about '+estimate.estimated_weight_g+' g per item');
+            if(estimate.estimated_weight_g!==undefined)parts.push((estimate.weight_basis==='staff_approved'?'Staff-approved weight estimate ':'About ')+estimate.estimated_weight_g+' g per item');
             if(estimate.material_consumption_g!==undefined)parts.push(estimate.material_consumption_g+' g estimated material per item');
             if(estimate.option_premium_cents>0)parts.push(money(estimate.option_premium_cents)+' manufacturing options');
             $('model-status').textContent=parts.join(' · ');

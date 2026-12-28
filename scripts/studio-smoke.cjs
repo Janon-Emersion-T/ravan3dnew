@@ -2258,9 +2258,15 @@ async function printablePersonalization(customer,stranger,staff){
         body:{cents:4200,days:7,note:'Fixture options',version:extracted}})).result.id;
     const stored=sql("SELECT snapshot->'specification'->'manufacturing_options'->>'unit_premium_cents' FROM studio_quotes WHERE id='"+quote+"'");
     assert.equal(stored,'82');
+    const frozen=JSON.parse(sql("SELECT snapshot->'manufacturing_estimate' FROM studio_quotes WHERE id='"+quote+"'"));
+    assert.equal(frozen.source,'formula');
+    assert.equal(frozen.option_premium_cents,82);
+    assert.equal(frozen.material.density_mg_per_cm3,1240);
+    assert.equal(frozen.model_surface_mm2,2*(60*8+60*35+8*35));
+
     console.log('Manufacturing options passed for palette validation, separate premiums, partner listings and frozen quotation choices.');
     console.log('Printable text, logos and local model editing passed for private geometry, contour extraction, measured output and review gating.');
-    return {project,version:scaled,font:fixtureFont,manufacturingVersion:extracted};
+    return {project,version:scaled,font:fixtureFont,manufacturingVersion:extracted,profile:profile.id,swatches,material};
 }
 
 async function recoveryAccount(user) {
@@ -2910,6 +2916,21 @@ async function main() {
         if(operational){
             assert.ok(record.seconds>0&&record.material_mg>0);
             console.log('PrusaSlicer operational estimate: '+record.seconds+' seconds, '+record.material_mg+' mg.');
+            sql("UPDATE studio_materials SET support_percent=0 WHERE name='"+reliefProject.material+"'");
+            const studioPath='/api/studio/projects/'+sliceProject;
+            const studioProject=(await call(studioPath,{cookie})).result;
+            await call(studioPath+'/manufacturing-options',{cookie,method:'POST',body:{
+                revision:studioProject.revision,version:sliceVersion,profile:reliefProject.profile,
+                colors:[reliefProject.swatches[0]],finish:'Matte'
+            }});
+            const estimateUrl=studioPath+'/versions/'+sliceVersion+'/estimate';
+            const estimate=(await call(estimateUrl,{cookie})).result;
+            assert.equal(estimate.basis,'operational_slicer');
+            assert.equal(estimate.print_seconds,record.seconds);
+            assert.equal(estimate.confidence,'sliced_model');
+            sql("UPDATE studio_materials SET infill_percent=21 WHERE name='"+reliefProject.material+"'");
+            assert.equal((await call(estimateUrl,{cookie})).result.basis,'formula');
+            console.log('Shared estimator passed operational result selection and formula fallback.');
         }else{
             assert.equal(record.seconds,4812);
             assert.equal(record.material_mg,12346);

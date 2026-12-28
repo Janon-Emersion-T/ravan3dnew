@@ -148,6 +148,14 @@ Studio reviewers can issue an additional revision quotation under the existing p
 
 ## Scope boundaries
 
+### Manufacturing estimates
+
+Catalog customization and Studio use the same estimation module. Catalog customization uses the configured reference weight, duration, and retail price scaled to the requested dimensions. The catalog preview file is not assumed to be manufacturing geometry. Studio uses mesh volume, surface area, material parameters, and the selected options. Versions normalized to millimetres supply their physical bounds. Other versions need target dimensions.
+
+Studio uses a completed slicer estimate for duration and material consumption only for the same physical version and a compatible single-color FFF profile, with matching density, infill and shell settings and no support allowance. Otherwise it uses the formula. A staff-approved weight takes precedence for part weight. Slicer material consumption includes the configured waste allowance and is separate from the part weight.
+
+Quotations freeze the estimate, applicable material rates, and matching slicer profile at issuance when the model can be estimated. The quoted price comes from the staff or partner pricing workflow and remains fixed when estimation settings change. Internal manufacturing costs are excluded from customer checkout data. Actual production measurements and component-level cost aggregation are still separate from this estimate.
+
 ### Managed manufacturing profiles
 
 Staff configure an estimate material and its density in Material and printer estimates. A manufacturing profile adds a compatible technology, material specification, available swatches and finishes, per-item premiums and the maximum number of selectable colors. The same swatch can appear in different material profiles. As a separate control, the viewer's preview color and visual finish change only the render.
