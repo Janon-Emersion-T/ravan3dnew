@@ -44,7 +44,9 @@ async fn purchase_order(
          JOIN manufacturing_partner_offers o ON o.id=a.offer_id JOIN manufacturing_partners p ON p.id=o.partner_id
          JOIN manufacturing_partner_locations l ON l.id=o.location_id
          LEFT JOIN manufacturing_approved_quotes q ON q.request_id=a.cost_approval_id
-         JOIN commerce_orders sale ON sale.id=r.order_id LEFT JOIN studio_quotes s ON s.id=sale.studio_quote_id
+         JOIN commerce_order_lines line ON line.id=r.order_line_id
+         LEFT JOIN commerce_quote_purchases purchase ON purchase.id=line.quote_purchase_id
+         LEFT JOIN studio_quotes s ON s.id=purchase.studio_quote_id
          CROSS JOIN LATERAL (SELECT coalesce(r.specification->'specification',r.specification->'requested',r.specification) AS spec) product
          WHERE a.id=$1 AND ($2::uuid IS NULL OR (p.id=$2 AND a.channel='portal')) FOR UPDATE OF a",
     )

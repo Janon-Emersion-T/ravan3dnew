@@ -232,7 +232,7 @@ async fn list(db: &PgPool, user: Option<Uuid>, page: i64) -> Result<Response> {
         "SELECT coalesce(json_agg(r ORDER BY r.status DESC, r.created_at DESC, r.id), '[]')::text
          FROM (
             SELECT r.id,r.user_id,r.status,r.snapshot,r.quoted_cents,r.review_note,r.created_at,r.quote_expires_at,
-                (SELECT o.id FROM commerce_orders o WHERE o.user_id=r.user_id AND o.catalog_request_id=r.id) AS order_id
+                (SELECT p.order_id FROM commerce_quote_purchases p WHERE p.user_id=r.user_id AND p.catalog_request_id=r.id) AS order_id
             FROM catalog_customization_requests r WHERE ($1::uuid IS NULL OR r.user_id=$1)
             ORDER BY r.status DESC,r.created_at DESC,r.id LIMIT 26 OFFSET $2
          ) r",
@@ -329,7 +329,7 @@ async fn review(
                 quote_expires_at=CASE WHEN $3='quoted' THEN now()+make_interval(days=>$7) END
          WHERE user_id=$1 AND id=$2 AND (status='requested' OR (status='quoted'
             AND (quote_expires_at IS NULL OR quote_expires_at<=now())
-            AND NOT EXISTS(SELECT 1 FROM commerce_orders o WHERE o.user_id=r.user_id AND o.catalog_request_id=r.id)))",
+            AND NOT EXISTS(SELECT 1 FROM commerce_quote_purchases p WHERE p.user_id=r.user_id AND p.catalog_request_id=r.id)))",
     )
     .bind(user).bind(id).bind(status).bind(input.quoted_cents).bind(note).bind(actor).bind(days).bind(floor)
     .execute(&mut *tx).await?;

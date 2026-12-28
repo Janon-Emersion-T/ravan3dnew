@@ -94,7 +94,7 @@ async fn place(db: &PgPool, user: Uuid, id: Uuid, request: Confirm) -> Result<Uu
     let mut tx = db.begin().await?;
     cart::lock_account(&mut tx, user).await?;
     let existing = sqlx::query_scalar(
-        "SELECT id FROM commerce_orders WHERE user_id=$1 AND catalog_request_id=$2",
+        "SELECT order_id FROM commerce_quote_purchases WHERE user_id=$1 AND catalog_request_id=$2",
     )
     .bind(user)
     .bind(id)
@@ -162,14 +162,22 @@ pub(in crate::auth) async fn store_lines(
     let remainder = subtotal % quantity;
     let line = json!({"name":spec["product"],"sku":spec["sku"],"variant_name":null,"made_to_order":true,
         "customization_request":id,"quote_version":quote.reviewed_at,"requested":spec});
+    let purchase: Uuid = sqlx::query_scalar(
+        "INSERT INTO commerce_quote_purchases(order_id,user_id,catalog_request_id)
+         SELECT id,user_id,$2 FROM commerce_orders WHERE id=$1 RETURNING commerce_quote_purchases.id",
+    )
+    .bind(order)
+    .bind(id)
+    .fetch_one(&mut **tx)
+    .await?;
     for (count, price) in [(quantity - remainder, unit), (remainder, unit + 1)] {
         if count == 0 {
             continue;
         }
-        sqlx::query("INSERT INTO commerce_order_lines(id,order_id,product_id,variant_id,origin,quantity,unit_cents,stock_reserved,specification)
-            VALUES($1,$2,$3,$4,'catalog_customized',$5,$6,false,$7::jsonb)")
+        sqlx::query("INSERT INTO commerce_order_lines(id,order_id,product_id,variant_id,origin,quantity,unit_cents,stock_reserved,specification,quote_purchase_id)
+            VALUES($1,$2,$3,$4,'catalog_customized',$5,$6,false,$7::jsonb,$8)")
             .bind(Uuid::new_v4()).bind(order).bind(quote.product_id).bind(quote.variant_id)
-            .bind(count as i32).bind(price).bind(line.to_string()).execute(&mut **tx).await?;
+            .bind(count as i32).bind(price).bind(line.to_string()).bind(purchase).execute(&mut **tx).await?;
     }
     Ok(())
 }
@@ -261,6 +269,18 @@ async fn quoted_custom_order_uses_the_existing_order_and_preserves_cents(pool: P
         FROM commerce_order_lines WHERE order_id=$1 AND origin='catalog_customized' AND NOT stock_reserved")
         .bind(id).fetch_one(&pool).await.unwrap();
     assert_eq!((units, subtotal), (3, 1000));
+    let (purchase, count): (Uuid, i64) = sqlx::query_as(
+        "SELECT p.id,count(l.id) FROM commerce_quote_purchases p
+         JOIN commerce_order_lines l ON l.quote_purchase_id=p.id AND l.order_id=p.order_id
+         WHERE p.catalog_request_id=$1 AND p.order_id=$2 GROUP BY p.id",
+    )
+    .bind(request)
+    .bind(id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_ne!(purchase, Uuid::nil());
+    assert_eq!(count, 2);
     assert_eq!(
         sqlx::query_scalar::<_, i32>("SELECT stock FROM catalog_products WHERE id=$1")
             .bind(product)

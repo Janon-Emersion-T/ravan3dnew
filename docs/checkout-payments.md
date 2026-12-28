@@ -4,6 +4,8 @@ Collection orders use the existing catalog cart, Studio quotation, stock reserva
 
 Customers can review Canadian delivery from a current staff-approved catalog customization request or an accepted Studio manufacturing quote. Checkout uses the customer's saved addresses, the applicable postal-prefix rate, the approved item dimensions and weight, and destination tax rules. Eligible service promotions are revalidated on confirmation. The order retains the approved specification and the delivery and tax snapshots. Collection and delivery share the same single-purchase restriction. Studio manufacturing uses the existing paid-order fulfillment gates and partner shipment tracking.
 
+Order details expose a stable `id` for each purchased line. Quoted lines also expose a `quote_purchase_id`. When exact-cent pricing splits a customized quantity into two unit prices, both lines share that purchase ID. Manufacturing uses the quote assigned to the specific order line when locating the approved partner terms. Migration 0076 links historical quoted lines to their existing orders and excludes professional design stage payments from these manufacturing and customization links.
+
 ## Activate on isolated test data
 
 1. Set up a Stripe sandbox and a dedicated application database with test orders only.

@@ -73,6 +73,7 @@ pub(super) async fn order_detail(
                 JOIN manufacturing_line_progress p ON p.order_line_id=l.id WHERE l.order_id=o.id),
             'items', coalesce((
                 SELECT jsonb_agg(jsonb_build_object(
+                    'id', l.id, 'quote_purchase_id', l.quote_purchase_id,
                     'product_id', l.product_id, 'variant_id', l.variant_id, 'origin', l.origin,
                     'unit_cents', l.unit_cents, 'quantity', l.quantity, 'specification', l.specification
                 ) ORDER BY l.id)

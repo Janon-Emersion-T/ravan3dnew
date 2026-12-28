@@ -395,9 +395,11 @@ async fn place(db: &PgPool, user: Uuid, request: Confirmation) -> Result<Uuid> {
         return Err(bad());
     }
     let previous: Option<(Uuid, String, Option<Uuid>, Option<Uuid>)> = sqlx::query_as(
-        "SELECT id,delivery_method,catalog_request_id,studio_quote_id FROM commerce_orders
-          WHERE user_id=$1 AND (checkout_key=$2 OR catalog_request_id=$3 OR studio_quote_id=$4)
-          ORDER BY (checkout_key=$2) DESC LIMIT 1",
+        "SELECT o.id,o.delivery_method,o.catalog_request_id,o.studio_quote_id FROM commerce_orders o
+          WHERE o.user_id=$1 AND (o.checkout_key=$2 OR EXISTS (
+              SELECT 1 FROM commerce_quote_purchases p WHERE p.order_id=o.id
+              AND (p.catalog_request_id=$3 OR p.studio_quote_id=$4)))
+          ORDER BY (o.checkout_key=$2) DESC LIMIT 1",
     )
     .bind(user)
     .bind(request.key)

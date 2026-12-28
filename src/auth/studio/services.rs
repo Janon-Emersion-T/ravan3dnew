@@ -232,7 +232,7 @@ async fn payable_confirm(
     let mut tx = db.begin().await?;
     cart::lock_account(&mut tx, user).await?;
     if let Some((existing,)) = sqlx::query_as::<_, (Uuid,)>(
-        "SELECT id FROM commerce_orders WHERE user_id=$1 AND studio_quote_id=$2 AND delivery_method IN ('collection','shipping')",
+        "SELECT order_id FROM commerce_quote_purchases WHERE user_id=$1 AND studio_quote_id=$2",
     )
     .bind(user)
     .bind(id)
@@ -280,10 +280,18 @@ pub(in crate::auth) async fn store_line(
     let line = json!({"name":snapshot["title"],"sku":null,"variant_name":null,"made_to_order":true,
                   "studio_quote":id,"model_version":price.model,"specification":snapshot["specification"],
                   "manufacturing_quantity":snapshot["quantity"].as_i64().unwrap_or(1)});
+    let purchase: Uuid = sqlx::query_scalar(
+        "INSERT INTO commerce_quote_purchases(order_id,user_id,studio_quote_id)
+         SELECT id,user_id,$2 FROM commerce_orders WHERE id=$1 RETURNING commerce_quote_purchases.id",
+    )
+    .bind(order)
+    .bind(id)
+    .fetch_one(&mut **tx)
+    .await?;
     sqlx::query(
-        "INSERT INTO commerce_order_lines(id,order_id,studio_version_id,origin,quantity,unit_cents,stock_reserved,specification)
-         VALUES($1,$2,$3,'studio_model',1,$4,false,$5::jsonb)",
-    ).bind(Uuid::new_v4()).bind(order).bind(price.model).bind(subtotal).bind(encode(&line)?).execute(&mut **tx).await?;
+        "INSERT INTO commerce_order_lines(id,order_id,studio_version_id,origin,quantity,unit_cents,stock_reserved,specification,quote_purchase_id)
+         VALUES($1,$2,$3,'studio_model',1,$4,false,$5::jsonb,$6)",
+    ).bind(Uuid::new_v4()).bind(order).bind(price.model).bind(subtotal).bind(encode(&line)?).bind(purchase).execute(&mut **tx).await?;
     Ok(())
 }
 

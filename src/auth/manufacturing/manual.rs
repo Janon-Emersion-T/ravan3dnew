@@ -148,7 +148,8 @@ async fn lines(
              JOIN manufacturing_quote_requests request ON request.id=approved.request_id
              JOIN manufacturing_quote_invitations invitation ON invitation.id=approved.invitation_id
              JOIN manufacturing_quote_responses response ON response.id=approved.response_id
-             JOIN studio_quotes customer_quote ON customer_quote.id=o.studio_quote_id
+             JOIN commerce_quote_purchases purchase ON purchase.id=l.quote_purchase_id
+             JOIN studio_quotes customer_quote ON customer_quote.id=purchase.studio_quote_id
              WHERE request.service_id=customer_quote.request_id AND request.version_id=l.studio_version_id
                AND response.expires_at>now()),
          'assignments',
@@ -213,8 +214,9 @@ async fn order_line(tx: &mut Tx<'_>, order: Uuid, line: Uuid) -> Result<Line> {
         mp.snapshot->>'partner_quote' AS approved_cost,l.studio_version_id,sq.request_id AS service_id,
         mp.approval_id AS quoted_approval
         FROM commerce_order_lines l JOIN commerce_orders o ON o.id=l.order_id
-        LEFT JOIN studio_quotes sq ON sq.id=o.studio_quote_id
-        LEFT JOIN studio_manufacturing_prices mp ON mp.quote_id=o.studio_quote_id
+        LEFT JOIN commerce_quote_purchases purchase ON purchase.id=l.quote_purchase_id
+        LEFT JOIN studio_quotes sq ON sq.id=purchase.studio_quote_id
+        LEFT JOIN studio_manufacturing_prices mp ON mp.quote_id=purchase.studio_quote_id
         LEFT JOIN manufacturing_approved_quotes aq ON aq.request_id=mp.approval_id
         LEFT JOIN manufacturing_quote_invitations i ON i.id=aq.invitation_id
         WHERE l.id=$1 AND l.order_id=$2

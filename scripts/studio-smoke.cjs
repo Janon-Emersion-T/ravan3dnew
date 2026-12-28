@@ -2042,6 +2042,9 @@ async function main() {
         const placed=(await call('/api/orders/'+first.result.id,{cookie})).result;
         assert.equal(placed.total_cents,quote.total_cents);
         assert.equal(placed.items.reduce((sum,item)=>sum+item.unit_cents*item.quantity,0),subtotal);
+        assert.ok(placed.items.every(item=>item.id && item.quote_purchase_id));
+        assert.equal(new Set(placed.items.map(item=>item.quote_purchase_id)).size,1);
+        assert.equal(new Set(placed.items.map(item=>item.id)).size,placed.items.length);
     };
     const customDelivery=randomUUID();
     await call('/api/catalog/customization/'+product+'/requests/'+customDelivery,{cookie,method:'POST',status:204,

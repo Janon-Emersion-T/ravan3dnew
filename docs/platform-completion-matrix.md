@@ -29,7 +29,7 @@ This matrix tracks the numbered consolidated brief. A partially delivered sectio
 | 17. Payment provider administration | Incomplete | Test toggle, connection check, per-order payment events and reconciliation use Commerce administration. Secrets are deployment-managed. In-app credential rotation and additional settings remain open. |
 | 18. Unified shopping cart | Incomplete | Existing cart supports catalog and variants. Unified custom and digital cart paths remain open. |
 | 19. Direct customized product checkout | Incomplete | Customers can convert a current staff catalog customization quote to a collection or delivery order using the shared order and payment records. Quoted dimensions, weight, quantity and price are frozen on conversion. Immediate checkout before staff approval remains open. |
-| 20. Complete quotation lifecycle | Incomplete | Accepted Studio manufacturing quotes and current catalog customization quotes support a single collection or delivery order per quote. Local authenticated fixtures cover address isolation, stale reviews, exact destination tax and concurrent confirmation across different checkout keys. Broader quotation negotiations remain open. |
+| 20. Complete quotation lifecycle | Incomplete | Accepted Studio manufacturing quotes and current catalog customization quotes support a single collection or delivery order per quote. Migration 0076 links each quoted order line to its unique purchase, including exact-cent customization splits and historical orders. Manufacturing reads the approved quote from the selected line. Local authenticated fixtures cover address isolation, stale reviews, exact destination tax and concurrent confirmation across different checkout keys. Broader quotation negotiations remain open. |
 | 21. Complete order lifecycle | Incomplete | Collection payment, collection fulfillment, cancellation and expiry exist. Shipping and production states remain open. |
 | 22. Canadian address management | Incomplete | Canadian address book, default address and immutable shipping and billing snapshots are implemented. External street deliverability validation remains open. |
 | 23. Shipping configuration | Incomplete | Province and postal-prefix zones, manual carrier rates, weight-based rates and free-shipping thresholds are implemented. Carrier rating adapters and local delivery remain open. |
@@ -127,7 +127,7 @@ This matrix tracks the numbered consolidated brief. A partially delivered sectio
 
 ## Resume order
 
-- Unify eligible carts. Add approved-quote line identities and assemble catalog, quoted and digital lines in one transaction using the digital entitlement linkage from migration 0075. Reserve finished stock transactionally, package physical lines only and gate fulfillment on verified payment. Customer partial settlement and dispute tracking depend on additional payment evidence.
+- Unify eligible carts. Add persistent cart entries for approved quotes and digital licenses, then assemble catalog, quoted and digital lines in one transaction using migrations 0075 and 0076. Reserve finished stock transactionally, package physical lines only and gate fulfillment on verified payment. Customer partial settlement and dispute tracking depend on additional payment evidence.
 - Verify subscription refund initiation and event delivery externally when Stripe sandbox credentials and the webhook endpoint are configured.
 - Add other documented Tripo processing operations with validated outputs.
 - Verify the Stripe Tax journal and reversals against a configured external sandbox. External sandbox verification is independent of remaining application work.
@@ -135,6 +135,8 @@ This matrix tracks the numbered consolidated brief. A partially delivered sectio
 Quoted delivery passed all 50 Rust tests and 74 migrations on PostgreSQL 18, the authenticated HTTP fixture, and Edge desktop and mobile delivery reviews. No migration was required. External Stripe Checkout and Stripe Tax verification for quoted shipments remains open.
 
 Migration 0075 passed fresh PostgreSQL 18 migration and backfilled all nine existing digital sales in the upgrade fixture. All 50 Rust tests and the authenticated HTTP and Edge smoke suite passed. The HTTP fixture verified ownership, payment gating and a shared atomic download limit across legacy order links and new line links.
+
+Migration 0076 passed fresh PostgreSQL 18 migration and linked all 27 historical quoted lines in the upgrade fixture. All 50 Rust tests, Clippy, authenticated HTTP and desktop/mobile Edge smoke passed. Concurrent quote confirmations shared one purchase, and order details returned distinct line identities for exact-cent splits.
 
 Migration 0070 passed fresh PostgreSQL 18 migration and authenticated HTTP smoke checks for shared expense permissions, concurrent retries, released usage, exchange corrections and exact splits. The 50 Rust tests passed during this batch. Edge desktop and mobile Studio and administrator smoke checks passed on the local fixture.
 
