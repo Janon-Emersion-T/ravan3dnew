@@ -12,9 +12,83 @@ pub(super) struct QuotedLines {
     quote_promotion: bool,
 }
 
-enum Quotation {
+pub(super) enum Quotation {
     Customization(Uuid, collection::Quote),
     Studio(Uuid, services::Payable),
+}
+
+impl Quotation {
+    pub(super) fn terms(&self) -> Result<(i64, Value)> {
+        match self {
+            Self::Customization(id, q) => {
+                Ok((q.quoted_cents, json!({"customization":id,"quote":q})))
+            }
+            Self::Studio(id, q) => Ok((
+                q.amount,
+                json!({"manufacturing":id,"quote":decode(&q.snapshot)?}),
+            )),
+        }
+    }
+
+    pub(super) fn parcel(&self) -> Result<(ItemSize, i32)> {
+        let (size, quantity) = match self {
+            Self::Customization(_, q) => {
+                let spec = decode(&q.snapshot)?;
+                let dimensions = spec["dimensions_mm"]
+                    .as_array()
+                    .filter(|v| v.len() == 3)
+                    .ok_or(CONFLICT)?;
+                (
+                    ItemSize {
+                        length_mm: None,
+                        height_mm: dimensions[0].as_i64().ok_or(CONFLICT)?,
+                        width_mm: dimensions[1].as_i64().ok_or(CONFLICT)?,
+                        depth_mm: dimensions[2].as_i64().ok_or(CONFLICT)?,
+                        weight_g: spec["target_weight_g"]
+                            .as_i64()
+                            .or_else(|| spec["estimated_weight_g"].as_i64())
+                            .ok_or(CONFLICT)?,
+                    },
+                    spec["quantity"].as_i64(),
+                )
+            }
+            Self::Studio(_, q) => {
+                let snapshot = decode(&q.snapshot)?;
+                let spec = &snapshot["specification"];
+                (
+                    ItemSize {
+                        length_mm: None,
+                        height_mm: spec["height_mm"].as_i64().ok_or(CONFLICT)?,
+                        width_mm: spec["width_mm"].as_i64().ok_or(CONFLICT)?,
+                        depth_mm: spec["depth_mm"].as_i64().ok_or(CONFLICT)?,
+                        weight_g: snapshot["approved_weight_g"]
+                            .as_i64()
+                            .or_else(|| spec["weight_g"].as_i64())
+                            .ok_or(CONFLICT)?,
+                    },
+                    snapshot["quantity"].as_i64(),
+                )
+            }
+        };
+        Ok((
+            size,
+            quantity.filter(|n| (1..=99).contains(n)).ok_or(CONFLICT)? as i32,
+        ))
+    }
+
+    pub(super) async fn store(
+        self,
+        tx: &mut Transaction<'_, Postgres>,
+        order: Uuid,
+        subtotal: i64,
+    ) -> Result<()> {
+        match self {
+            Self::Customization(id, q) => {
+                collection::store_lines(tx, order, id, &q, subtotal).await
+            }
+            Self::Studio(id, q) => services::store_line(tx, order, id, &q, subtotal).await,
+        }
+    }
 }
 
 impl Lines {
@@ -66,28 +140,11 @@ impl Lines {
             }
         };
         let code = selection.promo_code.as_deref();
-        let (mut amount, mut promotion, mut parcels, source) = match &quoted.source {
-            Quotation::Customization(id, q) => {
-                let spec = decode(&q.snapshot)?;
-                let dimensions = spec["dimensions_mm"]
-                    .as_array()
-                    .filter(|v| v.len() == 3)
-                    .ok_or(CONFLICT)?;
-                let size = ItemSize {
-                    length_mm: None,
-                    height_mm: dimensions[0].as_i64().ok_or(CONFLICT)?,
-                    width_mm: dimensions[1].as_i64().ok_or(CONFLICT)?,
-                    depth_mm: dimensions[2].as_i64().ok_or(CONFLICT)?,
-                    weight_g: spec["target_weight_g"]
-                        .as_i64()
-                        .or_else(|| spec["estimated_weight_g"].as_i64())
-                        .ok_or(CONFLICT)?,
-                };
-                let quantity = spec["quantity"]
-                    .as_i64()
-                    .filter(|n| (1..=99).contains(n))
-                    .ok_or(CONFLICT)? as i32;
-                let promotion = promotions::review_service_price(
+        let (mut amount, source) = quoted.source.terms()?;
+        let mut parcels = vec![quoted.source.parcel()?];
+        let mut promotion = match &quoted.source {
+            Quotation::Customization(_, q) => {
+                promotions::review_service_price(
                     tx,
                     user,
                     promotions::Service::Customized,
@@ -99,39 +156,10 @@ impl Lines {
                     },
                     reserve,
                 )
-                .await?;
-                (
-                    q.quoted_cents,
-                    promotion,
-                    vec![(size, quantity)],
-                    json!({"customization":id,"quote":q}),
-                )
+                .await?
             }
-            Quotation::Studio(id, q) => {
-                let snapshot = decode(&q.snapshot)?;
-                let spec = &snapshot["specification"];
-                let weight = snapshot["approved_weight_g"]
-                    .as_i64()
-                    .or_else(|| spec["weight_g"].as_i64())
-                    .ok_or(CONFLICT)?;
-                let size = ItemSize {
-                    length_mm: None,
-                    height_mm: spec["height_mm"].as_i64().ok_or(CONFLICT)?,
-                    width_mm: spec["width_mm"].as_i64().ok_or(CONFLICT)?,
-                    depth_mm: spec["depth_mm"].as_i64().ok_or(CONFLICT)?,
-                    weight_g: weight,
-                };
-                let quantity = snapshot["quantity"]
-                    .as_i64()
-                    .filter(|n| (1..=99).contains(n))
-                    .ok_or(CONFLICT)? as i32;
-                let promotion = services::collection_promotion(tx, user, q, code, reserve).await?;
-                (
-                    q.amount,
-                    promotion,
-                    vec![(size, quantity)],
-                    json!({"manufacturing":id,"quote":snapshot}),
-                )
+            Quotation::Studio(_, q) => {
+                services::collection_promotion(tx, user, q, code, reserve).await?
             }
         };
         if let Some(items) = &quoted.cart {
@@ -184,14 +212,7 @@ impl Lines {
                 } else {
                     promotions::record_redemption(tx, user, order, promo).await?;
                 }
-                match quoted.source {
-                    Quotation::Customization(id, q) => {
-                        collection::store_lines(tx, order, id, &q, subtotal).await?
-                    }
-                    Quotation::Studio(id, q) => {
-                        services::store_line(tx, order, id, &q, subtotal).await?
-                    }
-                }
+                quoted.source.store(tx, order, subtotal).await?;
             }
         }
         Ok(())

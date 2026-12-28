@@ -50,6 +50,7 @@ pub(super) async fn order_detail(
             'delivery_method', o.delivery_method, 'subtotal_cents', o.subtotal_cents,
             'tax_cents', o.tax_cents, 'total_cents', o.total_cents, 'location', o.location,
             'shipping_cents',o.shipping_cents,'delivery',o.delivery_snapshot,'design_stage',o.design_stage,
+            'checkout_tax_evidence',o.checkout_tax_evidence,
             'shipment',(SELECT to_jsonb(s)-'order_id' FROM commerce_shipments s WHERE s.order_id=o.id),
             'instructions', CASE WHEN o.payment_method='stripe' AND o.delivery_method<>'collection' THEN '' ELSE o.instructions END, 'expires_at', o.expires_at, 'created_at', o.created_at,
             'partner_shipments', (SELECT coalesce(jsonb_agg(jsonb_build_object('quantity',s.quantity,
@@ -73,7 +74,7 @@ pub(super) async fn order_detail(
                 JOIN manufacturing_line_progress p ON p.order_line_id=l.id WHERE l.order_id=o.id),
             'items', coalesce((
                 SELECT jsonb_agg(jsonb_build_object(
-                    'id', l.id, 'quote_purchase_id', l.quote_purchase_id,
+                    'id', l.id, 'quote_purchase_id', l.quote_purchase_id, 'checkout_tax_evidence', l.checkout_tax_evidence,
                     'product_id', l.product_id, 'variant_id', l.variant_id, 'origin', l.origin,
                     'unit_cents', l.unit_cents, 'quantity', l.quantity, 'specification', l.specification
                 ) ORDER BY l.id)
@@ -280,7 +281,7 @@ pub(super) async fn reconcile_delivery(
         "SELECT o.status='paid' AND o.delivery_method='shipping' AND NOT EXISTS(
             SELECT 1 FROM commerce_order_lines l
             LEFT JOIN manufacturing_line_progress p ON p.order_line_id=l.id
-            WHERE l.order_id=o.id AND NOT (
+            WHERE l.order_id=o.id AND l.origin<>'studio_digital' AND NOT (
                 coalesce(p.directly_delivered_quantity=p.ordered_quantity,false)
                 OR (retail.delivered AND (p.order_line_id IS NULL OR (
                     p.completed_quantity=p.ordered_quantity

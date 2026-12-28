@@ -7,6 +7,7 @@ use sqlx::{FromRow, Postgres, Transaction};
 mod configuration;
 mod quoted;
 pub(super) mod tracking;
+mod unified;
 
 pub(super) const MISSING: Error = Error(StatusCode::NOT_FOUND, "Delivery record unavailable");
 pub(super) const CONFLICT: Error = Error(
@@ -103,6 +104,7 @@ struct PreviousOrder {
     catalog_request_id: Option<Uuid>,
     studio_quote_id: Option<Uuid>,
     quote_with_cart: bool,
+    unified_checkout_version: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -329,7 +331,7 @@ async fn calculate(
     })
 }
 
-fn version(items: &(impl Serialize + ?Sized), quote: &DeliveryQuote) -> Result<String> {
+fn version(items: &(impl Serialize + ?Sized), quote: &impl Serialize) -> Result<String> {
     let bytes = serde_json::to_vec(&(items, quote)).map_err(|_| CONFLICT)?;
     Ok(Sha256::digest(bytes)
         .iter()
@@ -422,7 +424,8 @@ async fn place(db: &PgPool, user: Uuid, request: Confirmation) -> Result<Uuid> {
     }
     let previous: Option<PreviousOrder> = sqlx::query_as(
         "SELECT o.id,o.delivery_method,o.catalog_request_id,o.studio_quote_id,
-                coalesce(o.delivery_snapshot->'quote_with_cart'='true'::jsonb,false) AS quote_with_cart
+                coalesce(o.delivery_snapshot->'quote_with_cart'='true'::jsonb,false) AS quote_with_cart,
+                o.unified_checkout_version
           FROM commerce_orders o
           WHERE o.user_id=$1 AND (o.checkout_key=$2 OR EXISTS (
               SELECT 1 FROM commerce_quote_purchases p WHERE p.order_id=o.id
@@ -437,6 +440,7 @@ async fn place(db: &PgPool, user: Uuid, request: Confirmation) -> Result<Uuid> {
     .await?;
     if let Some(existing) = previous {
         return if existing.delivery_method == "shipping"
+            && existing.unified_checkout_version.is_none()
             && custom == existing.catalog_request_id
             && studio == existing.studio_quote_id
             && existing.quote_with_cart == request.selection.include_cart
@@ -504,6 +508,7 @@ pub(super) fn routes() -> Router<PgPool> {
     Router::new()
         .route("/api/checkout/delivery", get(available))
         .route("/api/checkout/delivery/quote", get(preview).post(confirm))
+        .merge(unified::routes())
         .merge(configuration::routes())
         .merge(tracking::routes())
 }

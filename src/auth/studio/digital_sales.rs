@@ -28,22 +28,22 @@ pub(in crate::auth) struct Offer {
 }
 
 #[derive(Serialize)]
-struct Quote {
+pub(in crate::auth) struct Quote {
     offer: Offer,
     #[serde(skip_serializing_if = "Option::is_none")]
     promotion: Option<promotions::Applied>,
     billing: addresses::Address,
-    tax_basis_points: i32,
-    tax_cents: i64,
-    total_cents: i64,
+    pub(in crate::auth) tax_basis_points: i32,
+    pub(in crate::auth) tax_cents: i64,
+    pub(in crate::auth) total_cents: i64,
     instructions: String,
     hold_hours: i32,
 }
 
 #[derive(Deserialize)]
-struct Choose {
-    billing: Uuid,
-    promo_code: Option<String>,
+pub(in crate::auth) struct Choose {
+    pub(in crate::auth) billing: Uuid,
+    pub(in crate::auth) promo_code: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -70,7 +70,7 @@ pub(in crate::auth) async fn eligible_offer(
         FOR SHARE OF p,d").bind(id).bind(user).bind(public).fetch_optional(&mut **tx).await?.ok_or(MISSING)
 }
 
-async fn quote(
+pub(in crate::auth) async fn quote(
     tx: &mut Tx<'_>,
     user: Uuid,
     id: Uuid,
@@ -173,50 +173,68 @@ async fn place(db: &PgPool, user: Uuid, id: Uuid, public: bool, input: Confirm) 
     if input.quote_version != version_of(&review)? {
         return Err(CHANGED);
     }
-    let version = review.offer.version_id;
-    let prior:Option<Uuid>=sqlx::query_scalar("SELECT o.id FROM studio_digital_sales s JOIN commerce_orders o ON o.id=s.order_id
-        WHERE o.user_id=$1 AND s.version_id=$2 AND s.artifact_id=$3 AND s.license=$4
-          AND (o.status='awaiting_payment' OR (o.status IN ('paid','fulfilled') AND s.expires_at>now() AND s.revoked_at IS NULL AND s.downloads<s.max_downloads))
-        ORDER BY o.created_at DESC LIMIT 1")
-        .bind(user).bind(version).bind(review.offer.artifact_id).bind(&review.offer.license)
-        .fetch_optional(&mut *tx).await?;
-    if let Some(order) = prior {
+    if let Some(order) = previous_purchase(&mut tx, user, &review).await? {
         return Ok(order);
     }
     let order = Uuid::new_v4();
-    let o = &review.offer;
     let subtotal = review.total_cents - review.tax_cents;
     sqlx::query("INSERT INTO commerce_orders(id,user_id,checkout_key,payment_method,delivery_method,currency,
         subtotal_cents,tax_cents,total_cents,policy_revision,tax_basis_points,location,instructions,expires_at)
         VALUES($1,$2,$3,'bank_transfer','studio_digital','CAD',$4,$5,$6,1,$7,'',$8,now()+make_interval(hours=>$9))")
         .bind(order).bind(user).bind(input.key).bind(subtotal).bind(review.tax_cents).bind(review.total_cents)
         .bind(review.tax_basis_points).bind(&review.instructions).bind(review.hold_hours).execute(&mut *tx).await?;
-    let line = Uuid::new_v4();
-    sqlx::query("INSERT INTO commerce_order_lines(id,order_id,studio_version_id,origin,quantity,unit_cents,stock_reserved,specification)
-        VALUES($1,$2,$3,'studio_digital',1,$4,false,$5::jsonb)").bind(line).bind(order).bind(version)
-        .bind(subtotal).bind(encode(&json!({"name":format!("Digital model — {}",o.title),"license":o.license,
-            "max_downloads":o.max_downloads,"entitlement_days":o.entitlement_days}))?).execute(&mut *tx).await?;
-    sqlx::query("INSERT INTO studio_digital_sales(order_id,version_id,artifact_id,license,max_downloads,entitlement_days,billing_snapshot,license_terms,listing_id,order_line_id)
-        VALUES($1,$2,$3,$4,$5,$6,$7::jsonb,$8,$9,$10)")
-        .bind(order).bind(version).bind(o.artifact_id).bind(&o.license).bind(o.max_downloads).bind(o.entitlement_days)
-        .bind(encode(&review.billing)?).bind(&o.license_terms).bind(o.listing_id).bind(line).execute(&mut *tx).await?;
+    store_line(&mut tx, order, &review).await?;
     promotions::record_redemption(&mut tx, user, order, review.promotion.as_ref()).await?;
-    cart::remove_purchased(
-        &mut tx,
-        order,
-        if public {
-            "public_digital"
-        } else {
-            "private_digital"
-        },
-        id,
-    )
-    .await?;
     if review.total_cents == 0 {
         orders::set_status(&mut tx, order, "paid", Some(user)).await?;
     }
     tx.commit().await?;
     Ok(order)
+}
+
+pub(in crate::auth) async fn previous_purchase(
+    tx: &mut Tx<'_>,
+    user: Uuid,
+    review: &Quote,
+) -> Result<Option<Uuid>> {
+    let offer = &review.offer;
+    Ok(sqlx::query_scalar("SELECT o.id FROM studio_digital_sales s JOIN commerce_orders o ON o.id=s.order_id
+        WHERE o.user_id=$1 AND s.version_id=$2 AND s.artifact_id=$3 AND s.license=$4
+          AND (o.status='awaiting_payment' OR (o.status IN ('paid','fulfilled') AND s.expires_at>now() AND s.revoked_at IS NULL AND s.downloads<s.max_downloads))
+        ORDER BY o.created_at DESC LIMIT 1")
+        .bind(user).bind(offer.version_id).bind(offer.artifact_id).bind(&offer.license)
+        .fetch_optional(&mut **tx).await?)
+}
+
+pub(in crate::auth) async fn store_line(
+    tx: &mut Tx<'_>,
+    order: Uuid,
+    review: &Quote,
+) -> Result<Uuid> {
+    let o = &review.offer;
+    let version = o.version_id;
+    let subtotal = review.total_cents - review.tax_cents;
+    let line = Uuid::new_v4();
+    sqlx::query("INSERT INTO commerce_order_lines(id,order_id,studio_version_id,origin,quantity,unit_cents,stock_reserved,specification)
+        VALUES($1,$2,$3,'studio_digital',1,$4,false,$5::jsonb)").bind(line).bind(order).bind(version)
+        .bind(subtotal).bind(encode(&json!({"name":format!("Digital model — {}",o.title),"license":o.license,
+            "max_downloads":o.max_downloads,"entitlement_days":o.entitlement_days}))?).execute(&mut **tx).await?;
+    sqlx::query("INSERT INTO studio_digital_sales(order_id,version_id,artifact_id,license,max_downloads,entitlement_days,billing_snapshot,license_terms,listing_id,order_line_id)
+        VALUES($1,$2,$3,$4,$5,$6,$7::jsonb,$8,$9,$10)")
+        .bind(order).bind(version).bind(o.artifact_id).bind(&o.license).bind(o.max_downloads).bind(o.entitlement_days)
+        .bind(encode(&review.billing)?).bind(&o.license_terms).bind(o.listing_id).bind(line).execute(&mut **tx).await?;
+    cart::remove_purchased(
+        tx,
+        order,
+        if o.listing_id.is_some() {
+            "public_digital"
+        } else {
+            "private_digital"
+        },
+        o.listing_id.unwrap_or(version),
+    )
+    .await?;
+    Ok(line)
 }
 
 async fn confirm(

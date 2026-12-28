@@ -227,10 +227,17 @@ async function showCart(status) {
             public_digital: ['Public digital license', '/studio/digital/?listing='],
             private_digital: ['Private digital license', '/studio/digital/?version='],
         };
-        if (cart.saved_offers?.length) container.append(element('h2', 'Saved offers for individual checkout'));
+        if (cart.saved_offers?.length) container.append(element('h2', 'Saved offers'));
         for (const {kind, source_id: id} of cart.saved_offers ?? []) {
             const [label, href] = savedTypes[kind];
             const row = element('article');
+            const select = element('input');
+            select.type = 'checkbox';
+            select.className = 'saved-checkout-offer';
+            select.dataset.kind = kind;
+            select.value = id;
+            const selection = element('label', 'Include in combined checkout ');
+            selection.append(select);
             const review = element('a', 'Review purchase');
             review.href = href + encodeURIComponent(id);
             const remove = element('button', 'Remove');
@@ -245,9 +252,10 @@ async function showCart(status) {
                     remove.disabled = false;
                 }
             });
-            row.append(element('h2', label), review, remove);
+            row.append(element('h2', label), selection, review, remove);
             container.append(row);
         }
+        if (cart.saved_offers?.length) container.append(unifiedCheckout(cart, container));
         $('cart').hidden = false;
         $('cart-subtotal').textContent = cart.items.length
             ? 'Subtotal for available items: ' + money.format(cart.subtotal_cents / 100)
@@ -257,6 +265,99 @@ async function showCart(status) {
     } catch (error) {
         message.textContent = error.message;
     }
+}
+
+function unifiedCheckout(cart, container) {
+    const open = element('button', 'Review combined checkout');
+    const panel = element('section');
+    panel.append(open);
+    async function request(path, body) {
+        const response = await fetch(path, {
+            cache:'no-store', method:body ? 'POST' : 'GET',
+            headers:body ? {'Content-Type':'application/json'} : {},
+            body:body ? JSON.stringify(body) : undefined,
+        });
+        const result = await response.json();
+        if (!response.ok) throw Error(result.error ?? 'Checkout is unavailable.');
+        return result;
+    }
+    open.addEventListener('click', async () => {
+        open.disabled = true;
+        try {
+            const addresses = await request('/api/account/addresses');
+            const form = element('form');
+            const shipping = element('select');
+            shipping.add(new Option('Collect my order', ''));
+            const billing = element('select');
+            billing.add(new Option('Same as shipping', ''));
+            for (const address of addresses) {
+                const text = [address.label, address.line1, address.postal_code].join(', ');
+                shipping.add(new Option(text, address.id));
+                billing.add(new Option(text, address.id));
+            }
+            const destination = element('label', 'Collection or delivery');
+            destination.append(shipping);
+            const billingLabel = element('label', 'Billing address');
+            billingLabel.append(billing);
+            const physical = element('input');
+            physical.type = 'checkbox';
+            physical.checked = cart.items.length > 0;
+            const physicalLabel = element('label', 'Include physical cart items ');
+            physicalLabel.hidden = !cart.items.length;
+            physicalLabel.append(physical);
+            const review = element('button', 'Calculate total');
+            const details = element('div');
+            billingLabel.hidden = !shipping.value;
+            form.addEventListener('input', () => { billingLabel.hidden = !shipping.value; });
+            container.addEventListener('input', () => details.replaceChildren());
+            const selection = () => ({
+                include_cart:physical.checked, shipping:shipping.value || null,
+                billing:shipping.value ? billing.value || null : null,
+                offers:[...container.querySelectorAll('.saved-checkout-offer:checked')]
+                    .map(input => ({kind:input.dataset.kind,source_id:input.value})),
+            });
+            let pending;
+            form.addEventListener('submit', async event => {
+                event.preventDefault();
+                details.replaceChildren();
+                review.disabled = true;
+                try {
+                    const choice = selection();
+                    const priced = await request('/api/checkout/unified/review', choice);
+                    if (JSON.stringify(selection()) !== JSON.stringify(choice)) return;
+                    if (pending?.quote_version !== priced.quote_version) {
+                        pending = {choice, quote_version:priced.quote_version, key:crypto.randomUUID()};
+                    }
+                    const confirm = element('button', 'Place combined order');
+                    confirm.type = 'button';
+                    confirm.addEventListener('click', async () => {
+                        confirm.disabled = true;
+                        try {
+                            const order = await request('/api/checkout/unified/confirm', pending);
+                            location.assign('/shop/?order=' + order.id);
+                        } catch (error) {
+                            message.textContent = error.message;
+                            confirm.disabled = false;
+                        }
+                    });
+                    for (const [label, cents] of [['Subtotal',priced.subtotal_cents],['Delivery',priced.shipping_cents],['Tax',priced.tax_cents],['Total',priced.total_cents]]) {
+                        details.append(element('p', label + ' ' + money.format(cents/100)));
+                    }
+                    details.append(confirm);
+                } catch (error) {
+                    message.textContent = error.message;
+                } finally {
+                    review.disabled = false;
+                }
+            });
+            form.append(physicalLabel, destination, billingLabel, review, details);
+            panel.replaceChildren(form);
+        } catch (error) {
+            message.textContent = error.message;
+            open.disabled = false;
+        }
+    });
+    return panel;
 }
 
 async function detail() {

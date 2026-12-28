@@ -4,7 +4,7 @@ use sqlx::{FromRow, Postgres, Transaction};
 
 #[derive(FromRow, Serialize)]
 pub(super) struct Policy {
-    enabled: bool,
+    pub(super) enabled: bool,
     pub revision: i64,
     pub location: String,
     pub instructions: String,
@@ -184,7 +184,8 @@ async fn place(db: &PgPool, user: Uuid, request: Confirmation) -> Result<Uuid> {
     let mut tx = db.begin().await?;
     cart::lock_account(&mut tx, user).await?;
     let previous: Option<(Uuid, String)> = sqlx::query_as(
-        "SELECT id,delivery_method FROM commerce_orders WHERE user_id = $1 AND checkout_key = $2",
+        "SELECT id,CASE WHEN unified_checkout_version IS NULL THEN delivery_method ELSE 'unified' END
+         FROM commerce_orders WHERE user_id = $1 AND checkout_key = $2",
     )
     .bind(user)
     .bind(request.key)

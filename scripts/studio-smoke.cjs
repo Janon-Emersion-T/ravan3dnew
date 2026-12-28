@@ -161,6 +161,10 @@ async function chromium(customer, staff, project, partner, manufacturingOrder, o
                 await waitFor("document.querySelector('#studio-status').textContent.includes('Quotation saved')");
                 await cdp('Page.navigate', {url:app.origin+'/shop/?cart=1'});
                 await waitFor("document.querySelector('#cart-lines').textContent.includes('Customization quotation')");
+                await evaluate("document.querySelector('.saved-checkout-offer').click(); [...document.querySelectorAll('#cart-lines button')].find(b=>b.textContent==='Review combined checkout').click()");
+                await waitFor("[...document.querySelectorAll('#cart-lines button')].some(b=>b.textContent==='Calculate total')");
+                await evaluate("[...document.querySelectorAll('#cart-lines button')].find(b=>b.textContent==='Calculate total').click()");
+                await waitFor("[...document.querySelectorAll('#cart-lines button')].some(b=>b.textContent==='Place combined order')");
                 await evaluate("[...document.querySelectorAll('#cart-lines article')].find(row=>row.textContent.includes('Customization quotation')).querySelector('button').click()");
                 await waitFor("!document.querySelector('#cart-lines').textContent.includes('Customization quotation')");
             }
@@ -1618,7 +1622,7 @@ async function quotationDocumentSmoke(quote, customer, stranger) {
     return snapshot.quotation;
 }
 
-async function studioServiceSales(customer,stranger,staff,request,project,version,file){
+async function studioServiceSales(customer,stranger,staff,request,project,version,file,product,stockItem){
     const cookie=customer.cookie;
     const admin=staff.cookie;
     const billing=(await call('/api/account/addresses',{cookie})).result[0].id;
@@ -1734,6 +1738,65 @@ async function studioServiceSales(customer,stranger,staff,request,project,versio
     const buyerBilling=(await call('/api/account/addresses',{method:'POST',cookie:buyer.cookie,body:{
         label:'Billing',recipient:'Fixture buyer',line1:'3 Test Street',city:'Toronto',province:'ON',postal_code:'M5V 1A1'
     }})).result.id;
+    {
+    const mixed=await account();
+    const shipping=(await call('/api/account/addresses',{cookie:mixed.cookie,method:'POST',body:{
+        label:'Mixed fixture',recipient:'Fixture buyer',line1:'3 Test Street',city:'Toronto',province:'ON',postal_code:'M5V 1A1'
+    }})).result.id;
+    const offers=[{kind:'public_digital',source_id:published.id}];
+    for (const quoted_cents of [3500,3600]) {
+        const id=randomUUID();
+        await call('/api/catalog/customization/'+product+'/requests/'+id,{cookie:mixed.cookie,method:'POST',status:204,body:{scale_percent:100,quantity:1}});
+        await call('/api/admin/customization/requests/'+mixed.id+'/'+id,{cookie:admin,method:'POST',status:204,body:{quoted_cents,note:'Mixed fixture',validity_days:14}});
+        offers.push({kind:'customization',source_id:id});
+    }
+    for (const offer of offers) {
+        await call('/api/cart/offers/'+offer.kind+'/'+offer.source_id,{cookie:mixed.cookie,method:'PUT',status:204,body:{saved:true}});
+    }
+    await call('/api/cart/items/'+stockItem,{cookie:mixed.cookie,method:'PUT',status:204,body:{quantity:1}});
+    const choice={include_cart:true,offers,shipping};
+    const combined='/api/checkout/unified/';
+    await call(combined+'review',{cookie:stranger.cookie,method:'POST',body:choice,status:409});
+    const review=(await call(combined+'review',{cookie:mixed.cookie,method:'POST',body:choice})).result;
+    assert.equal(review.subtotal_cents,10300);
+    assert.equal(review.shipping_cents,2769);
+    assert.equal(review.tax_cents,1699);
+    const input={choice,key:randomUUID(),quote_version:review.quote_version};
+    const submit=()=>call(combined+'confirm',{cookie:mixed.cookie,method:'POST',body:input});
+    const [one,two]=await Promise.all([submit(),submit()]);
+    const mixedOrder=one.result.id;
+    assert.equal(two.result.id,mixedOrder);
+    await call(combined+'confirm',{cookie:mixed.cookie,method:'POST',body:{...input,key:randomUUID()},status:409});
+    assert.equal(sql("SELECT stock FROM catalog_products WHERE id='"+stockItem+"'"),'1');
+    const combinedOrder=(await call('/api/orders/'+mixedOrder,{cookie:mixed.cookie})).result;
+    assert.deepEqual(combinedOrder.items.map(row=>row.origin).sort(),['catalog_customized','catalog_customized','catalog_product','studio_digital']);
+    assert.equal(combinedOrder.items.flatMap(row=>row.checkout_tax_evidence).reduce((sum,tax)=>sum+tax.amount_cents,0)
+        +combinedOrder.checkout_tax_evidence.shipping_tax_cents,review.tax_cents);
+    const line=combinedOrder.items.find(row=>row.origin==='studio_digital').id;
+    const mixedDownload='/api/studio/digital/downloads/lines/'+line;
+    await call(mixedDownload,{cookie:mixed.cookie,method:'POST',status:404});
+    await call('/api/admin/orders/'+mixedOrder,{cookie:admin,method:'POST',status:204,body:'confirm_payment'});
+    const activation=sql("SELECT activated_at FROM studio_digital_sales WHERE order_line_id='"+line+"'");
+    assert.ok(activation);
+    await call('/api/admin/orders/'+mixedOrder,{cookie:admin,method:'POST',status:204,body:'confirm_payment'});
+    assert.equal(sql("SELECT activated_at FROM studio_digital_sales WHERE order_line_id='"+line+"'"),activation);
+    await call(mixedDownload,{cookie:stranger.cookie,method:'POST',status:404});
+    await call(mixedDownload,{cookie:mixed.cookie,method:'POST'});
+    const collectionId=randomUUID();
+    await call('/api/catalog/customization/'+product+'/requests/'+collectionId,{cookie:mixed.cookie,method:'POST',status:204,body:{scale_percent:100,quantity:1}});
+    await call('/api/admin/customization/requests/'+mixed.id+'/'+collectionId,{cookie:admin,method:'POST',status:204,body:{quoted_cents:3555,note:'Combined pickup fixture',validity_days:14}});
+    await call('/api/cart/offers/customization/'+collectionId,{cookie:mixed.cookie,method:'PUT',status:204,body:{saved:true}});
+    await call('/api/cart/items/'+stockItem,{cookie:mixed.cookie,method:'PUT',status:204,body:{quantity:1}});
+    const pickupChoice={include_cart:true,offers:[{kind:'customization',source_id:collectionId}]};
+    const pickupReview=(await call(combined+'review',{cookie:mixed.cookie,method:'POST',body:pickupChoice})).result;
+    assert.equal(pickupReview.subtotal_cents,4755);
+    assert.equal(pickupReview.shipping_cents,0);
+    const pickup=(await call(combined+'confirm',{cookie:mixed.cookie,method:'POST',body:{choice:pickupChoice,key:randomUUID(),quote_version:pickupReview.quote_version}})).result.id;
+    assert.equal(sql("SELECT stock FROM catalog_products WHERE id='"+stockItem+"'"),'0');
+    await call('/api/orders/'+pickup+'/cancel',{cookie:mixed.cookie,method:'POST',status:204});
+    assert.equal(sql("SELECT stock FROM catalog_products WHERE id='"+stockItem+"'"),'1');
+    console.log('Unified checkout passed for exact taxes, physical shipping, concurrent retries, stock and paid digital access.');
+    }
     const buyerQuote=(await call(publicSale+'?billing='+buyerBilling,{cookie:buyer.cookie})).result;
     assert.equal(buyerQuote.quote.offer.title,listing.title);
     assert.equal(buyerQuote.quote.offer.artifact_id,undefined);
@@ -2107,7 +2170,7 @@ async function main() {
     assert.equal(sql("SELECT stock FROM catalog_products WHERE id='"+stockItem+"'"),'2');
     console.log('Quoted delivery passed for customer isolation, stale reviews, exact amounts and concurrent retries.');
     await paidCredits(customer,stranger,staff);
-    await studioServiceSales(customer,stranger,staff,professional.id,created.id,upload.version,upload.id);
+    await studioServiceSales(customer,stranger,staff,professional.id,created.id,upload.version,upload.id,product,stockItem);
     await membershipSmoke(customer,stranger,staff,product);
     await subscriptionSmoke(stranger,staff,customer);
     await assistantSettingsSmoke(customer,staff);
