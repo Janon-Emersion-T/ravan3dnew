@@ -83,6 +83,7 @@ pub(super) enum Service {
     Generation,
     Regeneration,
     Membership,
+    Processing,
 }
 
 impl Service {
@@ -96,6 +97,7 @@ impl Service {
             Self::Generation => "generation",
             Self::Regeneration => "regeneration",
             Self::Membership => "membership",
+            Self::Processing => "processing",
         }
     }
 }
@@ -232,6 +234,7 @@ async fn save_rule(
                     | "generation"
                     | "regeneration"
                     | "membership"
+                    | "processing"
             )
         })
         || ((input.product_id.is_some() || input.kind == "free_shipping")
@@ -242,7 +245,7 @@ async fn save_rule(
     let generation_scopes = input
         .scopes
         .iter()
-        .filter(|scope| matches!(scope.as_str(), "generation" | "regeneration"))
+        .filter(|scope| matches!(scope.as_str(), "generation" | "regeneration" | "processing"))
         .count();
     if generation_scopes > 0
         && (generation_scopes != input.scopes.len()

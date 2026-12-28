@@ -210,7 +210,7 @@ function jobs(project){
     const rows=project.jobs.map(job=>{
         const text=jobStates[job.status]??job.status;
         const entry=node('div',undefined,'record');
-        entry.append(node('p',(methods[job.operation]??job.operation)+' · '+text));
+        entry.append(node('p',(methods[job.operation]??processingNames[job.operation]??job.operation)+' · '+text));
         if(activeJobs.has(job.status)){
             const progress=node('progress');progress.max=100;progress.value=job.progress;
             progress.setAttribute('aria-label','Generation progress');entry.append(progress);
@@ -234,6 +234,53 @@ async function preview(url, description){
         if(viewing===controller&&error.name!=='AbortError'){clearViewer();throw error;}
     }
 }
+const processingNames={retopology:'Retopology',texturing:'Apply texture'};
+
+function processingForm(project,version){
+    const available=Object.keys(processingNames).filter(operation=>config[operation]);
+    if(!config.tripo||!config.openai||!available.length)return null;
+    const details=node('details');
+    details.append(node('summary','Process this approved model'));
+    const form=node('form');
+    const [operationBox,operation]=input('Operation','select');
+    operation.replaceChildren(...available.map(name=>new Option(processingNames[name],name)));
+    const [facesBox,faces]=input('Target triangle count','number',{min:500,max:20000,step:1,value:5000});
+    const [textureBox,texture]=input('Texture description','textarea',{maxLength:500});
+    const [codeBox,code]=input('Promotion codes, separated by commas (optional)','text',{maxLength:168});
+    const [consentBox,consent]=input('Send this approved model to the processing provider','checkbox',{required:true});
+    const sync=()=>{
+        facesBox.hidden=operation.value!=='retopology';
+        faces.required=!facesBox.hidden;
+        textureBox.hidden=operation.value!=='texturing';
+        texture.required=!textureBox.hidden;
+    };
+    let key=crypto.randomUUID();
+    form.addEventListener('input',()=>{key=crypto.randomUUID();sync();});
+    sync();
+    form.append(operationBox,facesBox,textureBox,codeBox,consentBox,node('button','Review credit price'));
+    formAction(form,async()=>{
+        if(editDirty)throw new Error('Save the specification before processing.');
+        const name=operation.value;
+        const promo=code.value.trim();
+        const id=key;
+        const query=new URLSearchParams({operation:name});
+        if(promo)query.set('promo_code',promo);
+        const quote=await api(root+'/generation-prices?'+query);
+        if(key!==id||current?.id!==project.id||current.revision!==project.revision)return;
+        if(quote.authorized_units>quote.granted)throw new Error('You do not have enough generation credits for this operation.');
+        if(!confirm('Use '+quote.authorized_units+' generation credits for '+processingNames[name]+'?'))return;
+        await api(path(project.id,'/processing'),{method:'POST',body:{
+            id,revision:project.revision,version:version.id,operation:name,consent:consent.checked,
+            ...(name==='retopology'?{face_limit:Number(faces.value)}:{texture_prompt:texture.value.trim()}),
+            promo_code:promo||null,promotion_version:quote.promotion_version,authorized_units:quote.authorized_units,
+        }});
+        await refresh();
+        show('Model processing queued.');
+    });
+    details.append(form);
+    return details;
+}
+
 function versions(project){
     const rows=project.versions.map((version,i)=>{
         const entry=node('div',undefined,'record');
@@ -244,6 +291,10 @@ function versions(project){
         if(version.digital)entry.append(link('Review digital license · '+money(version.digital.price_cents),
             '/studio/digital/?version='+encodeURIComponent(version.id)));
         if(version.review?.note) entry.append(node('p',version.review.note));
+        if(version.review?.decision==='approved'&&project.state==='draft'){
+            const panel=processingForm(project,version);
+            if(panel)entry.append(panel);
+        }
         if(version.can_preview) entry.append(button('Preview',async()=>{
             await preview(path(project.id,'/files/'+version.file_id),
                 'Visual preview. Review the version status for manufacturing approval.');

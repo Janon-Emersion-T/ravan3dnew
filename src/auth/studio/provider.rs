@@ -222,9 +222,19 @@ impl<'a> Api<'a> {
         } else {
             "reference.jpg"
         };
-        let part = multipart::Part::bytes(image.bytes.clone())
+        self.upload_named(name, &image.mime, image.bytes.clone())
+            .await
+    }
+
+    async fn upload_named(
+        &self,
+        name: &'static str,
+        mime: &str,
+        bytes: Vec<u8>,
+    ) -> Upstream<String> {
+        let part = multipart::Part::bytes(bytes)
             .file_name(name)
-            .mime_str(&image.mime)
+            .mime_str(mime)
             .map_err(|_| Failure::Invalid)?;
         let raw = json_response(
             self.post("/files")?
@@ -251,6 +261,17 @@ impl<'a> Api<'a> {
             uploads.push((view.as_str(), self.upload(image).await?));
         }
         generation_payload(operation, model, prompt, &uploads)
+    }
+
+    pub(super) async fn prepare_processing(
+        &self,
+        operation: &super::processing::Operation,
+        model: Vec<u8>,
+    ) -> Upstream<(&'static str, Value)> {
+        let token = self
+            .upload_named("approved-model.glb", "model/gltf-binary", model)
+            .await?;
+        Ok(operation.payload(&token))
     }
 
     pub(super) async fn submit(&self, path: &str, payload: Value) -> Upstream<Uuid> {

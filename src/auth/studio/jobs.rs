@@ -24,6 +24,8 @@ struct Generate {
     promotion_version: Option<String>,
     #[serde(skip)]
     automatic: bool,
+    #[serde(skip)]
+    processing: Option<processing::Model>,
 }
 #[derive(Deserialize, Serialize)]
 struct Snapshot {
@@ -31,6 +33,8 @@ struct Snapshot {
     prompt: String,
     references: Vec<Ref>,
     safety_usage: Uuid,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    processing: Option<processing::Model>,
 }
 
 fn validate(input: &mut Generate) -> Result<()> {
@@ -118,6 +122,36 @@ pub(super) async fn auto_enqueue(
             promo_code: None,
             promotion_version: None,
             automatic: true,
+            processing: None,
+        },
+    )
+    .await
+}
+
+pub(super) async fn enqueue_processing(
+    db: &PgPool,
+    user: Uuid,
+    project: Uuid,
+    request: processing::Request,
+) -> Result<Uuid> {
+    let operation = request.model.operation.name().to_owned();
+    enqueue(
+        db,
+        user,
+        project,
+        Generate {
+            id: request.id,
+            revision: request.revision,
+            operation,
+            prompt: String::new(),
+            references: Vec::new(),
+            confirmed: true,
+            repeat: false,
+            authorized_units: Some(request.authorized_units),
+            promo_code: request.promo_code,
+            promotion_version: request.promotion_version,
+            automatic: false,
+            processing: Some(request.model),
         },
     )
     .await
@@ -140,7 +174,9 @@ async fn enqueue(db: &PgPool, user: Uuid, project: Uuid, input: Generate) -> Res
     if p.revision != input.revision {
         return Err(CHANGED);
     }
-    if !matches!(p.method.as_str(), "text" | "image" | "multiview") {
+    if let Some(source) = input.processing.as_ref() {
+        processing::approved(&mut tx, project, source.version).await?;
+    } else if !matches!(p.method.as_str(), "text" | "image" | "multiview") {
         return Err(UNAVAILABLE);
     }
     let ids = input.references.iter().map(|r| r.id).collect::<Vec<_>>();
@@ -181,9 +217,12 @@ async fn enqueue(db: &PgPool, user: Uuid, project: Uuid, input: Generate) -> Res
     } else {
         instructions.to_owned()
     };
-    let fingerprint = digest(&encode(
-        &json!({"specification":spec,"prompt":instructions,"references":input.references,"operation":input.operation}),
-    )?);
+    let mut request_fingerprint = json!({"specification":spec,"prompt":instructions,
+        "references":input.references,"operation":input.operation});
+    if let Some(processing) = &input.processing {
+        request_fingerprint["processing"] = json!(processing);
+    }
+    let fingerprint = digest(&encode(&request_fingerprint)?);
     if !input.repeat {
         let duplicate: Option<Uuid> = sqlx::query_scalar(
             "SELECT id FROM studio_jobs WHERE project_id=$1 AND dedupe=$2
@@ -217,11 +256,12 @@ async fn enqueue(db: &PgPool, user: Uuid, project: Uuid, input: Generate) -> Res
     } else {
         input.operation.as_str()
     };
+    let uses_free = free > 0 && input.processing.is_none();
     let price = generation_prices::quote(
         &mut tx,
         user,
         price_operation,
-        free > 0,
+        uses_free,
         input.promo_code.as_deref(),
         true,
     )
@@ -266,6 +306,7 @@ async fn enqueue(db: &PgPool, user: Uuid, project: Uuid, input: Generate) -> Res
         prompt,
         references: input.references,
         safety_usage: safety,
+        processing: input.processing,
     };
     sqlx::query(
         "INSERT INTO studio_jobs(id,project_id,user_id,operation,usage_id,grant_id,dedupe,snapshot,uses_free_allowance)
@@ -279,7 +320,7 @@ async fn enqueue(db: &PgPool, user: Uuid, project: Uuid, input: Generate) -> Res
     .bind(grant)
     .bind(fingerprint)
     .bind(encode(&snapshot)?)
-    .bind(free > 0)
+    .bind(uses_free)
     .execute(&mut *tx)
     .await?;
     promotions::record_generation(&mut tx, user, input.id, price.promotion.as_ref()).await?;
@@ -431,7 +472,9 @@ async fn submission_allowed(db: &PgPool, work: &Work) -> Result<bool> {
     Ok(sqlx::query_scalar(
         "SELECT s.enabled AND t.enabled AND o.enabled
            AND CASE $2 WHEN 'text' THEN t.text_enabled WHEN 'image' THEN t.image_enabled
-                        WHEN 'multiview' THEN t.multiview_enabled ELSE false END
+                        WHEN 'multiview' THEN t.multiview_enabled
+                        WHEN 'retopology' THEN t.retopology_enabled
+                        WHEN 'texturing' THEN t.texturing_enabled ELSE false END
            AND EXISTS(SELECT 1 FROM users WHERE id=$1 AND status='active' AND email_verified_at IS NOT NULL)
            AND NOT EXISTS(SELECT 1 FROM studio_customer_overrides WHERE user_id=$1 AND suspended)
          FROM studio_settings s JOIN studio_providers t ON t.name='tripo'
@@ -493,8 +536,9 @@ async fn start(db: &PgPool, work: &Work, snapshot: &Snapshot, model: Reserved) -
             }
         }
     }
-    let safety_text =
-        encode(&json!({"prompt":snapshot.prompt,"specification":snapshot.specification}))?;
+    let safety_text = encode(
+        &json!({"prompt":snapshot.prompt,"specification":snapshot.specification,"model_processing":snapshot.processing}),
+    )?;
     let mut rule_tx = db.begin().await?;
     if operations::restricted_terms(&mut rule_tx, work.project_id, "generation", &safety_text)
         .await?
@@ -562,10 +606,26 @@ async fn start(db: &PgPool, work: &Work, snapshot: &Snapshot, model: Reserved) -
     }
     drop(refs);
     let api = provider::Api::tripo(&tripo_key, model.timeout_seconds);
-    let Ok((endpoint, body)) = api
-        .prepare(&work.operation, &model.model, &snapshot.prompt, &images)
-        .await
-    else {
+    let prepared = if let Some(input) = snapshot.processing.as_ref() {
+        match processing::source(db, work.project_id, input.version).await {
+            Ok(source) => api.prepare_processing(&input.operation, source).await,
+            Err(_) => {
+                return fail(
+                    db,
+                    work,
+                    snapshot,
+                    false,
+                    "accounted",
+                    "The approved model is unavailable",
+                )
+                .await;
+            }
+        }
+    } else {
+        api.prepare(&work.operation, &model.model, &snapshot.prompt, &images)
+            .await
+    };
+    let Ok((endpoint, body)) = prepared else {
         return fail(
             db,
             work,
@@ -686,10 +746,13 @@ async fn complete(
         return Ok(());
     }
     cart::lock_account(&mut tx, work.user_id).await?;
-    let p=sqlx::query_as(
+    let mut p: projects::Project=sqlx::query_as(
         "SELECT id,user_id,title,method,state,revision,specification::text AS specification,summary,active_version
          FROM studio_projects WHERE id=$1 AND state<>'deleted' FOR UPDATE",
     ).bind(work.project_id).fetch_optional(&mut *tx).await?.ok_or(MISSING)?;
+    if let Some(source) = snapshot.processing.as_ref() {
+        p.active_version = Some(source.version);
+    }
     let file = Uuid::new_v4();
     let stored = files::store(
         &mut tx,
@@ -697,7 +760,12 @@ async fn complete(
         file,
         "generated",
         files::File {
-            name: "Generated preview.glb".into(),
+            name: if snapshot.processing.is_some() {
+                "Processed model.glb"
+            } else {
+                "Generated preview.glb"
+            }
+            .into(),
             mime: "model/gltf-binary".into(),
             contents,
         },

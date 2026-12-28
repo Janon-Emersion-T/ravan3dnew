@@ -103,6 +103,7 @@ fn request(id: Uuid, prompt: &str) -> Generate {
         promo_code: None,
         promotion_version: None,
         automatic: false,
+        processing: None,
     }
 }
 
@@ -602,4 +603,178 @@ async fn assistant_project_budget_reserves_tokens_before_concurrent_responses(po
             .unwrap(),
         160
     );
+}
+
+#[sqlx::test(migrations = "./migrations")]
+#[ignore = "requires disposable PostgreSQL and a test Studio master key"]
+async fn retopology_requires_approved_input_and_creates_a_reviewed_branch(pool: PgPool) {
+    let (user, project) = provision(&pool).await;
+    sqlx::query("UPDATE studio_providers SET retopology_enabled=true WHERE name='tripo'")
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO studio_generation_prices(operation,credit_units) VALUES('retopology',3)",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query("INSERT INTO studio_credit_grants(id,user_id,actor,amount,reason) VALUES($1,$2,$2,4,'Fixture')")
+        .bind(Uuid::new_v4()).bind(user).execute(&pool).await.unwrap();
+    sqlx::query("INSERT INTO promotion_codes(id,code,enabled,kind,amount,membership_stack,max_per_customer,actor,scopes)
+        VALUES(gen_random_uuid(),'RETOTOOL',true,'fixed',1,false,1,$1,ARRAY['processing'])")
+        .bind(user).execute(&pool).await.unwrap();
+
+    let (a, b, c, d) = ([0., 0., 0.], [1., 0., 0.], [0., 1., 0.], [0., 0., 1.]);
+    let mesh = vec![[a, c, b], [a, b, d], [b, c, d], [c, a, d]];
+    let bytes = geometry::encode_glb(&mesh).unwrap();
+    let mut tx = pool.begin().await.unwrap();
+    let p = projects::lock(&mut tx, project, user).await.unwrap();
+    let file = Uuid::new_v4();
+    files::store(
+        &mut tx,
+        project,
+        file,
+        "uploaded",
+        files::File {
+            name: "Fixture.glb".into(),
+            mime: "model/gltf-binary".into(),
+            contents: bytes.clone(),
+        },
+    )
+    .await
+    .unwrap();
+    let version = files::version(
+        &mut tx,
+        &p,
+        file,
+        None,
+        json!({}),
+        &geometry::analyse(&mesh, "model units").unwrap(),
+    )
+    .await
+    .unwrap();
+    let (initial_free, _) = cost::allowance(&mut tx, user).await.unwrap();
+    let quote = generation_prices::quote(
+        &mut tx,
+        user,
+        "retopology",
+        initial_free > 0,
+        Some("RETOTOOL"),
+        false,
+    )
+    .await
+    .unwrap();
+    assert_eq!(quote.charge, 2);
+    let stamp = promotions::version(quote.promotion.as_ref()).unwrap();
+    tx.commit().await.unwrap();
+
+    let payload = |id: Uuid, version: Uuid| {
+        serde_json::from_value::<processing::Request>(json!({
+            "id":id,"revision":1,"version":version,"operation":"retopology","face_limit":2000,
+            "authorized_units":2,"promo_code":"RETOTOOL","promotion_version":stamp,"consent":true,
+        }))
+        .unwrap()
+    };
+    assert!(
+        enqueue_processing(&pool, user, project, payload(Uuid::new_v4(), version))
+            .await
+            .is_err()
+    );
+    assert!(
+        enqueue_processing(
+            &pool,
+            user,
+            project,
+            payload(Uuid::new_v4(), Uuid::new_v4())
+        )
+        .await
+        .is_err()
+    );
+    sqlx::query("INSERT INTO studio_reviews(version_id,actor,decision,note) VALUES($1,$2,'approved','Fixture model')")
+        .bind(version).bind(user).execute(&pool).await.unwrap();
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let fixture = Fixture {
+        base: base.clone(),
+        task: Uuid::new_v4(),
+        asset: bytes,
+        called: Arc::new(AtomicUsize::new(0)),
+        unknown: Arc::new(AtomicBool::new(false)),
+    };
+    let app = Router::new()
+        .route("/moderations", post(moderation))
+        .route("/responses", post(response))
+        .route(
+            "/files",
+            post(|h: HeaderMap, body: axum::body::Bytes| async move {
+                assert!(
+                    h["content-type"]
+                        .to_str()
+                        .unwrap()
+                        .starts_with("multipart/form-data;")
+                );
+                assert!(body.windows(18).any(|w| w == b"approved-model.glb"));
+                assert!(body.windows(4).any(|w| w == b"glTF"));
+                Json(json!({"code":0,"data":{"file_token":"file_ApprovedModel"}}))
+            }),
+        )
+        .route(
+            "/mesh/decimate",
+            post(
+                |State(f): State<Fixture>, Json(body): Json<Value>| async move {
+                    assert_eq!(
+                        body,
+                        json!({"input":"file_ApprovedModel","model":"v3.0","face_limit":2000,
+                "quad":false,"smart_uv":true})
+                    );
+                    f.called.fetch_add(1, Ordering::SeqCst);
+                    Json(json!({"code":0,"data":{"task_id":f.task}}))
+                },
+            ),
+        )
+        .route("/tasks/{id}", get(result))
+        .route("/asset", get(asset))
+        .with_state(fixture.clone());
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    provider::MOCK_BASE
+        .scope(base, async {
+            let (a, b) = tokio::join!(
+                enqueue_processing(&pool, user, project, payload(Uuid::new_v4(), version)),
+                enqueue_processing(&pool, user, project, payload(Uuid::new_v4(), version))
+            );
+            let job = a.unwrap();
+            assert_eq!(job, b.unwrap());
+            let mut tx = pool.begin().await.unwrap();
+            assert_eq!(
+                cost::allowance(&mut tx, user).await.unwrap(),
+                (initial_free, 2)
+            );
+            tx.commit().await.unwrap();
+            process(&pool, &claim(&pool).await.unwrap().unwrap())
+                .await
+                .unwrap();
+            sqlx::query("UPDATE studio_jobs SET next_at=now() WHERE id=$1")
+                .bind(job)
+                .execute(&pool)
+                .await
+                .unwrap();
+            process(&pool, &claim(&pool).await.unwrap().unwrap())
+                .await
+                .unwrap();
+            let result: (String, String, Uuid, i64) = sqlx::query_as(
+                "SELECT j.status,j.credit_state,v.parent_id,
+                (SELECT count(*) FROM commerce_promotion_redemptions WHERE studio_job_id=j.id)
+             FROM studio_jobs j JOIN studio_versions v ON v.job_id=j.id WHERE j.id=$1",
+            )
+            .bind(job)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+            assert_eq!(result, ("review".into(), "spent".into(), version, 1));
+            assert_eq!(fixture.called.load(Ordering::SeqCst), 1);
+        })
+        .await;
+    server.abort();
 }

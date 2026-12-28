@@ -16,6 +16,8 @@ pub(super) struct Provider {
     pub text_enabled: bool,
     pub image_enabled: bool,
     pub multiview_enabled: bool,
+    pub retopology_enabled: bool,
+    pub texturing_enabled: bool,
 }
 
 pub(super) async fn provider(db: &PgPool, name: &str) -> Result<Provider> {
@@ -62,6 +64,8 @@ pub(super) async fn reserve(
         "text" => provider.text_enabled,
         "image" => provider.image_enabled,
         "multiview" => provider.multiview_enabled,
+        "retopology" => provider.retopology_enabled,
+        "texturing" => provider.texturing_enabled,
         _ => true,
     };
     let version = provider
@@ -95,10 +99,15 @@ pub(super) async fn reserve(
             "The provider budget currently prevents this request",
         ));
     }
+    let model = match operation {
+        "retopology" => "v3.0",
+        "texturing" => "v3.5-20260815",
+        _ => &provider.model,
+    };
     sqlx::query(
         "INSERT INTO studio_usage(id,user_id,project_id,provider,operation,model,credential_version,
            quote_micros,input_rate,output_rate) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)",
-    ).bind(id).bind(user).bind(project).bind(name).bind(operation).bind(&provider.model).bind(version)
+    ).bind(id).bind(user).bind(project).bind(name).bind(operation).bind(model).bind(version)
         .bind(hold).bind(provider.input_micros_per_million).bind(provider.output_micros_per_million)
         .execute(&mut **tx).await?;
     Ok(provider)

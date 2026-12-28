@@ -46,6 +46,12 @@ Reference documentation
 - [Tripo uploads](https://developers.tripo3d.ai/en/docs/files)
 - [Tripo image and multiview parameters](https://developers.tripo3d.ai/en/docs/generation-multiview-to-model/standard)
 
+## Processing an approved model
+
+Enable **Retopology** or **Texturing** in the Tripo provider settings, then set each operation's credit price. Customers can open **Process this approved model** on an approved Studio version, consent to sending the private model to Tripo, and review the credit charge. Compatible processing promotion codes reduce eligible credit charges. Model processing draws from available credits and preserves the generation allowance.
+
+Retopology produces a triangle mesh and accepts a target of 500 to 20,000 faces. Texturing accepts a description of the intended finish. The worker uploads the approved GLB using a private file token, checks the operation against the mandatory safety policy, and uses the existing job and credit ledgers. A completed job branches from the selected source version and requires independent staff review. Local fixtures verify request shapes and the retopology lifecycle. Live provider verification requires configured OpenAI and Tripo credentials. [Tripo retopology](https://developers.tripo3d.ai/en/docs/mesh-decimate), [Tripo texturing](https://developers.tripo3d.ai/en/docs/models-texture)
+
 ## Allowances and recovery
 
 Authorized staff can configure paid credit packages and billing tax rules in **AI Control Center → Generation credit sales**. The bank transfer instructions come from the shared delivery policy. Customers choose a package and Canadian billing address, review its price and tax, then place a Studio credit order. An approved tax rule is required for the selected province. There are no default service tax rates. Stripe uses the existing isolated sandbox configuration.
@@ -120,7 +126,7 @@ Use PostgreSQL 15 or newer and a disposable PostgreSQL database for tests. Studi
 
 ## Scope boundaries
 
-Automatic generation applies to eligible text projects. Image and multiview jobs require explicit confirmation and the selection of reference views. Archives outside supported model formats, arbitrary mesh edits, external glTF dependencies, paid texturing or conversion operations, alternate providers and browser push are outside the current implementation. Human design intake handles unsupported changes. Browser push activation would require HTTPS, service-worker registration, a VAPID key pair protected as application secrets, expiring push subscriptions and explicit user consent.
+Automatic generation applies to eligible text projects. Image and multiview jobs require explicit confirmation and the selection of reference views. Archives outside supported model formats, arbitrary mesh edits, external glTF dependencies, additional provider conversions, alternate providers and browser push are outside the current implementation. Human design intake handles unsupported changes. Browser push activation would require HTTPS, service-worker registration, a VAPID key pair protected as application secrets, expiring push subscriptions and explicit user consent.
 
 This implementation does not sell credits, take Stripe payments, grant digital downloads, or calculate actual manufacturing profit. Production verification of the provider contracts requires provisioned provider accounts, an active encrypted key, enabled spending limits and a controlled provider verification window. SMTP delivery requires a real configured mail relay.
 

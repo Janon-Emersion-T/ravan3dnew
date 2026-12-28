@@ -16,6 +16,7 @@ mod generation_prices;
 pub(super) mod geometry;
 mod jobs;
 mod operations;
+mod processing;
 mod projects;
 mod provider;
 mod services;
@@ -113,6 +114,7 @@ pub(super) fn routes(db: PgPool) -> Router<PgPool> {
         .merge(digital_sales::routes())
         .merge(generation_prices::routes())
         .merge(jobs::routes())
+        .merge(processing::routes())
         .merge(services::routes())
         .merge(admin::routes())
         .merge(operations::routes())

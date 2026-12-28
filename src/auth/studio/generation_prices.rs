@@ -25,11 +25,12 @@ pub(super) async fn quote(
     code: Option<&str>,
     reserve: bool,
 ) -> Result<JobPrice> {
-    if !matches!(operation, "text" | "image" | "multiview" | "regeneration") {
+    let processing = processing::OPERATIONS.contains(&operation);
+    if !processing && !matches!(operation, "text" | "image" | "multiview" | "regeneration") {
         return Err(bad());
     }
     let code = code.filter(|code| !code.trim().is_empty());
-    if free {
+    if free && !processing {
         if code.is_some() {
             return Err(Error(
                 StatusCode::CONFLICT,
@@ -42,10 +43,10 @@ pub(super) async fn quote(
         });
     }
     let units = units(tx, user, operation).await?;
-    let service = if operation == "regeneration" {
-        promotions::Service::Regeneration
-    } else {
-        promotions::Service::Generation
+    let service = match operation {
+        "regeneration" => promotions::Service::Regeneration,
+        _ if processing => promotions::Service::Processing,
+        _ => promotions::Service::Generation,
     };
     let promotion =
         promotions::review_service(tx, user, service, code, i64::from(units), reserve).await?;
@@ -128,7 +129,8 @@ async fn save(
     if !matches!(
         input.operation.as_str(),
         "text" | "image" | "multiview" | "regeneration"
-    ) || input.credit_units.is_some_and(|n| !(1..=100).contains(&n))
+    ) && !processing::OPERATIONS.contains(&input.operation.as_str())
+        || input.credit_units.is_some_and(|n| !(1..=100).contains(&n))
         || (input.user_id.is_none() && input.credit_units.is_none())
     {
         return Err(bad());
