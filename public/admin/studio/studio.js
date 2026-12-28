@@ -94,7 +94,7 @@ async function openProject(item){
     const area=$('project-detail');
     const actions=node('div',undefined,'row');
     actions.append(button('Use this customer in allowances',()=>copyCustomer(item)));
-    area.replaceChildren(actions);
+    area.replaceChildren(actions,slicerPanel(project));
     if(configuration){
         const budget=node('details');
         budget.append(node('summary','Project assistant token limit'),
@@ -225,6 +225,71 @@ async function openProject(item){
         area.append(block);
     }
 }
+const slicerParameters=['bed_width_mm','bed_depth_mm','bed_height_mm','nozzle_microns','layer_microns',
+    'filament_microns','density_mg_per_cm3','infill_percent','perimeters'];
+function profileEditor(profile){
+    return quickForm([['name','text'],['enabled','checkbox'],...slicerParameters.map(name=>[name,'number'])],
+        async body=>{
+            const {name,enabled,...parameters}=body;
+            await api(root+'/slicer',{method:'POST',body:{id:profile.id,revision:profile.revision,name,enabled,parameters}});
+            show('Slicer profile saved.');
+            await loadSlicerProfiles();
+        },profile.revision?'Save profile':'Create profile',{...profile,...profile.parameters});
+}
+async function loadSlicerProfiles(){
+    const status=$('slicer-status');
+    try{
+        const data=await api(root+'/slicer');
+        status.textContent=data.available?'Slicer available for estimates.':'Slicer executable is unavailable.';
+        const defaults={bed_width_mm:220,bed_depth_mm:220,bed_height_mm:250,nozzle_microns:400,
+            layer_microns:200,filament_microns:1750,density_mg_per_cm3:1240,infill_percent:20,perimeters:2};
+        $('slicer-profiles').replaceChildren(...data.profiles.map(profileEditor),
+            profileEditor({id:crypto.randomUUID(),revision:0,parameters:defaults}));
+    }catch(error){status.textContent=error.message;}
+}
+function slicerPanel(project){
+    const panel=node('details');
+    const content=node('div');
+    panel.append(node('summary','Slicer estimates'),content);
+    const url=root+'/projects/'+project.id;
+    const refresh=async()=>{
+        const [settings,history]=await Promise.all([api(root+'/slicer'),api(url+'/slices')]);
+        const versions=project.versions.filter(v=>v.review?.decision==='approved'
+            &&v.geometry?.coordinate_units==='mm'&&v.geometry.solid_volume>0);
+        const profiles=settings.profiles.filter(p=>p.enabled);
+        content.replaceChildren();
+        if(!settings.available)content.append(node('p','Slicer executable is unavailable.'));
+        else if(!versions.length||!profiles.length)content.append(node('p','Choose an approved closed model in millimetres and enable a slicer profile.'));
+        else{
+            const form=node('form');
+            const [versionLabel,version]=input('Model version','select');
+            const [profileLabel,profile]=input('Profile','select');
+            version.replaceChildren(...versions.map(v=>new Option(v.id,v.id)));
+            profile.replaceChildren(...profiles.map(p=>new Option(p.name,p.id)));
+            form.append(versionLabel,profileLabel,node('button','Queue estimate'));
+            let key=crypto.randomUUID();
+            form.addEventListener('input',()=>{key=crypto.randomUUID();});
+            formAction(form,async()=>{
+                const chosen=profiles.find(p=>p.id===profile.value);
+                await api(url+'/versions/'+version.value+'/slices',{method:'POST',
+                    body:{id:key,profile:chosen.id,profile_revision:chosen.revision}});
+                await refresh();
+            });
+            content.append(form);
+        }
+        for(const entry of history){
+            const text=entry.profile_name+' · '+title(entry.status)+' · '+new Date(entry.created_at).toLocaleString();
+            const results=entry.status==='complete'?' · '+Math.ceil(entry.seconds/60)+' min · '+entry.material_mg/1000+' g':'';
+            content.append(node('p',text+results),node('p','Model '+entry.version_id));
+        }
+        if(history.some(row=>['queued','running'].includes(row.status))){
+            content.append(button('Refresh estimates',refresh));
+        }
+    };
+    panel.addEventListener('toggle',()=>{if(panel.open)refresh().catch(error=>{content.textContent=error.message;});});
+    return panel;
+}
+
 const settingsDefs=[
     ...['enabled','professional','catalog','uploaded_models','customer_email','failure_email'].map(key=>[key,'checkbox']),
     ...['free_allowance','free_lifetime_days','projects_limit','versions_limit','storage_bytes','retention_days','queue_limit','concurrency',
@@ -291,6 +356,7 @@ async function config(){
     try{configuration=await api(root+'/configuration');}
     catch(error){output.textContent=error.message;return;}
     output.textContent='Budget values are in millionths of a Canadian dollar.';
+    await loadSlicerProfiles();
     const providers=[];
     for(const p of configuration.providers){
         const provider=node('article');provider.append(node('h3',p.name==='openai'?'OpenAI':'Tripo AI'));

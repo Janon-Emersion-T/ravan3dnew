@@ -20,6 +20,7 @@ mod processing;
 mod projects;
 mod provider;
 mod services;
+mod slicer;
 mod spec;
 mod talk;
 
@@ -116,6 +117,7 @@ pub(super) fn routes(db: PgPool) -> Router<PgPool> {
         .merge(jobs::routes())
         .merge(processing::routes())
         .merge(services::routes())
+        .merge(slicer::routes())
         .merge(admin::routes())
         .merge(operations::routes())
         .layer(axum::middleware::from_fn_with_state(
@@ -125,5 +127,5 @@ pub(super) fn routes(db: PgPool) -> Router<PgPool> {
 }
 
 pub(crate) async fn worker(db: PgPool) {
-    jobs::worker(db).await;
+    tokio::join!(jobs::worker(db.clone()), slicer::worker(db));
 }

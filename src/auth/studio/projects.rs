@@ -277,6 +277,7 @@ async fn lifecycle(
                (NOT EXISTS(SELECT 1 FROM studio_service_requests WHERE project_id=p.id AND state NOT IN ('declined'))
                 AND NOT EXISTS(SELECT 1 FROM studio_jobs WHERE project_id=p.id AND status IN ('queued','submitting','submitted','generating','processing','reconcile'))
                 AND NOT EXISTS(SELECT 1 FROM studio_usage WHERE project_id=p.id AND status='reserved')
+                AND NOT EXISTS(SELECT 1 FROM studio_slice_jobs WHERE project_id=p.id AND status IN ('queued','running'))
                 AND NOT EXISTS(SELECT 1 FROM studio_versions v JOIN studio_digital_policies d ON d.version_id=v.id
                                WHERE v.project_id=p.id)))",
     ).bind(id).bind(user).bind(input.state).execute(&mut *tx).await?;

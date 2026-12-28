@@ -1600,6 +1600,41 @@ async function main() {
     });
     await call(path+'/files/'+oriented.file_id,{cookie});
     console.log('Studio rotation smoke passed for dimension changes, source lineage, stale revisions and review gating.');
+    if(process.env.STUDIO_SMOKE_SLICER_FIXTURE==='true'){
+        const slicer='/api/admin/studio/slicer';
+        const body={id:randomUUID(),revision:0,name:'Approved fixture profile',enabled:true,parameters:{
+            bed_width_mm:220,bed_depth_mm:220,bed_height_mm:250,nozzle_microns:400,layer_microns:200,
+            filament_microns:1750,density_mg_per_cm3:1240,infill_percent:20,perimeters:2,
+        }};
+        const save=(data,status=204)=>call(slicer,{cookie:admin,method:'POST',body:data,status});
+        await save({...body,parameters:{...body.parameters,post_process:'disallowed fixture'}},422);
+        await save({...body,parameters:{...body.parameters,layer_microns:400}},400);
+        await save(body);
+        const {result: configuration}=await call(slicer,{cookie:admin});
+        assert.equal(configuration.available,true);
+        const fixtureProfile=configuration.profiles.find(item=>item.id===body.id);
+        assert.equal(fixtureProfile.revision,1);
+        await call(slicer,{cookie,status:401});
+        const queue='/api/admin/studio/projects/'+created.id+'/versions/'+rotation.version+'/slices';
+        const request={id:randomUUID(),profile:body.id,profile_revision:1};
+        await call(queue,{cookie:admin,method:'POST',body:{...request,profile_revision:2},status:409});
+        await call(queue,{cookie,method:'POST',body:request,status:401});
+        await call(queue,{cookie:admin,method:'POST',body:request});
+        assert.equal((await call(queue,{cookie:admin,method:'POST',body:request})).result.id,request.id);
+        const history='/api/admin/studio/projects/'+created.id+'/slices';
+        let record;
+        for(let count=0;count<50;count++){
+            record=(await call(history,{cookie:admin})).result.find(row=>row.id===request.id);
+            if(record&&['complete','failed'].includes(record.status))break;
+            await new Promise(resolve=>setTimeout(resolve,300));
+        }
+        assert.equal(record?.status,'complete');
+        assert.equal(record.seconds,4812);
+        assert.equal(record.material_mg,12346);
+        assert.equal(record.version_id,rotation.version);
+        assert.equal(record.profile_revision,1);
+        console.log('Studio slicer process fixture passed for private inputs, fixed flags, bounded profile fields and saved estimates.');
+    }
     {
         const ageAccount=await account();
         const studioConfig='/api/admin/studio/configuration';
