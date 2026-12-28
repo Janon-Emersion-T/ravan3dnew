@@ -419,6 +419,7 @@ function versions(project){
         if(version.digital)entry.append(link('Review digital license · '+money(version.digital.price_cents),
             '/studio/digital/?version='+encodeURIComponent(version.id)));
         if(version.review?.note) entry.append(node('p',version.review.note));
+        if(version.review?.approved_weight_g)entry.append(node('p','Approved unit weight '+version.review.approved_weight_g+' g'));
         if(version.print_checks?.length){
             const check=node('details');
             check.append(node('summary','Printability reports'));
@@ -507,6 +508,7 @@ function services(project){
         if(!quote)return record;
         record.append(node('p',money(quote.amount_cents)+' · Expires '+new Date(quote.expires_at).toLocaleDateString()),node('p',quote.note));
         if(request.kind==='manufacturing'&&quote.quantity>1)record.append(node('p',quote.quantity+' items'));
+        if(request.kind==='manufacturing'&&quote.approved_weight_g)record.append(node('p',quote.approved_weight_g+' g approved per item'));
         if(!quote.decision&&new Date(quote.expires_at)>new Date()){
             for(const [name,decision] of [['Accept','accepted'],['Decline','declined'],['Request changes','changes']]){
                 record.append(button(name,async()=>{

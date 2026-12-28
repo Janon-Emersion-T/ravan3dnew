@@ -462,6 +462,7 @@ async fn project(State(db): State<PgPool>, h: HeaderMap, Path(id): Path<Uuid>) -
 struct Review {
     decision: String,
     note: String,
+    approved_weight_g: Option<i32>,
 }
 async fn review(
     State(db): State<PgPool>,
@@ -472,7 +473,11 @@ async fn review(
     origin(&h)?;
     let actor = staff::permission(&db, &h, "studio.review").await?;
     let note = clean(&input.note, 2400, false)?;
-    if !matches!(input.decision.as_str(), "approved" | "rejected" | "changes") {
+    if !matches!(input.decision.as_str(), "approved" | "rejected" | "changes")
+        || input
+            .approved_weight_g
+            .is_some_and(|grams| input.decision != "approved" || !(1..=1_000_000).contains(&grams))
+    {
         return Err(bad());
     }
     let mut tx = db.begin().await?;
@@ -481,8 +486,8 @@ async fn review(
          WHERE v.id=$1 AND p.id=$2 AND p.state<>'deleted' FOR UPDATE OF v",
     ).bind(id).bind(project).fetch_optional(&mut *tx).await?;
     let (user, job) = target.ok_or(MISSING)?;
-    let inserted:i64=sqlx::query_scalar("INSERT INTO studio_reviews(version_id,actor,decision,note) VALUES($1,$2,$3,$4) RETURNING id")
-        .bind(id).bind(actor).bind(&input.decision).bind(note).fetch_one(&mut *tx).await?;
+    let inserted:i64=sqlx::query_scalar("INSERT INTO studio_reviews(version_id,actor,decision,note,approved_weight_g) VALUES($1,$2,$3,$4,$5) RETURNING id")
+        .bind(id).bind(actor).bind(&input.decision).bind(note).bind(input.approved_weight_g).fetch_one(&mut *tx).await?;
     if let Some(job) = job {
         let state = match input.decision.as_str() {
             "approved" => "approved",
@@ -513,7 +518,7 @@ async fn review(
         &mut tx,
         actor,
         "studio.model.review",
-        json!({"version":id,"decision":input.decision,"reason":note}),
+        json!({"version":id,"decision":input.decision,"reason":note,"approved_weight_g":input.approved_weight_g}),
     )
     .await?;
     tx.commit().await?;
@@ -651,11 +656,27 @@ async fn quote(
         .map(|price| price.version)
         .or(input.version)
         .or(prior);
-    let geometry: Option<String> = if let Some(version) = version {
-        let result:Option<Option<String>>=sqlx::query_scalar(
-            "SELECT geometry::text FROM studio_versions WHERE id=$1 AND project_id=$2 AND
-             ($3<>'manufacturing' OR (SELECT decision FROM studio_reviews WHERE version_id=$1 ORDER BY id DESC LIMIT 1)='approved')",
-        ).bind(version).bind(project).bind(&kind).fetch_optional(&mut *tx).await?;
+    let (geometry, approved_weight): (Option<String>, Option<i32>) = if let Some(version) = version
+    {
+        sqlx::query_scalar::<_, Uuid>(
+            "SELECT id FROM studio_versions WHERE id=$1 AND project_id=$2 FOR SHARE",
+        )
+        .bind(version)
+        .bind(project)
+        .fetch_optional(&mut *tx)
+        .await?
+        .ok_or(MISSING)?;
+        let result: Option<(Option<String>, Option<i32>)> = sqlx::query_as(
+            "SELECT v.geometry::text,r.approved_weight_g FROM studio_versions v
+             LEFT JOIN LATERAL (SELECT decision,approved_weight_g FROM studio_reviews
+                  WHERE version_id=v.id ORDER BY id DESC LIMIT 1) r ON true
+             WHERE v.id=$1 AND v.project_id=$2 AND ($3<>'manufacturing' OR r.decision='approved')",
+        )
+        .bind(version)
+        .bind(project)
+        .bind(&kind)
+        .fetch_optional(&mut *tx)
+        .await?;
         result.ok_or(Error(
             StatusCode::CONFLICT,
             "Manufacturing quotes need a staff-approved project model",
@@ -664,7 +685,7 @@ async fn quote(
         if kind == "manufacturing" {
             return Err(bad());
         }
-        None
+        (None, None)
     };
     let (amount, deposit, fees) = if let Some(fees) = input.fees {
         if kind != "professional" {
@@ -680,7 +701,8 @@ async fn quote(
     };
     let quantity = supplier.as_ref().map_or(1, |price| price.quantity);
     let record = json!({"title":title,"project":project,"kind":kind,"version":version,"quantity":quantity,"specification":parse(&snapshot)?,
-        "geometry":geometry.as_deref().map(parse).transpose()?,"amount_cents":amount,"currency":"CAD","fees":fees});
+        "geometry":geometry.as_deref().map(parse).transpose()?,"approved_weight_g":approved_weight,
+        "amount_cents":amount,"currency":"CAD","fees":fees});
     let quote = Uuid::new_v4();
     sqlx::query(
         "INSERT INTO studio_quotes(id,request_id,actor,snapshot,amount_cents,note,expires_at,deposit_cents)

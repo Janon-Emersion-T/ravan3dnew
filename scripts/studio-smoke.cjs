@@ -459,12 +459,14 @@ async function portalSmoke(customer,operator,staff,partner,other,order,project,f
         await staffProgress('rework','',409);
         await staffProgress('rework','Rework requires a staff report',409);
         const inspections=portal+'/'+issued+'/inspections';
-        const report={id:randomUUID(),decision:'rework',notes:'Scoped quality finding',weight_g:18};
+        const report={id:randomUUID(),decision:'rework',notes:'Scoped quality finding',weight_g:18,sample_quantity:1};
         const record=(path,who,body,status=204)=>call(path,{cookie:who.cookie,method:'POST',status,body});
         await record(inspections,outsider,report,404);
         await record(inspections,operator,report);
         await record(inspections,operator,report);
         await record(inspections,operator,{...report,weight_g:17},409);
+        await record(inspections,operator,{...report,sample_quantity:2},409);
+        await record(inspections,operator,{...report,id:randomUUID(),sample_quantity:100},400);
         await staffProgress('rework','Partner report is advisory',409);
         const photo=inspections+'/'+report.id+'/photos/'+randomUUID();
         const picture=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC','base64');
@@ -480,6 +482,7 @@ async function portalSmoke(customer,operator,staff,partner,other,order,project,f
         const staffInspection=admin+'/assignments/'+issued+'/inspections';
         const reports=(await call(staffInspection,{cookie:staff.cookie})).result;
         assert.equal(reports[0].weight_g,18);
+        assert.equal(reports[0].sample_quantity,1);
         assert.equal(reports[0].photos.length,1);
         const review={id:randomUUID(),decision:'rework',notes:'Staff confirmed the defect',weight_g:18};
         await record(staffInspection,staff,review);
@@ -1444,7 +1447,7 @@ async function main() {
         cookie,method:'POST',body:{width_mm:100,height_mm:100,depth_mm:80},
     })).result;
     await call('/api/admin/studio/projects/'+created.id+'/versions/'+dimensioned.version+'/review',{
-        cookie:admin,method:'POST',status:204,body:{decision:'approved',note:'Approved millimetre fixture.'},
+        cookie:admin,method:'POST',status:204,body:{decision:'approved',note:'Approved millimetre fixture.',approved_weight_g:55},
     });
     const { result: request } = await call(path + '/services', { cookie, method: 'POST', body: { kind: 'manufacturing' } });
     const {partner,offer,otherPartner}=await partnerSmoke(customer,staff);
@@ -1475,6 +1478,15 @@ async function main() {
         total_cents:receipt.total_cents,promo_code:promo.code,promotion_version:capped.promotion_version}});
     const visibleQuote=(await call(path,{cookie})).result.requests.find(row=>row.id===request.id).quote;
     assert.equal(visibleQuote.quantity,2);
+    assert.equal(visibleQuote.approved_weight_g,55);
+    const modelReview='/api/admin/studio/projects/'+created.id+'/versions/'+dimensioned.version+'/review';
+    await call(modelReview,{cookie:admin,method:'POST',status:400,
+        body:{decision:'rejected',note:'A rejected review cannot approve a weight.',approved_weight_g:60}});
+    await call(modelReview,{cookie:admin,method:'POST',status:204,
+        body:{decision:'approved',note:'Revised approved weight.',approved_weight_g:60}});
+    const afterWeight=(await call(path,{cookie})).result;
+    assert.equal(afterWeight.versions.find(version=>version.id===dimensioned.version).review.approved_weight_g,60);
+    assert.equal(afterWeight.requests.find(row=>row.id===request.id).quote.approved_weight_g,55);
     assert.equal(visibleQuote.partner_quote,undefined);
     const body = { revision: receipt.revision, total_cents: receipt.total_cents,
         promo_code:promo.code,promotion_version:receipt.promotion_version };

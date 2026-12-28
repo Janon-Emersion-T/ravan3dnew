@@ -174,7 +174,7 @@ pub(super) async fn detail(
                           AND (SELECT decision FROM studio_reviews WHERE version_id=x.id ORDER BY id DESC LIMIT 1)='approved') AS digital,
                        CASE WHEN $2::uuid IS NULL THEN (SELECT to_jsonb(d)-'artifact_id'
                           FROM studio_digital_policies d WHERE d.version_id=x.id) END AS digital_configuration,
-                       (SELECT jsonb_build_object('decision',r.decision,'note',r.note) FROM studio_reviews r
+                       (SELECT jsonb_build_object('decision',r.decision,'note',r.note,'approved_weight_g',r.approved_weight_g) FROM studio_reviews r
                         WHERE r.version_id=x.id ORDER BY r.id DESC LIMIT 1) AS review,
                        coalesce((SELECT jsonb_agg(report ORDER BY report.created_at DESC,report.job_id) FROM (
                            SELECT c.job_id,c.longest_side_mm,c.watertight,c.non_manifold,c.thinwall_ratio,c.created_at,
@@ -198,7 +198,7 @@ pub(super) async fn detail(
                        CASE WHEN $2::uuid IS NULL THEN s.private_note END AS private_note,
                        (SELECT jsonb_build_object(
                     'id',q.id,'amount_cents',q.amount_cents,'note',q.note,'expires_at',q.expires_at,
-                    'deposit_cents',q.deposit_cents,'fees',q.snapshot->'fees',
+                    'deposit_cents',q.deposit_cents,'fees',q.snapshot->'fees','approved_weight_g',q.snapshot->'approved_weight_g',
                     'promotion_eligible',EXISTS (SELECT 1 FROM studio_manufacturing_prices p WHERE p.quote_id=q.id),
                     'quantity',coalesce(q.snapshot->'quantity','1'::jsonb),
                     'decision',(SELECT decision FROM studio_quote_decisions WHERE quote_id=q.id))

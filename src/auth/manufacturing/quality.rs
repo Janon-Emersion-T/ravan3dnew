@@ -34,6 +34,7 @@ impl Side {
 struct Work {
     state: String,
     inspection_cycle: i64,
+    quantity: i32,
 }
 
 #[derive(Deserialize)]
@@ -42,6 +43,7 @@ struct Inspection {
     decision: String,
     notes: String,
     weight_g: Option<i32>,
+    sample_quantity: Option<i32>,
 }
 
 async fn scope(
@@ -63,7 +65,7 @@ async fn scope(
 
 async fn work(tx: &mut Tx<'_>, assignment: Uuid, partner: Option<Uuid>) -> Result<Work> {
     sqlx::query_as(
-        "SELECT a.state,a.inspection_cycle FROM manufacturing_assignments a
+        "SELECT a.state,a.inspection_cycle,a.quantity FROM manufacturing_assignments a
         JOIN manufacturing_partner_offers o ON o.id=a.offer_id
         WHERE a.id=$1 AND ($2::uuid IS NULL OR (a.channel='portal' AND o.partner_id=$2))
         FOR UPDATE OF a",
@@ -85,7 +87,7 @@ async fn list(
     let work = work(&mut tx, assignment, partner).await?;
     let raw: String = sqlx::query_scalar(
         "SELECT coalesce(jsonb_agg(jsonb_build_object('id',i.id,'source',i.source,'decision',i.decision,
-            'notes',i.notes,'weight_g',i.weight_g,'created_at',i.created_at,'cycle',i.inspection_cycle,
+            'notes',i.notes,'weight_g',i.weight_g,'sample_quantity',i.sample_quantity,'created_at',i.created_at,'cycle',i.inspection_cycle,
             'can_upload',i.actor=$2 AND $3 AND i.inspection_cycle=$4,
             'photos',(SELECT coalesce(jsonb_agg(p.id ORDER BY p.created_at), '[]')
               FROM manufacturing_inspection_photos p WHERE p.inspection_id=i.id))
@@ -115,6 +117,9 @@ async fn submit(
         || input
             .weight_g
             .is_some_and(|grams| !(1..=1000000).contains(&grams))
+        || input
+            .sample_quantity
+            .is_some_and(|quantity| !(1..=10_000).contains(&quantity) || input.weight_g.is_none())
     {
         return Err(bad());
     }
@@ -122,6 +127,7 @@ async fn submit(
     let work = work(&mut tx, assignment, partner).await?;
     let previous: Option<bool> = sqlx::query_scalar(
         "SELECT assignment_id=$2 AND actor=$3 AND decision=$4 AND notes=$5 AND weight_g IS NOT DISTINCT FROM $6
+            AND sample_quantity IS NOT DISTINCT FROM $7
         FROM manufacturing_inspections WHERE id=$1",
     )
     .bind(input.id)
@@ -130,6 +136,7 @@ async fn submit(
     .bind(&input.decision)
     .bind(&notes)
     .bind(input.weight_g)
+    .bind(input.sample_quantity)
     .fetch_optional(&mut *tx)
     .await?;
     if let Some(same) = previous {
@@ -142,9 +149,15 @@ async fn submit(
     if work.state != "quality_check" {
         return Err(CLOSED);
     }
+    if input
+        .sample_quantity
+        .is_some_and(|quantity| quantity > work.quantity)
+    {
+        return Err(bad());
+    }
     let inserted = sqlx::query(
-        "INSERT INTO manufacturing_inspections(id,assignment_id,inspection_cycle,source,decision,notes,weight_g,actor)
-        SELECT $1,$2,$3,$4,$5,$6,$7,$8
+        "INSERT INTO manufacturing_inspections(id,assignment_id,inspection_cycle,source,decision,notes,weight_g,actor,sample_quantity)
+        SELECT $1,$2,$3,$4,$5,$6,$7,$8,$9
         WHERE (SELECT count(*) FROM manufacturing_inspections WHERE assignment_id=$2)<50
         ON CONFLICT DO NOTHING",
     )
@@ -156,6 +169,7 @@ async fn submit(
     .bind(notes)
     .bind(input.weight_g)
     .bind(actor)
+    .bind(input.sample_quantity)
     .execute(&mut *tx)
     .await?;
     if inserted.rows_affected() != 1 {

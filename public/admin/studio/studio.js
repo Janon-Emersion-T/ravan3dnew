@@ -139,10 +139,12 @@ async function openProject(item){
             clearViewer();viewport=new AbortController();$('viewer').hidden=false;
             await modelViewer($('viewer'),root+'/projects/'+id+'/files/'+version.file_id,$('viewer-tools'),viewport.signal);
         }));
-        card.append(quickForm([controls('decision',['approved','changes','rejected']),['note','textarea']],async data=>{
+        if(version.review?.approved_weight_g)card.append(node('p','Approved unit weight '+version.review.approved_weight_g+' g'));
+        card.append(quickForm([controls('decision',['approved','changes','rejected']),['approved_weight_g','number'],['note','textarea']],async data=>{
+            if(data.decision!=='approved')data.approved_weight_g=null;
             await api(root+'/projects/'+id+'/versions/'+version.id+'/review',{method:'POST',body:data});
             await refreshProject();
-        },'Save model review'));
+        },'Save model review',{approved_weight_g:version.review?.approved_weight_g}));
         const digital=node('details');
         digital.append(node('summary','Digital eligibility'),quickForm([
             ['enabled','checkbox'],['price_cents','number'],controls('license',['personal','commercial']),

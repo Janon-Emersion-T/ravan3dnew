@@ -89,3 +89,5 @@ Shared quotation and assignment models remain available as private GLBs. A share
 ## Assignment messages
 
 Open Messages on an assignment to communicate with its printing partner. Staff access requires `manufacturing.messages.manage`. Portal users see conversations for assignments issued to their own partner. The unread count is saved per account and clears through the newest loaded message when that account opens the thread. Use Load earlier messages to view previous replies.
+
+Quality inspections can record a measured weight in grams and the size of the weighed sample. When the sample count is supplied, the inspection shows the computed weight per unit. The count cannot exceed the assigned quantity. Earlier inspection weights without a sample count remain available as recorded.
