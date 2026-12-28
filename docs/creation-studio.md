@@ -136,6 +136,12 @@ Use PostgreSQL 15 or newer and a disposable PostgreSQL database for tests. Studi
 4. Set STUDIO_SMOKE_PSQL to psql's path and run node scripts/studio-smoke.cjs. It refuses databases outside the expected local smoke fixture. Optionally set STUDIO_SMOKE_MFA_KEY to the same disposable value as the server AUTH_MFA_KEY to exercise staff login, TOTP replay rejection and credential replacement. For the optional browser check, set STUDIO_SMOKE_BROWSER to a loopback Chromium DevTools endpoint started with a disposable browser profile.
 5. Run node --check on project JavaScript and git diff --check.
 
+## Professional design revisions
+
+Staff with Studio review permission can assign a designer and publish a numbered revision from an uploaded project version. Customers can privately preview the shared model, compare it with the previous revision, and approve, reject with reasons, or request changes. Decisions apply to the latest revision and are recorded once. A final candidate requires an approved geometry review, customer approval, and a separate staff completion action. Published versions are retained. A completed design can create a manufacturing request tied to its approved version, with duplicate conversion requests returning the existing request.
+
+An assigned designer still needs Studio review permission. Dedicated designer access, included revision allowances, and a dedicated digital licensing conversion remain open.
+
 ## Scope boundaries
 
 ### Managed manufacturing profiles

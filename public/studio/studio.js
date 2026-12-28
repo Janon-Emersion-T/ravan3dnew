@@ -833,10 +833,10 @@ function comparisonMetrics(base,target){
     table.append(body);
     const panel=node('div',undefined,'comparison-metrics');panel.append(table);return panel;
 }
-async function compareVersions(project,baseline,selected){
+async function compareVersions(project,baseline,selected,revisionPreviews){
     clearViewer();
     const activeProject=current;
-    if(!baseline||activeProject?.id!==project.id||[baseline,selected].some(version=>!activeProject.versions.some(v=>v.id===version.id&&v.can_preview)))return;
+    if(!baseline||activeProject?.id!==project.id||[baseline,selected].some(version=>!activeProject.versions.some(v=>v.id===version.id&&(revisionPreviews||v.can_preview))))return;
     const controller=new AbortController();viewing=controller;
     displayedVersions=[baseline.id,selected.id];
     const comparison=$('version-comparison');
@@ -859,7 +859,7 @@ async function compareVersions(project,baseline,selected){
     try{
         const {mount}=await import('/shop/model-viewer.js');
         const viewers=await Promise.all(views.map((container,index)=>
-            mount(container,path(project.id,'/files/'+[baseline,selected][index].file_id),controller.signal)));
+            mount(container,revisionPreviews?.[index]??path(project.id,'/files/'+[baseline,selected][index].file_id),controller.signal)));
         if(viewing!==controller)return;
         tools.append(button('Reset both views',()=>viewers.forEach(viewer=>viewer.reset())));
         if(viewers.every(viewer=>viewer.direction)){
@@ -973,6 +973,79 @@ function versions(project){
     }
     $('versions').replaceChildren(...(rows.length?rows:[node('p','No model versions yet.')]));
 }
+function professionalRevisions(request,project){
+    const panel=node('details');
+    panel.dataset.professionalRevisions=request.id;
+    panel.append(node('summary','Professional design revisions'));
+    const content=node('div');
+    panel.append(content);
+    const endpoint=root+'/services/'+request.id;
+    const load=async()=>{
+        const {revisions,completion}=await api(endpoint+'/design-revisions');
+        const rows=[];
+        if(completion){
+            const version=project.versions.find(item=>item.id===completion.version);
+            rows.push(node('p','Final design complete.'));
+            if(completion.manufacturing_request)rows.push(node('p','Manufacturing request created.'));
+            else rows.push(button('Request manufacturing for final design',async()=>{
+                await api(endpoint+'/design-manufacturing',{method:'POST'});
+                await refresh();
+                show('Manufacturing requested for the approved final design.');
+            }));
+            if(version?.digital)rows.push(link('Review eligible digital license','/studio/digital/?version='+encodeURIComponent(version.id)));
+        }
+        for(const [index,revision] of revisions.entries()){
+            const row=node('article');
+            const name=revision.final_candidate?'Final design candidate':'Revision '+revision.number;
+            row.append(node('h4',name),node('p',revision.note),button('Preview '+name.toLowerCase(),async()=>{
+                await preview(endpoint+'/design-revisions/'+revision.id+'/preview','Private professional design preview.');
+                $('viewer').scrollIntoView({block:'center',behavior:'instant'});
+            }));
+            const prior=revisions[index+1];
+            const baseline=project.versions.find(item=>item.id===prior?.version_id);
+            const selected=project.versions.find(item=>item.id===revision.version_id);
+            if(baseline&&selected&&baseline.id!==selected.id){
+                row.append(button('Compare with previous revision',async()=>{
+                    const urls=[prior,revision].map(item=>endpoint+'/design-revisions/'+item.id+'/preview');
+                    await compareVersions(project,baseline,selected,urls);
+                    $('viewer').scrollIntoView({block:'center',behavior:'instant'});
+                }));
+            }
+            if(revision.decision){
+                row.append(node('p',revision.decision==='approved'?'Approved by you':revision.decision==='rejected'?'Rejected by you':'Changes requested'));
+                if(revision.feedback)row.append(node('p',revision.feedback));
+            }else if(index===0&&!completion){
+                const form=node('form');
+                const [label,feedback]=input('Revision feedback','textarea',{maxLength:1200,rows:3});
+                const approve=node('button',revision.final_candidate?'Approve final design':'Approve revision');
+                approve.value='approved';
+                const change=node('button','Request revision changes');
+                change.value='changes';
+                const reject=node('button','Reject revision');
+                reject.value='rejected';
+                form.append(label,approve,change,reject);
+                formAction(form,async(_form,event)=>{
+                    const decision=event.submitter?.value;
+                    if(!decision)return;
+                    if(decision!=='approved'&&!feedback.value.trim())throw new Error('Add feedback explaining your decision.');
+                    await api(endpoint+'/design-revisions/'+revision.id+'/decision',{method:'POST',body:{
+                        decision,feedback:feedback.value
+                    }});
+                    await load();
+                    show(decision==='approved'?'Design decision saved.':'Revision feedback sent.');
+                });
+                row.append(form);
+            }
+            rows.push(row);
+        }
+        content.replaceChildren(...(rows.length?rows:[node('p','The designer has not shared a revision yet.')]));
+    };
+    panel.addEventListener('toggle',()=>{
+        if(panel.open)load().catch(error=>{content.textContent=error.message;});
+    });
+    return panel;
+}
+
 function services(project){
     const actions=[];
     for(const [kind,title] of Object.entries(requestTypes)){
@@ -983,6 +1056,7 @@ function services(project){
     const rows=project.requests.map(request=>{
         const record=node('div',undefined,'record');
         record.append(node('p',requestTypes[request.kind]+' · '+request.state));
+        if(request.kind==='professional')record.append(professionalRevisions(request,project));
         const options=request.manufacturing_options;
         if(options)record.append(node('p',[options.material,options.technology,
             options.colors.map(color=>color.label).join(', '),options.finish.label].join(' · ')));

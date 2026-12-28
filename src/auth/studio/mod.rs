@@ -9,6 +9,7 @@ pub(super) mod cost;
 mod credentials;
 pub(super) mod credit_sales;
 pub(super) mod design_payments;
+mod design_revisions;
 pub(super) mod digital_sales;
 mod estimate;
 mod files;
@@ -113,6 +114,7 @@ pub(super) fn routes(db: PgPool) -> Router<PgPool> {
         .merge(files::routes())
         .merge(fonts::routes())
         .merge(materials::routes())
+        .merge(design_revisions::routes())
         .merge(talk::routes())
         .merge(assistant_budget::routes())
         .merge(credit_sales::routes())

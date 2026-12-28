@@ -556,8 +556,10 @@ async fn assign(
     let mut tx = db.begin().await?;
     let row:Option<(Uuid,Uuid)>=sqlx::query_as(
         "UPDATE studio_service_requests r SET assigned_to=$2,private_note=$3,
-           state=CASE WHEN state='requested' THEN 'assigned' ELSE state END
-         FROM studio_projects p WHERE r.id=$1 AND p.id=r.project_id AND r.state IN ('requested','assigned','changes')
+           state=CASE WHEN r.state='requested' THEN 'assigned' ELSE r.state END
+         FROM studio_projects p WHERE r.id=$1 AND p.id=r.project_id AND p.state='draft'
+           AND r.kind='professional' AND r.state IN ('requested','assigned','changes','quoted','accepted')
+           AND NOT EXISTS (SELECT 1 FROM studio_design_completions c WHERE c.request_id=r.id)
            AND EXISTS(SELECT 1 FROM users u JOIN user_roles ur ON ur.user_id=u.id JOIN roles roles ON roles.id=ur.role_id
                      JOIN role_permissions rp ON rp.role_id=roles.id JOIN permissions perm ON perm.id=rp.permission_id
                      WHERE u.id=$2 AND roles.is_staff AND u.status='active' AND perm.name='studio.review')
@@ -646,7 +648,8 @@ async fn quote(
     let mut tx = db.begin().await?;
     let row:Option<(Uuid,Uuid,String,String,String,Option<Uuid>)>=sqlx::query_as(
         "SELECT p.id,p.user_id,p.title,r.kind,
-             (CASE WHEN r.specification ? 'manufacturing_options' THEN r.specification ELSE p.specification END)::text,
+             (CASE WHEN r.specification ?| ARRAY['manufacturing_options','professional_source']
+                    THEN r.specification ELSE p.specification END)::text,
              r.version_id
          FROM studio_service_requests r JOIN studio_projects p ON p.id=r.project_id
          WHERE r.id=$1 AND r.state IN ('requested','assigned','changes','quoted') AND p.state<>'deleted' FOR UPDATE OF r",
@@ -674,10 +677,13 @@ async fn quote(
         .or(input.version)
         .or(prior);
     let specification = parse(&snapshot)?;
-    if specification.get("manufacturing_options").is_some() && version != prior {
+    if (specification.get("manufacturing_options").is_some()
+        || specification.get("professional_source").is_some())
+        && version != prior
+    {
         return Err(Error(
             StatusCode::CONFLICT,
-            "The saved manufacturing options apply to the requested model version",
+            "The manufacturing request is tied to its approved model version",
         ));
     }
     let (geometry, approved_weight): (Option<String>, Option<i32>) = if let Some(version) = version

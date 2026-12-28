@@ -186,8 +186,9 @@ async function openProject(item){
         const block=node('article');block.append(node('h3',title(req.kind)),node('p',req.state));
         if(req.professional_instructions)block.append(node('p',req.professional_instructions));
         if(req.professional_reference_id)block.append(link('Design reference',root+'/projects/'+id+'/files/'+req.professional_reference_id));
+        if(req.kind==='professional')block.append(designRevisionPanel(req,project));
         if(req.quote)block.append(node('p',money(req.quote.amount_cents)+' · '+req.quote.note));
-        if(['requested','assigned','changes'].includes(req.state))block.append(quickForm([
+        if(req.kind==='professional'&&['requested','assigned','changes','quoted','accepted'].includes(req.state))block.append(quickForm([
             ['staff_id','text'],['note','textarea'],
         ],async body=>{await api(root+'/services/'+req.id+'/assign',{method:'POST',body});await refreshProject();},
         'Assign designer and save internal note',{staff_id:req.assigned_to,note:req.private_note}));
@@ -373,6 +374,62 @@ function assistantValues(form){
         questions[field]=row.querySelector('input').value.trim();
     }
     return {assistant_templates:templates,required_design_questions:questions};
+}
+
+function designRevisionPanel(request,project){
+    const panel=node('details');
+    panel.dataset.designRevisions=request.id;
+    panel.append(node('summary','Manage professional design revisions'));
+    const content=node('div');
+    panel.append(content);
+    const endpoint=root+'/services/'+request.id;
+    const load=async()=>{
+        const {revisions,completion}=await api(endpoint+'/design-revisions');
+        const items=[];
+        if(completion)items.push(node('p','Professional design complete.'));
+        for(const revision of revisions){
+            const row=node('article');
+            row.append(node('h4','Revision '+revision.number+(revision.final_candidate?' · Final candidate':'') ),
+                node('p',revision.note),node('p',revision.decision?title(revision.decision):'Waiting for customer feedback'));
+            if(revision.feedback)row.append(node('p',revision.feedback));
+            items.push(row);
+        }
+        const latest=revisions[0];
+        if(!completion&&latest?.final_candidate&&latest.decision==='approved'){
+            items.push(button('Mark approved design complete',async()=>{
+                await api(endpoint+'/design-completion',{method:'POST',body:{revision:latest.id}});
+                await load();
+                show('Professional design completed.');
+            }));
+        }else if(!completion&&request.assigned_to&&request.state!=='declined'){
+            const form=node('form');
+            const [modelBox,model]=input('Uploaded model version','select',{required:true});
+            for(const [index,version] of project.versions.entries()){
+                if(version.geometry)model.add(new Option('Version '+(project.versions.length-index)+
+                    ' · '+(version.review?.decision??'Awaiting review'),version.id));
+            }
+            const [notesBox,notes]=input('Revision notes for customer','textarea',{required:true,maxLength:1200});
+            const [finalBox,finalCandidate]=input('Request final design approval','checkbox');
+            const submit=node('button','Share private revision');
+            submit.disabled=!model.options.length;
+            form.append(modelBox,notesBox,finalBox,submit);
+            formAction(form,async()=>{
+                if(finalCandidate.checked&&project.versions.find(item=>item.id===model.value)?.review?.decision!=='approved')
+                    throw new Error('Approve the model in Studio before sharing it as the final candidate.');
+                await api(endpoint+'/design-revisions',{method:'POST',body:{
+                    previous:latest?.id??null,version:model.value,note:notes.value,final_candidate:finalCandidate.checked
+                }});
+                await load();
+                show('Private design revision shared.');
+            });
+            items.push(form);
+        }
+        content.replaceChildren(...(items.length?items:[node('p','Assign a designer and upload a model to share a revision.')]));
+    };
+    panel.addEventListener('toggle',()=>{
+        if(panel.open)load().catch(error=>{content.textContent=error.message;});
+    });
+    return panel;
 }
 
 async function loadPrintFonts(){

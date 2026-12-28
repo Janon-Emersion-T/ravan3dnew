@@ -2367,6 +2367,38 @@ async function main() {
     await call('/api/admin/studio/projects/'+created.id+'/versions/'+dimensioned.version+'/review',{
         cookie:admin,method:'POST',status:204,body:{decision:'approved',note:'Approved millimetre fixture.',approved_weight_g:55},
     });
+    async function designRevisionsSmoke(){
+        const service='/api/studio/services/'+professional.id;
+        const adminService='/api/admin/studio/services/'+professional.id;
+        const revisions=service+'/design-revisions';
+        const publish=(body,status=200)=>call(adminService+'/design-revisions',{cookie:admin,method:'POST',body,status});
+        const decide=(id,body,status=204)=>call(revisions+'/'+id+'/decision',{cookie,method:'POST',body,status});
+        const finish=(revision,status=204)=>call(adminService+'/design-completion',{cookie:admin,method:'POST',body:{revision},status});
+        const first={previous:null,version:upload.version,note:'Fixture initial design',final_candidate:false};
+        const {result:initial}=await publish(first);
+        assert.equal(initial.number,1);
+        await publish(first,409);
+        await call(revisions,{cookie:stranger.cookie,status:404});
+        const preview=revisions+'/'+initial.id+'/preview';
+        await call(preview,{cookie:stranger.cookie,status:404});
+        assert.equal((await call(preview,{cookie})).headers.get('content-type'),'model/gltf-binary');
+        await decide(initial.id,{decision:'rejected',feedback:''},400);
+        await decide(initial.id,{decision:'rejected',feedback:'Use the agreed dimensions.'});
+        const candidate={previous:initial.id,version:dimensioned.version,note:'Fixture final design',final_candidate:true};
+        const {result:final}=await publish(candidate);
+        assert.equal(final.number,2);
+        await finish(final.id,409);
+        await decide(initial.id,{decision:'approved',feedback:''},409);
+        await decide(final.id,{decision:'approved',feedback:''});
+        await finish(final.id);
+        await finish(final.id);
+        assert.equal((await call(revisions,{cookie})).result.completion.version,dimensioned.version);
+        await publish({...candidate,previous:final.id},409);
+        const convert=()=>call(service+'/design-manufacturing',{cookie,method:'POST'});
+        const [conversion,retry]=await Promise.all([convert(),convert()]);
+        assert.equal(conversion.result.id,retry.result.id);
+        console.log('Professional revision smoke passed for private previews, rejection, stale decisions, completion and conversion.');
+    }
     const { result: request } = await call(path + '/services', { cookie, method: 'POST', body: { kind: 'manufacturing' } });
     const {partner,offer,otherPartner}=await partnerSmoke(customer,staff);
     const approval=await partnerQuoteSmoke(customer,staff,partner,otherPartner,offer,request.id,dimensioned.version);
@@ -2545,7 +2577,10 @@ async function main() {
     assert.equal(sql("SELECT stock FROM catalog_products WHERE id='"+stockItem+"'"),'2');
     console.log('Quoted delivery passed for customer isolation, stale reviews, exact amounts and concurrent retries.');
     await paidCredits(customer,stranger,staff);
+    await call('/api/admin/studio/services/'+professional.id+'/assign',{cookie:admin,method:'POST',status:204,
+        body:{staff_id:staff.id,note:'Fixture assignment'}});
     await studioServiceSales(customer,stranger,staff,professional.id,created.id,upload.version,upload.id,product,stockItem);
+    await designRevisionsSmoke();
     await membershipSmoke(customer,stranger,staff,product);
     await subscriptionSmoke(stranger,staff,customer);
     await assistantSettingsSmoke(customer,staff);
