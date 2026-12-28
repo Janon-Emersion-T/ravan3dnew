@@ -74,6 +74,8 @@ pub(super) async fn ensure_monthly_credit(tx: &mut Tx<'_>, user: Uuid) -> Result
 
 #[derive(Deserialize, serde::Serialize)]
 struct Tier {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pricing: Option<service_pricing::Pricing>,
     id: Uuid,
     name: String,
     enabled: bool,
@@ -100,7 +102,7 @@ struct Assignment {
 async fn user_status(State(db): State<PgPool>, h: HeaderMap) -> Result<Response> {
     let (user, _, _) = customer(&db, &h).await?;
     let row: Option<String> = sqlx::query_scalar(
-        "SELECT (to_jsonb(t)-'configured_by')::text FROM effective_membership($1) t",
+        "SELECT (to_jsonb(t)-'configured_by'-'price_floor_cents')::text FROM effective_membership($1) t",
     )
     .bind(user)
     .fetch_optional(&db)
@@ -113,7 +115,7 @@ async fn user_status(State(db): State<PgPool>, h: HeaderMap) -> Result<Response>
 
 async fn admin_tiers(State(db): State<PgPool>, h: HeaderMap) -> Result<Response> {
     staff::permission(&db, &h, "memberships.manage").await?;
-    let raw:String=sqlx::query_scalar("SELECT coalesce(jsonb_agg(to_jsonb(t)-'configured_by' ORDER BY priority DESC,name,id),'[]')::text
+    let raw:String=sqlx::query_scalar("SELECT coalesce(jsonb_agg(to_jsonb(t)-'configured_by'-'price_floor_cents' ORDER BY priority DESC,name,id),'[]')::text
         FROM membership_tiers t").fetch_one(&db).await?;
     Ok(delivery::private(delivery::decode(&raw)?))
 }
@@ -145,15 +147,25 @@ async fn save_tier(
         return Err(bad());
     }
     let mut tx = db.begin().await?;
-    let saved = sqlx::query("INSERT INTO membership_tiers(id,name,enabled,priority,spend_floor_cents,discount_basis_points,monthly_credits,configured_by,stripe_price_id,subscription_cents,billing_interval)
-        VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)
+    let (price, floor, member) = service_pricing::configure(
+        &db,
+        &h,
+        tier.pricing.as_ref(),
+        i64::from(tier.subscription_cents.unwrap_or_default()),
+    )
+    .await?;
+    if member || price != i64::from(tier.subscription_cents.unwrap_or_default()) {
+        return Err(bad());
+    }
+    let saved = sqlx::query("INSERT INTO membership_tiers(id,name,enabled,priority,spend_floor_cents,discount_basis_points,monthly_credits,configured_by,stripe_price_id,subscription_cents,billing_interval,price_floor_cents)
+        VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)
         ON CONFLICT(id) DO UPDATE SET name=excluded.name,enabled=excluded.enabled,priority=excluded.priority,
          spend_floor_cents=excluded.spend_floor_cents,discount_basis_points=excluded.discount_basis_points,
          monthly_credits=excluded.monthly_credits,configured_by=excluded.configured_by,
-        stripe_price_id=excluded.stripe_price_id,subscription_cents=excluded.subscription_cents,billing_interval=excluded.billing_interval")
+        stripe_price_id=excluded.stripe_price_id,subscription_cents=excluded.subscription_cents,billing_interval=excluded.billing_interval,price_floor_cents=excluded.price_floor_cents")
         .bind(tier.id).bind(name).bind(tier.enabled).bind(tier.priority).bind(tier.spend_floor_cents)
         .bind(tier.discount_basis_points).bind(tier.monthly_credits).bind(actor)
-        .bind(&tier.stripe_price_id).bind(tier.subscription_cents).bind(&tier.billing_interval).execute(&mut *tx).await;
+        .bind(&tier.stripe_price_id).bind(tier.subscription_cents).bind(&tier.billing_interval).bind(floor as i32).execute(&mut *tx).await;
     if saved
         .as_ref()
         .err()

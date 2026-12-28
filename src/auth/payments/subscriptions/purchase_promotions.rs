@@ -10,6 +10,7 @@ pub(super) struct Choice {
 pub(super) struct Plan {
     pub(super) price_id: String,
     pub(super) unit_cents: i32,
+    pub(super) price_floor_cents: i32,
     pub(super) billing_interval: String,
 }
 
@@ -20,7 +21,7 @@ const REVIEW: Error = Error(
 
 pub(super) async fn plan(tx: &mut Transaction<'_, Postgres>, tier: Uuid) -> Result<Plan> {
     sqlx::query_as(
-        "SELECT stripe_price_id AS price_id,subscription_cents AS unit_cents,billing_interval
+        "SELECT stripe_price_id AS price_id,subscription_cents AS unit_cents,billing_interval,price_floor_cents
          FROM membership_tiers WHERE id=$1 AND enabled AND stripe_price_id IS NOT NULL FOR SHARE",
     )
     .bind(tier)
@@ -33,15 +34,20 @@ pub(super) async fn review(
     tx: &mut Transaction<'_, Postgres>,
     user: Uuid,
     cents: i32,
+    floor: i32,
     choice: &Choice,
     reserve: bool,
 ) -> Result<Option<promotions::Applied>> {
-    let promo = promotions::review_service(
+    let promo = promotions::review_service_price(
         tx,
         user,
         promotions::Service::Membership,
         choice.promo_code.as_deref(),
-        i64::from(cents),
+        promotions::ServicePrice {
+            subtotal: i64::from(cents),
+            floor: i64::from(floor),
+            membership_discount: false,
+        },
         reserve,
     )
     .await?;
@@ -95,7 +101,15 @@ pub(super) async fn preview(
         })));
     }
     let plan = plan(&mut tx, tier).await?;
-    let promo = review(&mut tx, user, plan.unit_cents, &choice, false).await?;
+    let promo = review(
+        &mut tx,
+        user,
+        plan.unit_cents,
+        plan.price_floor_cents,
+        &choice,
+        false,
+    )
+    .await?;
     let discount = promo.as_ref().map_or(0, |promo| promo.discount_cents);
     Ok(private(json!({
         "first_subtotal_cents":i64::from(plan.unit_cents)-discount,
@@ -235,7 +249,7 @@ async fn first_membership_invoice_applies_one_coupon_and_releases_refunded_promo
         promotion_version: None,
     };
     let mut tx = db.begin().await.unwrap();
-    let preview = review(&mut tx, user, 1000, &choice, false)
+    let preview = review(&mut tx, user, 1000, 0, &choice, false)
         .await
         .unwrap()
         .unwrap();

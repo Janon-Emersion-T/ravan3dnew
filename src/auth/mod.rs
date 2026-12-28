@@ -22,6 +22,7 @@ mod previews;
 mod promotions;
 pub(crate) use orders::worker as commerce_worker;
 mod recovery;
+mod service_pricing;
 mod shared_expenses;
 mod staff;
 mod studio;

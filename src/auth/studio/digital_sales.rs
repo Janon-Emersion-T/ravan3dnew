@@ -52,7 +52,7 @@ async fn quote(
     choice: Choose,
     reserve: bool,
 ) -> Result<Quote> {
-    let offer:Offer=sqlx::query_as("SELECT p.title,d.artifact_id,d.price_cents,d.license,d.license_terms,d.max_downloads,d.entitlement_days
+    let mut offer:Offer=sqlx::query_as("SELECT p.title,d.artifact_id,d.price_cents,d.license,d.license_terms,d.max_downloads,d.entitlement_days
         FROM studio_versions v JOIN studio_projects p ON p.id=v.project_id
         JOIN studio_digital_policies d ON d.version_id=v.id
         WHERE v.id=$1 AND p.user_id=$2 AND p.state<>'deleted' AND d.enabled AND d.artifact_id IS NOT NULL AND btrim(d.license_terms)<>''
@@ -77,12 +77,16 @@ async fn quote(
     if instructions.trim().is_empty() {
         return Err(UNAVAILABLE);
     }
-    let promotion = promotions::review_service(
+    let (floor,member):(i64,bool)=sqlx::query_as("SELECT price_floor_cents,membership_discount FROM studio_digital_policies WHERE version_id=$1")
+        .bind(version).fetch_one(&mut **tx).await?;
+    let price = service_pricing::member_price(tx, user, offer.price_cents, floor, member).await?;
+    offer.price_cents = price.subtotal;
+    let promotion = promotions::review_service_price(
         tx,
         user,
         promotions::Service::Digital,
         choice.promo_code.as_deref(),
-        offer.price_cents,
+        price,
         reserve,
     )
     .await?;

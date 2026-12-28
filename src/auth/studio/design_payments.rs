@@ -65,6 +65,7 @@ struct Accepted {
     title: String,
     amount_cents: i64,
     deposit_cents: i64,
+    price_floor_cents: i64,
     active: bool,
 }
 
@@ -118,7 +119,7 @@ async fn review(
     choice: Selection,
     reserve: bool,
 ) -> Result<Review> {
-    let accepted:Accepted=sqlx::query_as("SELECT p.title,q.amount_cents,q.deposit_cents,q.expires_at>now() AS active
+    let accepted:Accepted=sqlx::query_as("SELECT p.title,q.amount_cents,q.deposit_cents,q.price_floor_cents,q.expires_at>now() AS active
         FROM studio_quotes q JOIN studio_service_requests r ON r.id=q.request_id
         JOIN studio_projects p ON p.id=r.project_id JOIN studio_quote_decisions d ON d.quote_id=q.id
         WHERE q.id=$1 AND p.user_id=$2 AND p.state<>'deleted' AND r.kind='professional' AND r.state='accepted'
@@ -217,7 +218,11 @@ async fn review(
         user,
         promotions::Service::Design,
         choice.promo_code.as_deref(),
-        subtotal,
+        promotions::ServicePrice {
+            subtotal,
+            floor: (accepted.price_floor_cents - accepted.deposit_cents).max(0),
+            membership_discount: false,
+        },
         reserve,
     )
     .await?;

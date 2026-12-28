@@ -1,5 +1,6 @@
 import { $, api, formAction, input, node } from '/studio/ui.js';
 
+import { pricingFields } from '/admin/commerce/service-pricing.js';
 const section=$('credit-sales');
 const root='/api/admin/studio/credit-packages';
 const provinces=['AB','BC','MB','NB','NL','NS','NT','NU','ON','PE','QC','SK','YT'];
@@ -11,6 +12,7 @@ function editor(container,items,names,defaults,fields,endpoint){
     choose.add(new Option('Add new','new'));
     choose.setAttribute('aria-label',fields[0][0]);
     const form=node('form');
+    let pricing;
     function render(){
         const data=choose.value==='new'?defaults():items[Number(choose.value)];
         form.dataset.id=data.id ?? '';
@@ -24,6 +26,7 @@ function editor(container,items,names,defaults,fields,endpoint){
             form.append(label);
         }
         form.append(node('button','Save'));
+        if(endpoint===root)pricing=pricingFields(form);
     }
     const updating=()=>render();
     choose.addEventListener('change',updating);
@@ -37,6 +40,7 @@ function editor(container,items,names,defaults,fields,endpoint){
             body[key]=type==='checkbox'?field.checked:type==='number'
                 ?(field.value===''?null:Number(field.value)):(field.value||null);
         }
+        if(pricing)body.pricing=pricing();
         await api(endpoint,{method:'POST',body});
         if(endpoint.startsWith('/api/admin/studio/design-taxes')){
             await loadDesignTaxes();

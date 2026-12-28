@@ -169,7 +169,7 @@ pub(super) async fn detail(
             'versions',coalesce((SELECT jsonb_agg(v ORDER BY v.created_at DESC) FROM (
                 SELECT x.id,x.parent_id,x.file_id,x.snapshot,x.geometry,x.created_at,
                        EXISTS(SELECT 1 FROM studio_removable_versions d WHERE d.id=x.id) AS can_delete,
-                       (SELECT jsonb_build_object('price_cents',d.price_cents,'license',d.license)
+                       (SELECT jsonb_build_object('price_cents',CASE WHEN d.membership_discount THEN greatest(d.price_floor_cents,membership_unit_cents(d.price_cents,coalesce((SELECT discount_basis_points FROM effective_membership(p.user_id)),0))) ELSE d.price_cents END,'license',d.license)
                         FROM studio_digital_policies d WHERE d.version_id=x.id AND d.enabled AND d.artifact_id IS NOT NULL AND btrim(d.license_terms)<>''
                           AND (SELECT decision FROM studio_reviews WHERE version_id=x.id ORDER BY id DESC LIMIT 1)='approved') AS digital,
                        CASE WHEN $2::uuid IS NULL THEN (SELECT to_jsonb(d)-'artifact_id'

@@ -108,8 +108,15 @@ async fn enrollment(
         return Ok(active);
     }
     let tier_plan = purchase_promotions::plan(&mut tx, tier).await?;
-    let promo =
-        purchase_promotions::review(&mut tx, user, tier_plan.unit_cents, choice, true).await?;
+    let promo = purchase_promotions::review(
+        &mut tx,
+        user,
+        tier_plan.unit_cents,
+        tier_plan.price_floor_cents,
+        choice,
+        true,
+    )
+    .await?;
     let discount =
         i32::try_from(promo.as_ref().map_or(0, |promo| promo.discount_cents)).map_err(|_| bad())?;
     let expires = (Utc::now() + chrono::Duration::hours(1)).timestamp();

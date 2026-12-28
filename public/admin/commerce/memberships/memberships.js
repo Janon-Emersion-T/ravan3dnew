@@ -1,5 +1,7 @@
 import { $, api, formAction, input, money, node, show } from '/studio/ui.js';
 
+import { pricingFields } from '/admin/commerce/service-pricing.js';
+let pricing;
 const root='/api/admin/membership';
 const tierForm=$('tier-form');
 const assignment=$('assignment');
@@ -29,6 +31,7 @@ function render(){
         tierForm.append(wrapper);
     }
     tierForm.append(node('button','Save membership tier'));
+    pricing=pricingFields(tierForm,false);
 }
 async function load(){
     const existing=chooser.value;
@@ -49,6 +52,7 @@ formAction(tierForm,async()=>{
         payload[key]=type==='checkbox'?field.checked:type==='number'
             ?(field.value===''?null:Number(field.value)):field.value.trim()||null;
     }
+    payload.pricing=pricing();
     await api(root+'/tiers',{method:'POST',body:payload});
     await load();
     chooser.value=payload.id;

@@ -17,6 +17,13 @@ function sql(statement) {
     }).trim();
 }
 
+function servicePricing(base_cents,minimum_cents=0) {
+    return {base_cents,reason:'Verified fixture cost',policy:{
+        method:'markup',rate_basis_points:0,payment_basis_points:0,payment_fixed_cents:0,
+        packaging_cents:0,overhead_cents:0,minimum_cents,membership_discount:false
+    }};
+}
+
 async function call(path, { method = 'GET', body, cookie, status = 200, origin = app.origin, file } = {}) {
     const headers = { Origin: origin };
     if (cookie) headers.Cookie = cookie;
@@ -1306,7 +1313,7 @@ async function subscriptionSmoke(customer, staff, other) {
     const account='/api/account/membership/subscription';
     await call('/api/admin/membership/tiers',{cookie:staff.cookie,method:'POST',status:204,body:{
         id:tier,name:'Fixture subscriber',enabled:true,priority:10,monthly_credits:3,discount_basis_points:200,
-        stripe_price_id:price,subscription_cents:1000,
+        stripe_price_id:price,subscription_cents:1000,pricing:servicePricing(1000),
     }});
     await call(account+'/'+tier,{cookie:customer.cookie,method:'POST',status:503});
     const reconcile='/api/admin/membership/subscriptions/'+customer.id+'/reconcile';
@@ -1496,7 +1503,7 @@ async function paidCredits(customer,stranger,staff){
     const admin=staff.cookie;
     const id=randomUUID();
     const packages='/api/admin/studio/credit-packages';
-    const data={id,name:'Five test generations',credits:5,price_cents:1000,expires_days:30,enabled:true,customer_id:customer.id};
+    const data={id,name:'Five test generations',credits:5,price_cents:1000,pricing:{...servicePricing(800),override_cents:1000},expires_days:30,enabled:true,customer_id:customer.id};
     await call(packages,{cookie,method:'POST',body:data,status:401});
     await call(packages,{cookie:admin,method:'POST',body:data,status:204});
     await call(packages+'/tax',{cookie:admin,method:'POST',body:{province:'ON',basis_points:1300},status:204});
@@ -1598,7 +1605,7 @@ async function studioServiceSales(customer,stranger,staff,request,project,versio
         await call('/api/admin/studio/design-taxes'+mode,{cookie:admin,method:'POST',status:204,body:{province:'ON',basis_points:1300}});
     }
     const quoted=(await call('/api/admin/studio/services/'+request+'/quote',{cookie:admin,method:'POST',body:{
-        cents:0,days:14,note:'Fixture professional fee schedule',
+        cents:0,days:14,note:'Fixture professional fee schedule',pricing:{...servicePricing(4000),override_cents:4500},
         fees:{consultation:true,fixed:false,hours:2,revisions:1,deposit_cents:1001}
     }})).result;
     const quotePath='/api/studio/quotes/'+quoted.id;
@@ -1676,7 +1683,7 @@ async function studioServiceSales(customer,stranger,staff,request,project,versio
 
     const op='/api/admin/studio/versions/'+version;
     await call(op+'/digital',{cookie:admin,method:'POST',status:204,body:{
-        enabled:true,price_cents:2000,license:'personal',max_downloads:1,entitlement_days:30,license_terms:'Fixture personal-use license.'
+        enabled:true,price_cents:2000,pricing:{...servicePricing(0),override_cents:2000},license:'personal',max_downloads:1,entitlement_days:30,license_terms:'Fixture personal-use license.'
     }});
     const content=Buffer.from(sql("SELECT encode(contents,'hex') FROM studio_files WHERE id='"+file+"'"),'hex');
     const artifact=(await call(op+'/digital-deliverable',{cookie:admin,method:'PUT',file:{name:'fixture.glb',bytes:content}})).result;

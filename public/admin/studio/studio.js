@@ -1,5 +1,6 @@
 import { $, api, button, formAction, geometryDetails, input, jobStates, link, methods, modelViewer, money, node, show } from '/studio/ui.js?v=geometry-details';
 
+import { pricingFields } from '/admin/commerce/service-pricing.js';
 const root='/api/admin/studio';
 const title = name => name.replaceAll('_',' ').replace(/^./,c=>c.toUpperCase());
 const micros = n => 'CAD '+(Number(n??0)/1000000).toFixed(4);
@@ -146,13 +147,17 @@ async function openProject(item){
             await refreshProject();
         },'Save model review',{approved_weight_g:version.review?.approved_weight_g}));
         const digital=node('details');
-        digital.append(node('summary','Digital eligibility'),quickForm([
+        let digitalPricing;
+        const digitalForm=quickForm([
             ['enabled','checkbox'],['price_cents','number'],controls('license',['personal','commercial']),
             ['max_downloads','number'],['entitlement_days','number'],['license_terms','textarea'],
         ],async body=>{
+            body.pricing=digitalPricing();
             await api(root+'/versions/'+version.id+'/digital',{method:'POST',body});
             show('Digital eligibility saved.');
-        },'Save digital policy',version.digital_configuration??{enabled:false,price_cents:0,max_downloads:1,entitlement_days:30}));
+        },'Save digital policy',version.digital_configuration??{enabled:false,price_cents:0,max_downloads:1,entitlement_days:30});
+        digitalPricing=pricingFields(digitalForm);
+        digital.append(node('summary','Digital eligibility'),digitalForm);
         const uploadDeliverable=node('form');
         const [deliverableLabel,deliverable]=input('Private licensed GLB','file',{accept:'.glb',required:true});
         const deliverableSubmit=node('button','Upload licensed deliverable');
@@ -173,18 +178,21 @@ async function openProject(item){
         ],async body=>{await api(root+'/services/'+req.id+'/assign',{method:'POST',body});await refreshProject();},
         'Assign designer and save internal note',{staff_id:req.assigned_to,note:req.private_note}));
         if(['requested','assigned','changes','quoted'].includes(req.state)&&req.kind==='professional'){
-            block.append(quickForm([
+            let designPricing;
+            const designForm=quickForm([
                 ['consultation','checkbox'],['fixed','checkbox'],['hours','number'],['revisions','number'],
                 ['deposit_cents','number'],['note','textarea'],['days','number'],
             ],async data=>{
                 await api(root+'/services/'+req.id+'/quote',{method:'POST',body:{
-                    cents:0,note:data.note,days:data.days,fees:{
+                    cents:0,note:data.note,days:data.days,pricing:designPricing(),fees:{
                         consultation:data.consultation,fixed:data.fixed,hours:data.hours??0,
                         revisions:data.revisions??0,deposit_cents:data.deposit_cents??0,
                     },
                 }});
                 await refreshProject();
-            },'Issue professional design quote',{days:14,hours:0,revisions:0,deposit_cents:0}));
+            },'Issue professional design quote',{days:14,hours:0,revisions:0,deposit_cents:0});
+            designPricing=pricingFields(designForm);
+            block.append(designForm);
         }
         if(['requested','assigned','changes','quoted'].includes(req.state)&&req.kind!=='professional'){
             const partnerQuote=link('Partner quotations','/admin/commerce/partner-quotes/?'+new URLSearchParams({

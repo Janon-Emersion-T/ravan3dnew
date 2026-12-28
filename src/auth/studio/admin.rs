@@ -624,6 +624,7 @@ struct Quote {
     version: Option<Uuid>,
     fees: Option<design_payments::Fees>,
     partner_price: Option<pricing::Inputs>,
+    pricing: Option<service_pricing::Pricing>,
 }
 async fn quote(
     State(db): State<PgPool>,
@@ -711,14 +712,24 @@ async fn quote(
             Value::Null,
         )
     };
+    if input.pricing.is_some() && kind != "professional" {
+        return Err(bad());
+    }
+    let (retail, floor, member) =
+        service_pricing::configure(&db, &h, input.pricing.as_ref(), amount).await?;
+    let price = service_pricing::member_price(&mut tx, user, retail, floor, member).await?;
+    let amount = price.subtotal;
+    if input.pricing.is_some() && (amount <= deposit || amount == 0) {
+        return Err(bad());
+    }
     let quantity = supplier.as_ref().map_or(1, |price| price.quantity);
     let record = json!({"title":title,"project":project,"kind":kind,"version":version,"quantity":quantity,"specification":parse(&snapshot)?,
         "geometry":geometry.as_deref().map(parse).transpose()?,"approved_weight_g":approved_weight,
         "amount_cents":amount,"currency":"CAD","fees":fees});
     let quote = Uuid::new_v4();
     sqlx::query(
-        "INSERT INTO studio_quotes(id,request_id,actor,snapshot,amount_cents,note,expires_at,deposit_cents)
-         VALUES($1,$2,$3,$4::jsonb,$5,$6,least(now()+make_interval(days=>$7),coalesce($9,'infinity'::timestamptz)),$8)",
+        "INSERT INTO studio_quotes(id,request_id,actor,snapshot,amount_cents,note,expires_at,deposit_cents,price_floor_cents)
+         VALUES($1,$2,$3,$4::jsonb,$5,$6,least(now()+make_interval(days=>$7),coalesce($9,'infinity'::timestamptz)),$8,$10)",
     )
     .bind(quote)
     .bind(id)
@@ -729,6 +740,7 @@ async fn quote(
     .bind(input.days)
     .bind(deposit)
     .bind(supplier.as_ref().map(|price|price.expires_at))
+    .bind(floor)
     .execute(&mut *tx)
     .await?;
     if let Some((price, details)) = supplier.as_ref().zip(input.partner_price.as_ref()) {
@@ -752,7 +764,7 @@ async fn quote(
         &mut tx,
         actor,
         "studio.quotation",
-        json!({"request":id,"quote":quote,"amount_cents":amount,"deposit_cents":deposit}),
+        json!({"request":id,"quote":quote,"amount_cents":amount,"deposit_cents":deposit,"pricing":input.pricing,"floor_cents":floor}),
     )
     .await?;
     tx.commit().await?;
@@ -864,6 +876,7 @@ async fn catalog(
 
 #[derive(Deserialize)]
 struct Digital {
+    pricing: Option<service_pricing::Pricing>,
     enabled: bool,
     price_cents: i64,
     license: String,
@@ -890,14 +903,16 @@ async fn digital(
     .await?
     .ok_or(MISSING)?;
     let terms = clean(&input.license_terms, 4000, !input.enabled)?;
+    let (price, floor, member) =
+        service_pricing::configure(&db, &h, input.pricing.as_ref(), input.price_cents).await?;
     let inserted=sqlx::query(
-        "INSERT INTO studio_digital_policies(version_id,enabled,price_cents,license,max_downloads,entitlement_days,license_terms)
-         SELECT id,$2,$3,$4,$5,$6,$7 FROM studio_versions WHERE id=$1
+        "INSERT INTO studio_digital_policies(version_id,enabled,price_cents,license,max_downloads,entitlement_days,license_terms,price_floor_cents,membership_discount)
+         SELECT id,$2,$3,$4,$5,$6,$7,$8,$9 FROM studio_versions WHERE id=$1
           AND (NOT $2 OR (SELECT decision FROM studio_reviews WHERE version_id=$1 ORDER BY id DESC LIMIT 1)='approved')
          ON CONFLICT(version_id) DO UPDATE SET enabled=EXCLUDED.enabled,price_cents=EXCLUDED.price_cents,
-            license=EXCLUDED.license,max_downloads=EXCLUDED.max_downloads,entitlement_days=EXCLUDED.entitlement_days,license_terms=EXCLUDED.license_terms",
-    ).bind(version).bind(input.enabled).bind(input.price_cents).bind(input.license)
-        .bind(input.max_downloads).bind(input.entitlement_days).bind(terms).execute(&mut *tx).await.map_err(admin_input)?;
+            license=EXCLUDED.license,max_downloads=EXCLUDED.max_downloads,entitlement_days=EXCLUDED.entitlement_days,license_terms=EXCLUDED.license_terms,price_floor_cents=EXCLUDED.price_floor_cents,membership_discount=EXCLUDED.membership_discount",
+    ).bind(version).bind(input.enabled).bind(price).bind(input.license)
+        .bind(input.max_downloads).bind(input.entitlement_days).bind(terms).bind(floor).bind(member).execute(&mut *tx).await.map_err(admin_input)?;
     if inserted.rows_affected() != 1 {
         return Err(CHANGED);
     }
@@ -905,7 +920,7 @@ async fn digital(
         &mut tx,
         actor,
         "studio.digital.eligibility",
-        json!({"version":version,"enabled":input.enabled}),
+        json!({"version":version,"enabled":input.enabled,"pricing":input.pricing,"price_cents":price,"floor_cents":floor}),
     )
     .await?;
     tx.commit().await?;

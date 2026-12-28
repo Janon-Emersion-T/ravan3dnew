@@ -133,3 +133,9 @@ Select a payment confirmation date range of up to 366 days, a grouping and optio
 Net revenue uses the actual paid total less tax and successful refunds, including verified refund tax. The report counts the whole order once when all lines belong to the same group. For mixed groups it only uses line prices when they reconcile to the net order amount without shipping or adjustments. A missing review or unreconciled allocation leaves actual contribution blank. The supplier comparison uses the approved quote including shipping and the approved invoices less credit notes. Settlement payments and credit transfers do not change costs.
 
 The unallocated panel covers the period and customer filter independently of the selected group. A missing conversion leaves its currency total unresolved. Estimates use original Studio manufacturing terms. The variance is actual less estimated.
+
+### Service pricing
+
+Staff with commerce.pricing.manage and the relevant service permission can expand Cost-based pricing on professional quotes, digital licenses, credit packages and membership tiers. Enter CAD cents, rates in basis points and a reason. Selecting calculated pricing replaces the fixed price with the calculated amount or a permitted override. Saving with calculated pricing disabled uses the fixed amount and clears the service floor. The audit log records the calculation inputs.
+
+Digital and credit prices may include a membership discount. Design quotes freeze the final price and floor at issue. A deposit counts toward that floor when discounting the balance. Membership tiers require the configured subscription price to match the calculation and do not apply membership discounts to themselves. Verify the Stripe price separately before offering a tier.

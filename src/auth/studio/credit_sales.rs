@@ -49,7 +49,7 @@ struct Quote {
 
 async fn quote(tx: &mut Tx<'_>, user: Uuid, choice: Selection, reserve: bool) -> Result<Quote> {
     cost::permitted(tx, user).await?;
-    let package: Package = sqlx::query_as(
+    let mut package: Package = sqlx::query_as(
         "SELECT id,name,credits,price_cents,expires_days,enabled FROM studio_credit_packages
         WHERE id=$1 AND enabled AND (customer_id IS NULL OR customer_id=$2) FOR SHARE",
     )
@@ -77,12 +77,20 @@ async fn quote(tx: &mut Tx<'_>, user: Uuid, choice: Selection, reserve: bool) ->
     if instructions.trim().is_empty() {
         return Err(UNAVAILABLE);
     }
-    let promotion = promotions::review_service(
+    let (floor, member): (i64, bool) = sqlx::query_as(
+        "SELECT price_floor_cents,membership_discount FROM studio_credit_packages WHERE id=$1",
+    )
+    .bind(package.id)
+    .fetch_one(&mut **tx)
+    .await?;
+    let price = service_pricing::member_price(tx, user, package.price_cents, floor, member).await?;
+    package.price_cents = price.subtotal;
+    let promotion = promotions::review_service_price(
         tx,
         user,
         promotions::Service::Credits,
         choice.promo_code.as_deref(),
-        package.price_cents,
+        price,
         reserve,
     )
     .await?;
@@ -113,7 +121,7 @@ async fn listing(State(db): State<PgPool>, h: HeaderMap) -> Result<Response> {
     let mut tx = db.begin().await?;
     cost::permitted(&mut tx, user).await?;
     let raw: String = sqlx::query_scalar(
-        "SELECT coalesce(jsonb_agg(to_jsonb(p)-'configured_by'-'customer_id' ORDER BY price_cents,id),'[]')::text
+        "SELECT coalesce(jsonb_agg(to_jsonb(p)-'configured_by'-'customer_id'-'price_floor_cents'-'membership_discount' || jsonb_build_object('price_cents',CASE WHEN p.membership_discount THEN greatest(p.price_floor_cents,membership_unit_cents(p.price_cents,coalesce((SELECT discount_basis_points FROM effective_membership($1)),0))) ELSE p.price_cents END) ORDER BY price_cents,id),'[]')::text
         FROM studio_credit_packages p WHERE enabled AND (customer_id IS NULL OR customer_id=$1)
           AND EXISTS(SELECT 1 FROM delivery_policy WHERE btrim(transfer_instructions)<>'')",
     )
@@ -288,6 +296,7 @@ async fn admin_listing(State(db): State<PgPool>, h: HeaderMap) -> Result<Respons
 
 #[derive(Deserialize)]
 struct PackageSettings {
+    pricing: Option<service_pricing::Pricing>,
     #[serde(flatten)]
     package: Package,
     customer_id: Option<Uuid>,
@@ -300,7 +309,10 @@ async fn save_package(
 ) -> Result<StatusCode> {
     origin(&h)?;
     let actor = staff::permission(&db, &h, "studio.sell_credits").await?;
-    let p = input.package;
+    let mut p = input.package;
+    let (price, floor, member) =
+        service_pricing::configure(&db, &h, input.pricing.as_ref(), p.price_cents).await?;
+    p.price_cents = price;
     let name = clean(&p.name, 80, false)?;
     if !(1..=1000).contains(&p.credits)
         || !(50..=10_000_000).contains(&p.price_cents)
@@ -310,16 +322,16 @@ async fn save_package(
         return Err(bad());
     }
     let mut tx = db.begin().await?;
-    sqlx::query("INSERT INTO studio_credit_packages(id,name,credits,price_cents,expires_days,enabled,configured_by,customer_id)
-        VALUES($1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT(id) DO UPDATE SET name=excluded.name,credits=excluded.credits,
-        price_cents=excluded.price_cents,expires_days=excluded.expires_days,enabled=excluded.enabled,configured_by=excluded.configured_by,customer_id=excluded.customer_id,updated_at=now()")
-        .bind(p.id).bind(name).bind(p.credits).bind(p.price_cents).bind(p.expires_days).bind(p.enabled).bind(actor).bind(input.customer_id)
+    sqlx::query("INSERT INTO studio_credit_packages(id,name,credits,price_cents,expires_days,enabled,configured_by,customer_id,price_floor_cents,membership_discount)
+        VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) ON CONFLICT(id) DO UPDATE SET name=excluded.name,credits=excluded.credits,
+        price_cents=excluded.price_cents,expires_days=excluded.expires_days,enabled=excluded.enabled,configured_by=excluded.configured_by,customer_id=excluded.customer_id,price_floor_cents=excluded.price_floor_cents,membership_discount=excluded.membership_discount,updated_at=now()")
+        .bind(p.id).bind(name).bind(p.credits).bind(p.price_cents).bind(p.expires_days).bind(p.enabled).bind(actor).bind(input.customer_id).bind(floor).bind(member)
         .execute(&mut *tx).await?;
     audit(
         &mut tx,
         actor,
         "studio.credit_package.configure",
-        json!({"package":p,"customer_id":input.customer_id}),
+        json!({"package":p,"customer_id":input.customer_id,"pricing":input.pricing,"floor_cents":floor}),
     )
     .await?;
     tx.commit().await?;

@@ -57,7 +57,7 @@ This matrix tracks the numbered consolidated brief. A partially delivered sectio
 | 45. Raw material inventory | Intentionally excluded by business owner | External printing partners manage filament, resin, batches, consumption and adjustments. |
 | 46. Made-to-order fulfillment | Incomplete | Made-to-order sales exist. Partner assignments and capacity coordination remain open. Internal material reservations are intentionally excluded by the business owner. |
 | 47. Inventory administration | Incomplete | Catalog stock editing exists. Dedicated inventory operations and reporting remain open. |
-| 48. Centralized pricing | Incomplete | Fixed catalog pricing remains available. Studio partner-based quotes calculate markup or target margin, pre-tax fee estimates, configured costs, recoverable expenses and eligible membership discounts. Catalog product and variant pricing reuses the Studio calculator with audited overrides, per-line promotion floors, membership controls and frozen customization quote floors. Shared cost-based service pricing remains open. |
+| 48. Centralized pricing | Incomplete | Fixed catalog pricing remains available. Studio partner-based quotes calculate markup or target margin, pre-tax fee estimates, configured costs, recoverable expenses and eligible membership discounts. Catalog product and variant pricing reuses the Studio calculator with audited overrides, per-line promotion floors, membership controls and frozen customization quote floors. Professional design, digital licenses, credit packages and membership tiers support cost-based pricing and promotion floors. Stripe membership prices must match the configured recurring amount. |
 | 49. Manufacturing cost components | Incomplete | Approved quotes freeze estimated costs. Approved partner invoice charges and credit notes give staff an assignment-level actual expense comparison. Financial Activity attributes approval movements and credit notes to the originating order customer and supplier without duplicating settlements and transfers. Actual packaging and non-partner shipping attribution remain open. |
 | 50. Profitability formulas | Incomplete | The manufacturing pricing snapshot freezes estimated contribution and separates markup from margin. Actual contribution, additional service coverage and report attribution remain open. |
 | 51. Customer pricing transparency | Incomplete | Studio supports audited customer-specific total, basic and detailed estimate visibility with a global fallback. The estimate price is unchanged and private manufacturing costs and margins stay staff-only. Broader per-component policy across commerce services remains open. |
@@ -127,7 +127,7 @@ This matrix tracks the numbered consolidated brief. A partially delivered sectio
 
 ## Resume order
 
-- Extend the shared pricing calculator to professional design, digital licenses, credit packages and membership purchases, including visibility and frozen terms. Then implement public digital listings and broader entitlements. Customer partial settlement and dispute tracking depend on additional payment evidence.
+- Implement public digital listings and broader entitlements, then delivery checkout for approved catalog customization and Studio manufacturing quotes. Customer partial settlement and dispute tracking depend on additional payment evidence.
 - Verify subscription refund initiation and event delivery externally when Stripe sandbox credentials and the webhook endpoint are configured.
 - Add other documented Tripo processing operations with validated outputs.
 - Verify the Stripe Tax journal and reversals against a configured external sandbox. External sandbox verification is independent of remaining application work.
@@ -139,6 +139,8 @@ Migration 0071 moved the order cost evidence query into PostgreSQL for reuse by 
 Payment aging passed the local signed webhook HTTP fixture, including authorization, customer balance removal, partner credit transfers, invalid period boundaries and CSV. A rolled-back PostgreSQL fixture verified the overdue and disputed totals and custom aging periods. Edge desktop and mobile smoke passed.
 
 Migration 0072 passed all 50 Rust tests with PostgreSQL 18. Local signed HTTP fixtures verified catalog pricing permissions, exact target margins, stale revisions, override floors, public pricing and cart prices. Desktop and mobile Edge smoke passed.
+
+Migration 0073 passed the 50 Rust tests and local signed HTTP smoke for professional design, digital, credit and membership pricing. The pricing forms passed JavaScript syntax checks.
 
 ## End-to-end acceptance
 
