@@ -48,11 +48,13 @@ Reference documentation
 
 ## Processing an approved model
 
-Enable **Retopology**, **Texturing**, or **Print format conversion** in the Tripo provider settings, then set each operation's credit price. Customers can open **Process this approved model** on an approved Studio version, consent to sending the private model to Tripo, and review the credit charge. Compatible processing promotion codes reduce eligible credit charges. Model processing draws from available credits and preserves the generation allowance.
+Enable **Retopology**, **Texturing**, **Print format conversion**, or **Smart UV** in the Tripo provider settings, then set each operation's credit price. Customers can open **Process this approved model** on an approved Studio version, consent to sending the private model to Tripo, and review the credit charge. Compatible processing promotion codes reduce eligible credit charges. Model processing draws from available credits and preserves the generation allowance.
 
 Retopology produces a triangle mesh and accepts a target of 500 to 20,000 faces. Texturing accepts a description of the intended finish. The worker uploads the approved GLB using a private file token, checks the operation against the mandatory safety policy, and uses the existing job and credit ledgers. A completed job branches from the selected source version and requires independent staff review. Local fixtures verify request shapes and the retopology lifecycle. Live provider verification requires configured OpenAI and Tripo credentials. [Tripo retopology](https://developers.tripo3d.ai/en/docs/mesh-decimate), [Tripo texturing](https://developers.tripo3d.ai/en/docs/models-texture)
 
 Print format conversion accepts STL and standalone 3MF with a longest side of 1 to 10,000 mm. Studio requests the conversion in metres and checks the returned geometry in millimetres. The worker saves a GLB preview and the separate export under the same result version. The customer can download the export after approval. A subsequent review that withdraws approval closes the download. The review and provider cost remain visible to authorized staff. [Tripo format conversion](https://developers.tripo3d.ai/en/docs/models-convert)
+
+Smart UV unwraps an approved model with up to 80,000 triangles. Customers can choose whether Tripo should bake the model's existing textures onto the new UV layout. Studio checks that the returned model has finite texture coordinates for each vertex, then sends the new version for review. [Tripo Smart UV](https://developers.tripo3d.ai/en/docs/mesh-uv)
 
 ## Allowances and recovery
 

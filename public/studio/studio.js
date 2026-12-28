@@ -234,10 +234,11 @@ async function preview(url, description){
         if(viewing===controller&&error.name!=='AbortError'){clearViewer();throw error;}
     }
 }
-const processingNames={retopology:'Retopology',texturing:'Apply texture',format_conversion:'Convert print format'};
+const processingNames={retopology:'Retopology',texturing:'Apply texture',format_conversion:'Convert print format',smart_uv:'Smart UV unwrap'};
 
 function processingForm(project,version){
-    const available=Object.keys(processingNames).filter(operation=>config[operation]);
+    const available=Object.keys(processingNames).filter(operation=>config[operation]&&
+        (operation!=='smart_uv'||(version.geometry?.triangles>=1&&version.geometry.triangles<=80000)));
     if(!config.tripo||!config.openai||!available.length)return null;
     const details=node('details');
     details.append(node('summary','Process this approved model'));
@@ -249,6 +250,7 @@ function processingForm(project,version){
     const [formatBox,format]=input('Export format','select');
     format.replaceChildren(new Option('STL','stl'),new Option('3MF','3mf'));
     const [sizeBox,size]=input('Longest side (mm)','number',{min:1,max:10000,step:1,value:100});
+    const [bakeBox,bake]=input('Bake existing textures onto the new UV layout','checkbox',{checked:true});
     const [codeBox,code]=input('Promotion codes, separated by commas (optional)','text',{maxLength:168});
     const [consentBox,consent]=input('Send this approved model to the processing provider','checkbox',{required:true});
     const sync=()=>{
@@ -258,11 +260,12 @@ function processingForm(project,version){
         texture.required=!textureBox.hidden;
         sizeBox.hidden=formatBox.hidden=operation.value!=='format_conversion';
         size.required=!sizeBox.hidden;
+        bakeBox.hidden=operation.value!=='smart_uv';
     };
     let key=crypto.randomUUID();
     form.addEventListener('input',()=>{key=crypto.randomUUID();sync();});
     sync();
-    form.append(operationBox,facesBox,textureBox,formatBox,sizeBox,codeBox,consentBox,node('button','Review credit price'));
+    form.append(operationBox,facesBox,textureBox,formatBox,sizeBox,bakeBox,codeBox,consentBox,node('button','Review credit price'));
     formAction(form,async()=>{
         if(editDirty)throw new Error('Save the specification before processing.');
         const name=operation.value;
@@ -279,6 +282,7 @@ function processingForm(project,version){
             ...(name==='retopology'?{face_limit:Number(faces.value)}:{}),
             ...(name==='texturing'?{texture_prompt:texture.value.trim()}:{}),
             ...(name==='format_conversion'?{format:format.value,longest_side_mm:Number(size.value)}:{}),
+            ...(name==='smart_uv'?{bake:bake.checked}:{}),
             promo_code:promo||null,promotion_version:quote.promotion_version,authorized_units:quote.authorized_units,
         }});
         await refresh();

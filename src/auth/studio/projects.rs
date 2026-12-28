@@ -315,7 +315,7 @@ async fn options(State(db): State<PgPool>, h: HeaderMap) -> Result<Response> {
           'openai',o.enabled AND o.credential_version IS NOT NULL,
           'tripo',t.enabled AND t.credential_version IS NOT NULL,
           'text',t.text_enabled,'image',t.image_enabled,'multiview',t.multiview_enabled,
-          'retopology',t.retopology_enabled,'texturing',t.texturing_enabled,'format_conversion',t.format_conversion_enabled,
+          'retopology',t.retopology_enabled,'texturing',t.texturing_enabled,'format_conversion',t.format_conversion_enabled,'smart_uv',t.smart_uv_enabled,
           'professional_policy',(SELECT to_jsonb(policy)-'singleton' FROM studio_professional_policy policy))::text
          FROM studio_settings s JOIN studio_providers o ON o.name='openai' JOIN studio_providers t ON t.name='tripo'",
     ).fetch_one(&mut *tx).await?;

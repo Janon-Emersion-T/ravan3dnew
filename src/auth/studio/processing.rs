@@ -2,7 +2,8 @@ use super::*;
 use axum::extract::Path;
 use serde::Serialize;
 
-pub(super) const OPERATIONS: &[&str] = &["retopology", "texturing", "format_conversion"];
+pub(super) const OPERATIONS: &[&str] =
+    &["retopology", "texturing", "format_conversion", "smart_uv"];
 
 #[derive(Clone, Copy, Deserialize, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -31,6 +32,9 @@ impl PrintFormat {
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(tag = "operation", rename_all = "snake_case")]
 pub(super) enum Operation {
+    SmartUv {
+        bake: bool,
+    },
     Retopology {
         face_limit: i32,
     },
@@ -49,6 +53,7 @@ impl Operation {
             Self::Retopology { .. } => "retopology",
             Self::Texturing { .. } => "texturing",
             Self::FormatConversion { .. } => "format_conversion",
+            Self::SmartUv { .. } => "smart_uv",
         }
     }
 
@@ -58,7 +63,9 @@ impl Operation {
             Self::FormatConversion {
                 longest_side_mm, ..
             } if !(1..=10_000).contains(longest_side_mm) => Err(bad()),
-            Self::Retopology { .. } | Self::FormatConversion { .. } => Ok(()),
+            Self::Retopology { .. } | Self::FormatConversion { .. } | Self::SmartUv { .. } => {
+                Ok(())
+            }
             Self::Texturing { texture_prompt } => {
                 *texture_prompt = clean(texture_prompt, 500, false)?.to_owned();
                 Ok(())
@@ -96,6 +103,9 @@ impl Operation {
                 contents: bytes,
             };
             Ok((preview, geometry, Some(artifact)))
+        } else if matches!(self, Self::SmartUv { .. }) {
+            let mesh = geometry::read_uv_glb(&bytes)?;
+            Ok((bytes, geometry::analyse(&mesh, "model units")?, None))
         } else {
             glb_output(bytes)
         }
@@ -103,6 +113,10 @@ impl Operation {
 
     pub(super) fn payload(&self, token: &str) -> (&'static str, Value) {
         match self {
+            Self::SmartUv { bake } => (
+                "/mesh/uv",
+                json!({"input":token,"model":"default","bake":bake}),
+            ),
             Self::Retopology { face_limit } => (
                 "/mesh/decimate",
                 json!({
@@ -154,31 +168,41 @@ pub(super) struct Request {
     pub(super) model: Model,
 }
 
-const APPROVED_SOURCE: &str = "SELECT CASE WHEN $3 THEN f.contents ELSE ''::bytea END
+const APPROVED_SOURCE: &str = "SELECT CASE WHEN $3 THEN f.contents ELSE ''::bytea END,
+    (v.geometry->>'triangles')::bigint
     FROM studio_versions v JOIN studio_files f ON f.id=v.file_id AND f.project_id=v.project_id
     JOIN studio_projects p ON p.id=v.project_id
     WHERE v.project_id=$1 AND v.id=$2 AND p.state='draft' AND f.mime='model/gltf-binary'
       AND (SELECT decision FROM studio_reviews WHERE version_id=v.id ORDER BY id DESC LIMIT 1)='approved'";
 
-pub(super) async fn approved(tx: &mut Tx<'_>, project: Uuid, version: Uuid) -> Result<()> {
-    sqlx::query_scalar::<_, Vec<u8>>(APPROVED_SOURCE)
+pub(super) async fn approved(tx: &mut Tx<'_>, project: Uuid, model: &Model) -> Result<()> {
+    let (_, triangles): (Vec<u8>, Option<i64>) = sqlx::query_as(APPROVED_SOURCE)
         .bind(project)
-        .bind(version)
+        .bind(model.version)
         .bind(false)
         .fetch_optional(&mut **tx)
         .await?
         .ok_or(MISSING)?;
+    if matches!(model.operation, Operation::SmartUv { .. })
+        && !triangles.is_some_and(|count| (1..=80_000).contains(&count))
+    {
+        return Err(Error(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "Smart UV requires an approved mesh with at most 80,000 triangles",
+        ));
+    }
     Ok(())
 }
 
 pub(super) async fn source(db: &PgPool, project: Uuid, version: Uuid) -> Result<Vec<u8>> {
-    sqlx::query_scalar(APPROVED_SOURCE)
+    let (bytes, _): (Vec<u8>, Option<i64>) = sqlx::query_as(APPROVED_SOURCE)
         .bind(project)
         .bind(version)
         .bind(true)
         .fetch_optional(db)
         .await?
-        .ok_or(MISSING)
+        .ok_or(MISSING)?;
+    Ok(bytes)
 }
 async fn submit(
     State(db): State<PgPool>,
@@ -240,6 +264,19 @@ pub(super) fn routes() -> Router<PgPool> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn smart_uv_submits_a_private_token_and_bake_preference() {
+        for bake in [true, false] {
+            let operation = Operation::SmartUv { bake };
+            let (route, body) = operation.payload("file_ApprovedModel");
+            assert_eq!(route, "/mesh/uv");
+            assert_eq!(
+                body,
+                json!({"input":"file_ApprovedModel","model":"default","bake":bake})
+            );
+        }
+    }
 
     #[test]
     fn conversion_checks_the_requested_size_and_format() {

@@ -801,6 +801,17 @@ async fn processing_requires_approved_input_and_protects_converted_downloads(poo
             assert_eq!(result, ("review".into(), "spent".into(), version, 1));
             assert_eq!(fixture.called.load(Ordering::SeqCst), 1);
 
+            let uv: processing::Model = serde_json::from_value(json!({
+                "version":version,"operation":"smart_uv","bake":false,
+            })).unwrap();
+            let mut tx = pool.begin().await.unwrap();
+            processing::approved(&mut tx, project, &uv).await.unwrap();
+            sqlx::query("UPDATE studio_versions SET geometry=jsonb_set(geometry,'{triangles}','80001') WHERE id=$1")
+                .bind(version).execute(&mut *tx).await.unwrap();
+            let result = processing::approved(&mut tx, project, &uv).await;
+            assert!(matches!(result, Err(Error(StatusCode::UNPROCESSABLE_ENTITY, _))));
+            tx.rollback().await.unwrap();
+
             let conversion: processing::Request = serde_json::from_value(json!({
                 "id":Uuid::new_v4(),"revision":1,"version":version,"operation":"format_conversion",
                 "format":"stl","longest_side_mm":100,"authorized_units":1,"consent":true,

@@ -58,6 +58,7 @@ fn node_triangles(
     depth: u32,
     budget: &mut usize,
     output: &mut Triangles,
+    require_uv: bool,
 ) -> Result<()> {
     if depth > 48 || *budget == 0 {
         return Err(INVALID);
@@ -83,6 +84,12 @@ fn node_triangles(
                 return Err(INVALID);
             }
             let reader = primitive.reader(|buffer| (buffer.index() == 0).then_some(blob));
+            if require_uv {
+                let uv = reader.read_tex_coords(0).ok_or(INVALID)?.into_f32();
+                if uv.len() != accessor.count() || uv.flatten().any(|v| !v.is_finite()) {
+                    return Err(INVALID);
+                }
+            }
             let positions = reader
                 .read_positions()
                 .ok_or(INVALID)?
@@ -102,12 +109,12 @@ fn node_triangles(
         }
     }
     for child in node.children() {
-        node_triangles(child, blob, matrix, depth + 1, budget, output)?;
+        node_triangles(child, blob, matrix, depth + 1, budget, output, require_uv)?;
     }
     Ok(())
 }
 
-fn glb(bytes: &[u8]) -> Result<Triangles> {
+fn glb(bytes: &[u8], require_uv: bool) -> Result<Triangles> {
     super::super::previews::validate_glb(bytes)?;
     let gltf = gltf::Gltf::from_slice(bytes).map_err(|_| INVALID)?;
     let blob = gltf.blob.as_deref().ok_or(INVALID)?;
@@ -149,7 +156,15 @@ fn glb(bytes: &[u8]) -> Result<Triangles> {
     let mut result = vec![];
     let mut budget = 4096;
     for node in root.nodes() {
-        node_triangles(node, blob, IDENTITY, 0, &mut budget, &mut result)?;
+        node_triangles(
+            node,
+            blob,
+            IDENTITY,
+            0,
+            &mut budget,
+            &mut result,
+            require_uv,
+        )?;
     }
     Ok(result)
 }
@@ -301,13 +316,17 @@ fn obj(bytes: &[u8]) -> Result<Triangles> {
 
 pub(super) fn read(mime: &str, bytes: &[u8]) -> Result<Triangles> {
     let triangles = match mime {
-        "model/gltf-binary" => glb(bytes)?,
+        "model/gltf-binary" => glb(bytes, false)?,
         "model/stl" => stl(bytes)?,
         "model/obj" => obj(bytes)?,
         "model/3mf" => three_mf::read(bytes)?,
         _ => return Err(INVALID),
     };
     checked_triangles(triangles)
+}
+
+pub(super) fn read_uv_glb(bytes: &[u8]) -> Result<Triangles> {
+    checked_triangles(glb(bytes, true)?)
 }
 
 pub(super) fn read_3mf_export(bytes: &[u8]) -> Result<Triangles> {
@@ -498,6 +517,33 @@ mod tests {
         let open = analyse(&vec![[a, b, c]], "mm").unwrap();
         assert!(!open.closed_edges);
         assert_eq!(open.integrity.unwrap().boundary_edges, 3);
+    }
+
+    #[test]
+    fn smart_uv_requires_finite_texture_coordinates_for_each_vertex() {
+        let mesh = vec![[[0., 0., 0.], [1., 0., 0.], [0., 1., 0.]]];
+        let plain = encode_glb(&mesh).unwrap();
+        assert!(read_uv_glb(&plain).is_err());
+
+        let source = gltf::Glb::from_slice(&plain).unwrap();
+        let mut document: Value = serde_json::from_slice(&source.json).unwrap();
+        let mut binary = source.bin.unwrap().into_owned();
+        let offset = binary.len();
+        for value in [0_f32, 0., 1., 0., 0., 1.] {
+            binary.extend_from_slice(&value.to_le_bytes());
+        }
+        document["buffers"][0]["byteLength"] = json!(binary.len());
+        document["bufferViews"].as_array_mut().unwrap().push(json!({
+            "buffer":0,"byteOffset":offset,"byteLength":24,"target":34962
+        }));
+        document["accessors"].as_array_mut().unwrap().push(json!({
+            "bufferView":1,"componentType":5126,"type":"VEC2","count":3
+        }));
+        document["meshes"][0]["primitives"][0]["attributes"]["TEXCOORD_0"] = json!(1);
+        let valid = pack_glb(&document, binary.clone()).unwrap();
+        assert_eq!(read_uv_glb(&valid).unwrap(), mesh);
+        binary[offset..offset + 4].copy_from_slice(&f32::NAN.to_le_bytes());
+        assert!(read_uv_glb(&pack_glb(&document, binary).unwrap()).is_err());
     }
 
     #[test]

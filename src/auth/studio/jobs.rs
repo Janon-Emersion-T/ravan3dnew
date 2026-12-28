@@ -175,7 +175,7 @@ async fn enqueue(db: &PgPool, user: Uuid, project: Uuid, input: Generate) -> Res
         return Err(CHANGED);
     }
     if let Some(source) = input.processing.as_ref() {
-        processing::approved(&mut tx, project, source.version).await?;
+        processing::approved(&mut tx, project, source).await?;
     } else if !matches!(p.method.as_str(), "text" | "image" | "multiview") {
         return Err(UNAVAILABLE);
     }
@@ -475,7 +475,8 @@ async fn submission_allowed(db: &PgPool, work: &Work) -> Result<bool> {
                         WHEN 'multiview' THEN t.multiview_enabled
                         WHEN 'retopology' THEN t.retopology_enabled
                         WHEN 'texturing' THEN t.texturing_enabled
-                        WHEN 'format_conversion' THEN t.format_conversion_enabled ELSE false END
+                        WHEN 'format_conversion' THEN t.format_conversion_enabled
+                        WHEN 'smart_uv' THEN t.smart_uv_enabled ELSE false END
            AND EXISTS(SELECT 1 FROM users WHERE id=$1 AND status='active' AND email_verified_at IS NOT NULL)
            AND NOT EXISTS(SELECT 1 FROM studio_customer_overrides WHERE user_id=$1 AND suspended)
          FROM studio_settings s JOIN studio_providers t ON t.name='tripo'
