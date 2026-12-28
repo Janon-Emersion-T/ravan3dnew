@@ -18,6 +18,7 @@ pub(super) struct Provider {
     pub multiview_enabled: bool,
     pub retopology_enabled: bool,
     pub texturing_enabled: bool,
+    pub format_conversion_enabled: bool,
 }
 
 pub(super) async fn provider(db: &PgPool, name: &str) -> Result<Provider> {
@@ -66,6 +67,7 @@ pub(super) async fn reserve(
         "multiview" => provider.multiview_enabled,
         "retopology" => provider.retopology_enabled,
         "texturing" => provider.texturing_enabled,
+        "format_conversion" => provider.format_conversion_enabled,
         _ => true,
     };
     let version = provider
@@ -102,6 +104,7 @@ pub(super) async fn reserve(
     let model = match operation {
         "retopology" => "v3.0",
         "texturing" => "v3.5-20260815",
+        "format_conversion" => "v3",
         _ => &provider.model,
     };
     sqlx::query(

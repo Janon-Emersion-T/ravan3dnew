@@ -607,14 +607,14 @@ async fn assistant_project_budget_reserves_tokens_before_concurrent_responses(po
 
 #[sqlx::test(migrations = "./migrations")]
 #[ignore = "requires disposable PostgreSQL and a test Studio master key"]
-async fn retopology_requires_approved_input_and_creates_a_reviewed_branch(pool: PgPool) {
+async fn processing_requires_approved_input_and_protects_converted_downloads(pool: PgPool) {
     let (user, project) = provision(&pool).await;
-    sqlx::query("UPDATE studio_providers SET retopology_enabled=true WHERE name='tripo'")
+    sqlx::query("UPDATE studio_providers SET retopology_enabled=true,format_conversion_enabled=true WHERE name='tripo'")
         .execute(&pool)
         .await
         .unwrap();
     sqlx::query(
-        "INSERT INTO studio_generation_prices(operation,credit_units) VALUES('retopology',3)",
+        "INSERT INTO studio_generation_prices(operation,credit_units) VALUES('retopology',3),('format_conversion',1)",
     )
     .execute(&pool)
     .await
@@ -703,6 +703,18 @@ async fn retopology_requires_approved_input_and_creates_a_reviewed_branch(pool: 
         called: Arc::new(AtomicUsize::new(0)),
         unknown: Arc::new(AtomicBool::new(false)),
     };
+    let converted_task = Uuid::new_v4();
+    let converted_stl = geometry::binary_stl_in_mm(
+        &geometry::encode_glb(
+            &mesh
+                .iter()
+                .map(|triangle| triangle.map(|point| point.map(|axis| axis * 100.)))
+                .collect(),
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    let delivered = converted_stl.clone();
     let app = Router::new()
         .route("/moderations", post(moderation))
         .route("/responses", post(response))
@@ -734,12 +746,26 @@ async fn retopology_requires_approved_input_and_creates_a_reviewed_branch(pool: 
                 },
             ),
         )
-        .route("/tasks/{id}", get(result))
-        .route("/asset", get(asset))
+        .route("/models/convert", post(move |Json(body): Json<Value>| async move {
+            assert_eq!(body, json!({"input":"file_ApprovedModel","format":"STL","scale_mode":"longest_side","scale_value":0.1}));
+            Json(json!({"code":0,"data":{"task_id":converted_task}}))
+        }))
+        .route("/tasks/{id}", get(move |State(f): State<Fixture>, Path(id): Path<Uuid>| async move {
+            if id == converted_task {
+                Json(json!({"code":0,"data":{"task_id":id,"status":"success","progress":100,
+                    "output":{"model_url":format!("{}/asset?format=stl",f.base)}}}))
+            } else {
+                result(State(f), Path(id)).await
+            }
+        }))
+        .route("/asset", get(move |State(f): State<Fixture>, uri: axum::http::Uri| async move {
+            if uri.query() == Some("format=stl") { delivered } else { f.asset }
+        }))
+        .merge(processing::routes().with_state(pool.clone()))
         .with_state(fixture.clone());
     let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
     provider::MOCK_BASE
-        .scope(base, async {
+        .scope(base.clone(), async {
             let (a, b) = tokio::join!(
                 enqueue_processing(&pool, user, project, payload(Uuid::new_v4(), version)),
                 enqueue_processing(&pool, user, project, payload(Uuid::new_v4(), version))
@@ -774,6 +800,59 @@ async fn retopology_requires_approved_input_and_creates_a_reviewed_branch(pool: 
             .unwrap();
             assert_eq!(result, ("review".into(), "spent".into(), version, 1));
             assert_eq!(fixture.called.load(Ordering::SeqCst), 1);
+
+            let conversion: processing::Request = serde_json::from_value(json!({
+                "id":Uuid::new_v4(),"revision":1,"version":version,"operation":"format_conversion",
+                "format":"stl","longest_side_mm":100,"authorized_units":1,"consent":true,
+            })).unwrap();
+            let job = enqueue_processing(&pool, user, project, conversion).await.unwrap();
+            process(&pool, &claim(&pool).await.unwrap().unwrap()).await.unwrap();
+            sqlx::query("UPDATE studio_jobs SET next_at=now() WHERE id=$1")
+                .bind(job).execute(&pool).await.unwrap();
+            process(&pool, &claim(&pool).await.unwrap().unwrap()).await.unwrap();
+            let (new_version, parent, estimate, status): (Uuid, Uuid, String, String) = sqlx::query_as(
+                "SELECT v.id,v.parent_id,v.geometry::text,j.status FROM studio_versions v
+                 JOIN studio_jobs j ON j.id=v.job_id WHERE j.id=$1",
+            ).bind(job).fetch_one(&pool).await.unwrap();
+            assert_eq!(parent, version);
+            assert_eq!(status, "review");
+            let estimate: geometry::Geometry = serde_json::from_str(&estimate).unwrap();
+            assert_eq!(estimate.coordinate_units, "mm");
+            assert_eq!(estimate.dimensions, [100.; 3]);
+
+            let stranger: Uuid = sqlx::query_scalar("INSERT INTO users(id,email,password_hash,display_name,email_verified_at)
+                VALUES(gen_random_uuid(),'other@example.test','unused','Other customer',now()) RETURNING id")
+                .fetch_one(&pool).await.unwrap();
+            let authorise = |identity: Uuid| {
+                let db = pool.clone();
+                async move {
+                    let token = crate::auth::token();
+                    sqlx::query("INSERT INTO sessions(id,user_id,token_hash,csrf_hash,expires_at)
+                        VALUES(gen_random_uuid(),$1,$2,$2,now()+interval '1 hour')")
+                        .bind(identity).bind(crate::auth::digest(&token)).execute(&db).await.unwrap();
+                    format!("ravan_session={token}")
+                }
+            };
+            let customer_cookie = authorise(user).await;
+            let other_cookie = authorise(stranger).await;
+            let url = format!("{base}/api/studio/projects/{project}/versions/{new_version}/conversion");
+            let client = reqwest::Client::new();
+            let download = |cookie: &str| client.get(&url).header("cookie", cookie).send();
+            assert_eq!(download(&customer_cookie).await.unwrap().status(), StatusCode::NOT_FOUND);
+            for decision in ["approved", "rejected"] {
+                sqlx::query("INSERT INTO studio_reviews(version_id,actor,decision,note) VALUES($1,$2,$3,'Fixture conversion')")
+                    .bind(new_version).bind(user).bind(decision).execute(&pool).await.unwrap();
+                let result = download(&customer_cookie).await.unwrap();
+                if decision == "approved" {
+                    assert_eq!(result.status(), StatusCode::OK);
+                    assert_eq!(result.headers()["cache-control"], "private, no-store");
+                    assert_eq!(result.headers()["content-disposition"], "attachment; filename=converted.stl");
+                    assert_eq!(result.bytes().await.unwrap().as_ref(), converted_stl.as_slice());
+                    assert_eq!(download(&other_cookie).await.unwrap().status(), StatusCode::NOT_FOUND);
+                } else {
+                    assert_eq!(result.status(), StatusCode::NOT_FOUND);
+                }
+            }
         })
         .await;
     server.abort();

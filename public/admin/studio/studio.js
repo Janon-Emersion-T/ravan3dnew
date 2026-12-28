@@ -283,7 +283,7 @@ async function config(){
         provider.append(quickForm([['enabled','checkbox'],controls('model',configuration.available_models[p.name]),
             ...['timeout_seconds','retry_limit','daily_micros','monthly_micros','customer_daily_micros','reserve_micros',
                 'input_micros_per_million','output_micros_per_million'].map(name=>[name,'number']),
-            ...(p.name==='tripo'?['text_enabled','image_enabled','multiview_enabled','retopology_enabled','texturing_enabled'].map(name=>[name,'checkbox']):[])
+            ...(p.name==='tripo'?['text_enabled','image_enabled','multiview_enabled','retopology_enabled','texturing_enabled','format_conversion_enabled'].map(name=>[name,'checkbox']):[])
         ],async body=>{
             await api(root+'/providers/'+p.name,{method:'POST',body:{...p,...body}});
             show('Provider settings saved.');await config();

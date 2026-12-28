@@ -234,7 +234,7 @@ async function preview(url, description){
         if(viewing===controller&&error.name!=='AbortError'){clearViewer();throw error;}
     }
 }
-const processingNames={retopology:'Retopology',texturing:'Apply texture'};
+const processingNames={retopology:'Retopology',texturing:'Apply texture',format_conversion:'Convert print format'};
 
 function processingForm(project,version){
     const available=Object.keys(processingNames).filter(operation=>config[operation]);
@@ -246,6 +246,9 @@ function processingForm(project,version){
     operation.replaceChildren(...available.map(name=>new Option(processingNames[name],name)));
     const [facesBox,faces]=input('Target triangle count','number',{min:500,max:20000,step:1,value:5000});
     const [textureBox,texture]=input('Texture description','textarea',{maxLength:500});
+    const [formatBox,format]=input('Export format','select');
+    format.replaceChildren(new Option('STL','stl'),new Option('3MF','3mf'));
+    const [sizeBox,size]=input('Longest side (mm)','number',{min:1,max:10000,step:1,value:100});
     const [codeBox,code]=input('Promotion codes, separated by commas (optional)','text',{maxLength:168});
     const [consentBox,consent]=input('Send this approved model to the processing provider','checkbox',{required:true});
     const sync=()=>{
@@ -253,11 +256,13 @@ function processingForm(project,version){
         faces.required=!facesBox.hidden;
         textureBox.hidden=operation.value!=='texturing';
         texture.required=!textureBox.hidden;
+        sizeBox.hidden=formatBox.hidden=operation.value!=='format_conversion';
+        size.required=!sizeBox.hidden;
     };
     let key=crypto.randomUUID();
     form.addEventListener('input',()=>{key=crypto.randomUUID();sync();});
     sync();
-    form.append(operationBox,facesBox,textureBox,codeBox,consentBox,node('button','Review credit price'));
+    form.append(operationBox,facesBox,textureBox,formatBox,sizeBox,codeBox,consentBox,node('button','Review credit price'));
     formAction(form,async()=>{
         if(editDirty)throw new Error('Save the specification before processing.');
         const name=operation.value;
@@ -271,7 +276,9 @@ function processingForm(project,version){
         if(!confirm('Use '+quote.authorized_units+' generation credits for '+processingNames[name]+'?'))return;
         await api(path(project.id,'/processing'),{method:'POST',body:{
             id,revision:project.revision,version:version.id,operation:name,consent:consent.checked,
-            ...(name==='retopology'?{face_limit:Number(faces.value)}:{texture_prompt:texture.value.trim()}),
+            ...(name==='retopology'?{face_limit:Number(faces.value)}:{}),
+            ...(name==='texturing'?{texture_prompt:texture.value.trim()}:{}),
+            ...(name==='format_conversion'?{format:format.value,longest_side_mm:Number(size.value)}:{}),
             promo_code:promo||null,promotion_version:quote.promotion_version,authorized_units:quote.authorized_units,
         }});
         await refresh();
@@ -291,6 +298,8 @@ function versions(project){
         if(version.digital)entry.append(link('Review digital license · '+money(version.digital.price_cents),
             '/studio/digital/?version='+encodeURIComponent(version.id)));
         if(version.review?.note) entry.append(node('p',version.review.note));
+        if(version.conversion_mime)entry.append(link('Download '+(version.conversion_mime==='model/stl'?'STL':'3MF'),
+            path(project.id,'/versions/'+version.id+'/conversion')));
         if(version.review?.decision==='approved'&&project.state==='draft'){
             const panel=processingForm(project,version);
             if(panel)entry.append(panel);

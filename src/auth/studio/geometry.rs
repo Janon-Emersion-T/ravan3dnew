@@ -307,6 +307,14 @@ pub(super) fn read(mime: &str, bytes: &[u8]) -> Result<Triangles> {
         "model/3mf" => three_mf::read(bytes)?,
         _ => return Err(INVALID),
     };
+    checked_triangles(triangles)
+}
+
+pub(super) fn read_3mf_export(bytes: &[u8]) -> Result<Triangles> {
+    checked_triangles(three_mf::read_export(bytes)?)
+}
+
+fn checked_triangles(triangles: Triangles) -> Result<Triangles> {
     if triangles.is_empty()
         || triangles
             .iter()

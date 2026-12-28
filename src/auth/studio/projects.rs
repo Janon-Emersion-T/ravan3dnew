@@ -176,6 +176,10 @@ pub(super) async fn detail(
                           FROM studio_digital_policies d WHERE d.version_id=x.id) END AS digital_configuration,
                        (SELECT jsonb_build_object('decision',r.decision,'note',r.note) FROM studio_reviews r
                         WHERE r.version_id=x.id ORDER BY r.id DESC LIMIT 1) AS review,
+                       (SELECT f.mime FROM studio_conversion_outputs o
+                        JOIN studio_files f ON f.id=o.file_id AND f.project_id=o.project_id
+                        WHERE o.version_id=x.id AND o.project_id=p.id
+                          AND (SELECT decision FROM studio_reviews WHERE version_id=x.id ORDER BY id DESC LIMIT 1)='approved') AS conversion_mime,
                        (f.kind='uploaded' OR $2::uuid IS NULL OR EXISTS(
                            SELECT 1 FROM studio_reviews r WHERE r.id=(SELECT max(id) FROM studio_reviews WHERE version_id=x.id)
                              AND r.decision='approved')) AS can_preview
@@ -311,7 +315,7 @@ async fn options(State(db): State<PgPool>, h: HeaderMap) -> Result<Response> {
           'openai',o.enabled AND o.credential_version IS NOT NULL,
           'tripo',t.enabled AND t.credential_version IS NOT NULL,
           'text',t.text_enabled,'image',t.image_enabled,'multiview',t.multiview_enabled,
-          'retopology',t.retopology_enabled,'texturing',t.texturing_enabled,
+          'retopology',t.retopology_enabled,'texturing',t.texturing_enabled,'format_conversion',t.format_conversion_enabled,
           'professional_policy',(SELECT to_jsonb(policy)-'singleton' FROM studio_professional_policy policy))::text
          FROM studio_settings s JOIN studio_providers o ON o.name='openai' JOIN studio_providers t ON t.name='tripo'",
     ).fetch_one(&mut *tx).await?;

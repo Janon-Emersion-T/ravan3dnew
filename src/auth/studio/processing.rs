@@ -2,13 +2,45 @@ use super::*;
 use axum::extract::Path;
 use serde::Serialize;
 
-pub(super) const OPERATIONS: &[&str] = &["retopology", "texturing"];
+pub(super) const OPERATIONS: &[&str] = &["retopology", "texturing", "format_conversion"];
+
+#[derive(Clone, Copy, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub(super) enum PrintFormat {
+    Stl,
+    #[serde(rename = "3mf")]
+    ThreeMf,
+}
+
+impl PrintFormat {
+    fn wire(self) -> &'static str {
+        match self {
+            Self::Stl => "STL",
+            Self::ThreeMf => "3MF",
+        }
+    }
+
+    fn mime(self) -> &'static str {
+        match self {
+            Self::Stl => "model/stl",
+            Self::ThreeMf => "model/3mf",
+        }
+    }
+}
 
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(tag = "operation", rename_all = "snake_case")]
 pub(super) enum Operation {
-    Retopology { face_limit: i32 },
-    Texturing { texture_prompt: String },
+    Retopology {
+        face_limit: i32,
+    },
+    Texturing {
+        texture_prompt: String,
+    },
+    FormatConversion {
+        format: PrintFormat,
+        longest_side_mm: u32,
+    },
 }
 
 impl Operation {
@@ -16,17 +48,56 @@ impl Operation {
         match self {
             Self::Retopology { .. } => "retopology",
             Self::Texturing { .. } => "texturing",
+            Self::FormatConversion { .. } => "format_conversion",
         }
     }
 
     fn validate(&mut self) -> Result<()> {
         match self {
             Self::Retopology { face_limit } if !(500..=20_000).contains(face_limit) => Err(bad()),
-            Self::Retopology { .. } => Ok(()),
+            Self::FormatConversion {
+                longest_side_mm, ..
+            } if !(1..=10_000).contains(longest_side_mm) => Err(bad()),
+            Self::Retopology { .. } | Self::FormatConversion { .. } => Ok(()),
             Self::Texturing { texture_prompt } => {
                 *texture_prompt = clean(texture_prompt, 500, false)?.to_owned();
                 Ok(())
             }
+        }
+    }
+
+    pub(super) fn output(
+        &self,
+        bytes: Vec<u8>,
+    ) -> Result<(Vec<u8>, geometry::Geometry, Option<files::File>)> {
+        if let Self::FormatConversion {
+            format,
+            longest_side_mm,
+        } = self
+        {
+            let mime = format.mime();
+            let mesh = match format {
+                PrintFormat::Stl => geometry::read(mime, &bytes)?,
+                PrintFormat::ThreeMf => geometry::read_3mf_export(&bytes)?,
+            };
+            let geometry = geometry::analyse(&mesh, "mm")?;
+            let longest = geometry.dimensions.into_iter().fold(0_f64, f64::max);
+            let target = f64::from(*longest_side_mm);
+            if (longest - target).abs() > (target * 0.001).max(0.05) {
+                return Err(Error(
+                    StatusCode::UNPROCESSABLE_ENTITY,
+                    "The converted model does not match the requested size",
+                ));
+            }
+            let preview = geometry::encode_glb(&mesh)?;
+            let artifact = files::File {
+                name: format!("converted.{}", format.wire().to_ascii_lowercase()),
+                mime: mime.into(),
+                contents: bytes,
+            };
+            Ok((preview, geometry, Some(artifact)))
+        } else {
+            glb_output(bytes)
         }
     }
 
@@ -38,6 +109,14 @@ impl Operation {
                     "input":token,"model":"v3.0","face_limit":face_limit,"quad":false,"smart_uv":true,
                 }),
             ),
+            Self::FormatConversion {
+                format,
+                longest_side_mm,
+            } => (
+                "/models/convert",
+                json!({"input":token,"format":format.wire(),"scale_mode":"longest_side",
+                       "scale_value":f64::from(*longest_side_mm)/1000.0}),
+            ),
             Self::Texturing { texture_prompt } => (
                 "/models/texture",
                 json!({
@@ -47,6 +126,13 @@ impl Operation {
             ),
         }
     }
+}
+
+pub(super) fn glb_output(
+    bytes: Vec<u8>,
+) -> Result<(Vec<u8>, geometry::Geometry, Option<files::File>)> {
+    let mesh = geometry::read("model/gltf-binary", &bytes)?;
+    Ok((bytes, geometry::analyse(&mesh, "model units")?, None))
 }
 
 #[derive(Clone, Deserialize, Serialize)]
@@ -110,13 +196,87 @@ async fn submit(
     Ok(private(json!({"id":id})))
 }
 
+async fn download(
+    State(db): State<PgPool>,
+    h: HeaderMap,
+    Path((project, version)): Path<(Uuid, Uuid)>,
+) -> Result<Response> {
+    let customer = owner(&db, &h).await?;
+    let file: files::File = sqlx::query_as(
+        "SELECT f.name,f.mime,f.contents
+         FROM studio_conversion_outputs o JOIN studio_projects p ON p.id=o.project_id
+         JOIN studio_files f ON f.project_id=o.project_id AND f.id=o.file_id
+         WHERE o.project_id=$1 AND o.version_id=$2 AND p.user_id=$3 AND p.state<>'deleted'
+           AND (SELECT decision FROM studio_reviews WHERE version_id=o.version_id ORDER BY id DESC LIMIT 1)='approved'",
+    ).bind(project).bind(version).bind(customer).fetch_optional(&db).await?.ok_or(MISSING)?;
+    Ok((
+        [
+            ("content-type", file.mime.as_str()),
+            ("cache-control", "private, no-store"),
+            ("x-content-type-options", "nosniff"),
+            (
+                "content-disposition",
+                if file.mime == "model/stl" {
+                    "attachment; filename=converted.stl"
+                } else {
+                    "attachment; filename=converted.3mf"
+                },
+            ),
+        ],
+        file.contents,
+    )
+        .into_response())
+}
+
 pub(super) fn routes() -> Router<PgPool> {
-    Router::new().route("/api/studio/projects/{project}/processing", post(submit))
+    Router::new()
+        .route("/api/studio/projects/{project}/processing", post(submit))
+        .route(
+            "/api/studio/projects/{project}/versions/{version}/conversion",
+            get(download),
+        )
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn conversion_checks_the_requested_size_and_format() {
+        let stl = b"solid part\nfacet normal 0 0 1\nouter loop\nvertex 0 0 0\nvertex 100 0 0\nvertex 0 50 0\nendloop\nendfacet\nendsolid part\n";
+        let conversion = Operation::FormatConversion {
+            format: PrintFormat::Stl,
+            longest_side_mm: 100,
+        };
+        let (preview, geometry, artifact) = conversion.output(stl.to_vec()).unwrap();
+        assert!(preview.starts_with(b"glTF"));
+        assert_eq!(geometry.dimensions, [100., 50., 0.]);
+        assert_eq!(artifact.unwrap().contents.as_slice(), stl);
+        assert!(
+            Operation::FormatConversion {
+                format: PrintFormat::Stl,
+                longest_side_mm: 101
+            }
+            .output(stl.to_vec())
+            .is_err()
+        );
+        assert!(
+            Operation::FormatConversion {
+                format: PrintFormat::ThreeMf,
+                longest_side_mm: 100
+            }
+            .output(stl.to_vec())
+            .is_err()
+        );
+        assert!(
+            Operation::FormatConversion {
+                format: PrintFormat::Stl,
+                longest_side_mm: 0
+            }
+            .validate()
+            .is_err()
+        );
+    }
 
     #[test]
     fn texturing_uses_the_documented_tripo_prompt_object() {

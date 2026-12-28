@@ -45,10 +45,12 @@ fn xml(text: &str) -> Result<Document<'_>> {
     .map_err(|_| INVALID)
 }
 
-fn model_path(relations: &str) -> Result<String> {
+fn model_path(relations: &str, standalone: bool) -> Result<String> {
     let root = xml(relations)?;
     let root = root.root_element();
-    if !root.has_tag_name((OPC, "Relationships")) {
+    if !root.has_tag_name((OPC, "Relationships"))
+        || (standalone && root.children().filter(Node::is_element).count() != 1)
+    {
         return Err(INVALID);
     }
     let mut matches = root.children().filter(|node| {
@@ -212,12 +214,37 @@ fn append(
 }
 
 pub(super) fn read(bytes: &[u8]) -> Result<Triangles> {
+    read_package(bytes, false)
+}
+
+pub(super) fn read_export(bytes: &[u8]) -> Result<Triangles> {
+    read_package(bytes, true)
+}
+
+fn read_package(bytes: &[u8], standalone: bool) -> Result<Triangles> {
     let mut archive = ZipArchive::new(Cursor::new(bytes)).map_err(|_| INVALID)?;
     if archive.len() > 256 {
         return Err(INVALID);
     }
     let relationships = part(&mut archive, "_rels/.rels", 65536)?;
-    let payload = part(&mut archive, &model_path(&relationships)?, MAX_MODEL_XML)?;
+    let path = model_path(&relationships, standalone)?;
+    if standalone {
+        if archive.len() != 3
+            || !archive
+                .file_names()
+                .all(|name| ["_rels/.rels", "[Content_Types].xml", path.as_str()].contains(&name))
+        {
+            return Err(INVALID);
+        }
+        let content_types = part(&mut archive, "[Content_Types].xml", 65_536)?;
+        if !xml(&content_types)?.root_element().has_tag_name((
+            "http://schemas.openxmlformats.org/package/2006/content-types",
+            "Types",
+        )) {
+            return Err(INVALID);
+        }
+    }
+    let payload = part(&mut archive, &path, MAX_MODEL_XML)?;
     let document = xml(&payload)?;
     let root = document.root_element();
     if !root.has_tag_name((CORE, "model"))
@@ -323,6 +350,13 @@ mod tests {
         let options =
             SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
         for (name, content) in [
+            (
+                "[Content_Types].xml",
+                r#"<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
+                <Default Extension="model" ContentType="application/vnd.ms-package.3dmanufacturing-3dmodel+xml"/>
+                <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
+            </Types>"#,
+            ),
             ("_rels/.rels", relations.as_str()),
             ("3D/input.model", model),
         ] {
@@ -349,6 +383,7 @@ mod tests {
         );
         let source = package("/3D/input.model", &model);
         let triangles = super::super::read("model/3mf", &source).unwrap();
+        assert_eq!(read_export(&source).unwrap(), triangles);
         assert_eq!(triangles.len(), 4);
         assert!((triangles[0][0][0] - 152.4).abs() < 1e-9);
         let result = analyse(&triangles, "mm").unwrap();

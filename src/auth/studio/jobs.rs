@@ -474,7 +474,8 @@ async fn submission_allowed(db: &PgPool, work: &Work) -> Result<bool> {
            AND CASE $2 WHEN 'text' THEN t.text_enabled WHEN 'image' THEN t.image_enabled
                         WHEN 'multiview' THEN t.multiview_enabled
                         WHEN 'retopology' THEN t.retopology_enabled
-                        WHEN 'texturing' THEN t.texturing_enabled ELSE false END
+                        WHEN 'texturing' THEN t.texturing_enabled
+                        WHEN 'format_conversion' THEN t.format_conversion_enabled ELSE false END
            AND EXISTS(SELECT 1 FROM users WHERE id=$1 AND status='active' AND email_verified_at IS NOT NULL)
            AND NOT EXISTS(SELECT 1 FROM studio_customer_overrides WHERE user_id=$1 AND suspended)
          FROM studio_settings s JOIN studio_providers t ON t.name='tripo'
@@ -721,13 +722,17 @@ async fn complete(
         }
         Err(_) => return retry_poll(db, work, snapshot, 6, "Tripo asset download failed").await,
     };
-    let result = tokio::task::spawn_blocking(move || {
-        let model = geometry::read("model/gltf-binary", &bytes)?;
-        Ok::<_, Error>((bytes, geometry::analyse(&model, "model units")?))
+    let processing = snapshot
+        .processing
+        .as_ref()
+        .map(|input| input.operation.clone());
+    let result = tokio::task::spawn_blocking(move || match processing {
+        Some(operation) => operation.output(bytes),
+        None => processing::glb_output(bytes),
     })
     .await
     .map_err(|_| UNAVAILABLE)?;
-    let (contents, estimate) = match result {
+    let (contents, estimate, artifact) = match result {
         Ok(value) => value,
         Err(_) => {
             return fail(
@@ -754,24 +759,34 @@ async fn complete(
         p.active_version = Some(source.version);
     }
     let file = Uuid::new_v4();
-    let stored = files::store(
-        &mut tx,
-        work.project_id,
-        file,
-        "generated",
-        files::File {
-            name: if snapshot.processing.is_some() {
-                "Processed model.glb"
-            } else {
-                "Generated preview.glb"
-            }
-            .into(),
-            mime: "model/gltf-binary".into(),
-            contents,
-        },
-    )
+    let stored = async {
+        files::store(
+            &mut tx,
+            work.project_id,
+            file,
+            "generated",
+            files::File {
+                name: if snapshot.processing.is_some() {
+                    "Processed model.glb"
+                } else {
+                    "Generated preview.glb"
+                }
+                .into(),
+                mime: "model/gltf-binary".into(),
+                contents,
+            },
+        )
+        .await?;
+        if let Some(artifact) = artifact {
+            let id = Uuid::new_v4();
+            files::store(&mut tx, work.project_id, id, "generated", artifact).await?;
+            Ok::<_, Error>(Some(id))
+        } else {
+            Ok(None)
+        }
+    }
     .await;
-    if stored.is_err() {
+    let Ok(artifact_id) = stored else {
         tx.rollback().await?;
         return fail(
             db,
@@ -782,10 +797,10 @@ async fn complete(
             "The local storage limit prevented saving the generated asset",
         )
         .await;
-    }
-    let version =
-        files::version(&mut tx, &p, file, Some(work.id), json!(snapshot), &estimate).await;
-    if version.is_err() {
+    };
+    let Ok(version) =
+        files::version(&mut tx, &p, file, Some(work.id), json!(snapshot), &estimate).await
+    else {
         tx.rollback().await?;
         return fail(
             db,
@@ -796,6 +811,16 @@ async fn complete(
             "The local version limit prevented saving the generated asset",
         )
         .await;
+    };
+    if let Some(artifact) = artifact_id {
+        sqlx::query(
+            "INSERT INTO studio_conversion_outputs(project_id,version_id,file_id) VALUES($1,$2,$3)",
+        )
+        .bind(work.project_id)
+        .bind(version)
+        .bind(artifact)
+        .execute(&mut *tx)
+        .await?;
     }
     cost::settle(&mut tx, work.usage_id, "accounted", None, Some(task)).await?;
     cost::credit(&mut tx, work.id, "spend", None, None).await?;
