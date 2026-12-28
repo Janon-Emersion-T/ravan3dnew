@@ -56,7 +56,7 @@ async fn publish(
     }
     let mut tx = db.begin().await?;
     let eligible:Option<bool>=sqlx::query_scalar("SELECT d.enabled AND d.artifact_id IS NOT NULL AND btrim(d.license_terms)<>''
-        AND p.state<>'deleted' AND coalesce((SELECT decision FROM studio_reviews WHERE version_id=v.id ORDER BY id DESC LIMIT 1)='approved',false)
+        AND p.state<>'deleted' AND NOT EXISTS (SELECT 1 FROM studio_completed_design_versions WHERE version_id=v.id) AND coalesce((SELECT decision FROM studio_reviews WHERE version_id=v.id ORDER BY id DESC LIMIT 1)='approved',false)
         FROM studio_digital_policies d JOIN studio_versions v ON v.id=d.version_id
         JOIN studio_projects p ON p.id=v.project_id WHERE d.version_id=$1 FOR UPDATE OF p,d")
         .bind(version).fetch_optional(&mut *tx).await?;

@@ -67,6 +67,9 @@ pub(in crate::auth) async fn eligible_offer(
         LEFT JOIN studio_public_digital_catalog l ON l.version_id=v.id AND $3
         WHERE (CASE WHEN $3::boolean THEN l.id=$1 ELSE v.id=$1 AND p.user_id=$2 END) AND p.state<>'deleted' AND d.enabled AND d.artifact_id IS NOT NULL AND btrim(d.license_terms)<>''
           AND (SELECT decision FROM studio_reviews WHERE version_id=v.id ORDER BY id DESC LIMIT 1)='approved'
+        AND (NOT EXISTS (SELECT 1 FROM studio_completed_design_versions completed WHERE completed.version_id=v.id)
+               OR (NOT $3 AND EXISTS(SELECT 1 FROM studio_professional_digital_conversions c
+                         WHERE c.version_id=v.id AND c.artifact_id=d.artifact_id AND c.approved_by IS NOT NULL)))
         FOR SHARE OF p,d").bind(id).bind(user).bind(public).fetch_optional(&mut **tx).await?.ok_or(MISSING)
 }
 
@@ -379,7 +382,7 @@ async fn upload(
     cart::lock_account(&mut tx, user).await?;
     projects::lock(&mut tx, project, user).await?;
     let old: Option<Uuid> = sqlx::query_scalar(
-        "SELECT artifact_id FROM studio_digital_policies WHERE version_id=$1 FOR UPDATE",
+        "SELECT artifact_id FROM studio_digital_policies WHERE version_id=$1 AND NOT EXISTS (SELECT 1 FROM studio_completed_design_versions WHERE version_id=$1) FOR UPDATE",
     )
     .bind(version)
     .fetch_optional(&mut *tx)

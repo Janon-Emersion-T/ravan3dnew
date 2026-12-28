@@ -20,6 +20,7 @@ mod jobs;
 mod materials;
 mod operations;
 mod processing;
+mod professional_digital;
 mod projects;
 mod provider;
 mod public_digital;
@@ -117,6 +118,7 @@ pub(super) fn routes(db: PgPool) -> Router<PgPool> {
         .merge(materials::routes())
         .merge(design_revisions::routes())
         .merge(revision_allowances::routes())
+        .merge(professional_digital::routes())
         .merge(talk::routes())
         .merge(assistant_budget::routes())
         .merge(credit_sales::routes())

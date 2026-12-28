@@ -2297,7 +2297,7 @@ async function verifyStaffMfa(staff, buyer) {
     await call('/api/auth/staff/login', { method: 'POST', body: { email: mail, password: buyer.password, code }, status: 401 });
 }
 
-async function assignedDesignerSmoke(customer,staff){
+async function assignedDesignerSmoke(customer,staff,stranger){
     const designers=[staffSession(),staffSession()];
     for(const designer of designers){
         sql("DELETE FROM user_roles WHERE user_id='"+designer.id+"';"
@@ -2412,6 +2412,40 @@ async function assignedDesignerSmoke(customer,staff){
     await call('/api/admin/studio/services/'+request.id+'/design-completion',{cookie:staff.cookie,method:'POST',status:204,
         body:{revision:final.id}});
     console.log('Assigned designer smoke passed for scoped assets, uploads, stale assignments, and review.');
+    const conversion='/api/studio/services/'+request.id+'/design-digital';
+    const authorize='/api/admin/studio/services/'+request.id+'/design-digital';
+    const postRights=(url,actor,rights_confirmed,status)=>call(url,{cookie:actor.cookie,method:'POST',body:{rights_confirmed},status});
+    await postRights(conversion,customer,false,400);
+    await postRights(authorize,staff,true,404);
+    await postRights(authorize,second,true,401);
+    await postRights(conversion,customer,true,204);
+    await postRights(authorize,staff,true,409);
+    const policyPath=staffProject.replace('/projects/'+project,'/versions/'+version)+'/digital';
+    await call(policyPath,{cookie:staff.cookie,method:'POST',status:204,body:{
+        enabled:true,price_cents:800,license:'personal',license_terms:'Private fixture licence',max_downloads:1,entitlement_days:30
+    }});
+    const checkout='/api/studio/versions/'+version+'/digital';
+    await call(checkout+'?billing='+billing,{cookie:customer.cookie,status:404});
+    await postRights(authorize,staff,false,400);
+    await Promise.all([postRights(authorize,staff,true,204),postRights(authorize,staff,true,204)]);
+    const {result:digital}=await call(checkout+'?billing='+billing,{cookie:customer.cookie});
+    assert.equal(digital.quote.offer.price_cents,800);
+    const {result:digitalOrder}=await call(checkout,{cookie:customer.cookie,method:'POST',
+        body:{key:randomUUID(),billing,quote_version:digital.quote_version}});
+    const filePath='/api/studio/digital/downloads/'+digitalOrder.id;
+    await call(filePath,{cookie:customer.cookie,method:'POST',status:404,body:{}});
+    await call('/api/admin/orders/'+digitalOrder.id,{cookie:staff.cookie,method:'POST',status:204,body:'confirm_payment'});
+    await call(filePath,{cookie:second.cookie,method:'POST',status:401,body:{}});
+    await call(filePath,{cookie:stranger.cookie,method:'POST',status:404,body:{}});
+    const response=await fetch(new URL(filePath,app),{method:'POST',
+        headers:{Cookie:customer.cookie,Origin:app.origin,'Content-Type':'application/json'},body:'{}'});
+    assert.equal(response.status,200);
+    const bytes=Buffer.from(await response.arrayBuffer());
+    assert.equal(bytes.toString('hex'),sql("SELECT encode(f.contents,'hex') FROM studio_versions v JOIN studio_files f ON f.id=v.file_id WHERE v.id='"+version+"'"));
+    await call(filePath,{cookie:customer.cookie,method:'POST',status:404,body:{}});
+    await call(policyPath.replace('/digital','/publication'),{cookie:staff.cookie,method:'POST',status:409,
+        body:{title:'Fixture private design',description:'',published:true,revision:0,rights_confirmed:true}});
+    console.log('Professional digital conversion smoke passed for rights, private eligibility, payment and exact approved bytes.');
     if(process.env.STUDIO_SMOKE_BROWSER){
         const browser=await create('Fixture designer workspace');
         const {result:service}=await call('/api/studio/projects/'+browser.id+'/services',{cookie:customer.cookie,method:'POST',
@@ -2742,7 +2776,7 @@ async function main() {
         body:{staff_id:staff.id,note:'Fixture assignment'}});
     await studioServiceSales(customer,stranger,staff,professional.id,created.id,upload.version,upload.id,product,stockItem);
     await designRevisionsSmoke();
-    const designerFixture=await assignedDesignerSmoke(customer,staff);
+    const designerFixture=await assignedDesignerSmoke(customer,staff,stranger);
     await membershipSmoke(customer,stranger,staff,product);
     await subscriptionSmoke(stranger,staff,customer);
     await assistantSettingsSmoke(customer,staff);

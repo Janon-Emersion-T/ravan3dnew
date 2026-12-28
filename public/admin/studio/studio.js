@@ -388,7 +388,7 @@ function designRevisionPanel(request,project){
     panel.append(content);
     const endpoint=root+'/services/'+request.id;
     const load=async()=>{
-        const {revisions,completion,allowance}=await api(endpoint+'/design-revisions');
+        const {revisions,completion,allowance,digital_conversion}=await api(endpoint+'/design-revisions');
         const items=[];
         const balance=allowance.balance;
         items.push(node('p',balance.remaining+' additional revisions available ? '+balance.used+' used'));
@@ -411,6 +411,18 @@ function designRevisionPanel(request,project){
             },'Quote additional revisions',{units:1,days:14}));
         }
         if(completion)items.push(node('p','Professional design complete.'));
+        if(digital_conversion?.approved_at){
+            items.push(node('p','Private digital license authorized.'));
+        }else if(digital_conversion){
+            items.push(node('p','Set the digital policy and license terms on the final version before authorizing delivery.'));
+            items.push(quickForm([['rights_confirmed','checkbox']],async body=>{
+                await api(endpoint+'/design-digital',{method:'POST',body});
+                await refreshProject();
+                show('Private digital license authorized.');
+            },'Authorize private digital delivery'));
+            items.at(-1).elements.rights_confirmed.required=true;
+            items.at(-1).elements.rights_confirmed.parentElement.firstChild.textContent='Distribution rights reviewed and confirmed';
+        }
         for(const revision of revisions){
             const row=node('article');
             row.append(node('h4','Revision '+revision.number+(revision.final_candidate?' · Final candidate':'') ),

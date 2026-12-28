@@ -62,7 +62,7 @@ async fn revisions(db: &PgPool, request: Uuid, user: Option<Uuid>) -> Result<Res
     .fetch_optional(db)
     .await?;
     Ok(private(
-        json!({"revisions":parse(&raw)?,"completion":completion.as_deref().map(parse).transpose()?,"allowance":revision_allowances::overview(db,request).await?}),
+        json!({"revisions":parse(&raw)?,"completion":completion.as_deref().map(parse).transpose()?,"allowance":revision_allowances::overview(db,request).await?,"digital_conversion":professional_digital::status(db,request).await?}),
     ))
 }
 

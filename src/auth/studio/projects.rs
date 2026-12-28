@@ -178,7 +178,10 @@ pub(super) async fn detail(
                        EXISTS(SELECT 1 FROM studio_removable_versions d WHERE d.id=x.id) AS can_delete,
                        (SELECT jsonb_build_object('price_cents',CASE WHEN d.membership_discount THEN greatest(d.price_floor_cents,membership_unit_cents(d.price_cents,coalesce((SELECT discount_basis_points FROM effective_membership(p.user_id)),0))) ELSE d.price_cents END,'license',d.license)
                         FROM studio_digital_policies d WHERE d.version_id=x.id AND d.enabled AND d.artifact_id IS NOT NULL AND btrim(d.license_terms)<>''
-                          AND (SELECT decision FROM studio_reviews WHERE version_id=x.id ORDER BY id DESC LIMIT 1)='approved') AS digital,
+                          AND (SELECT decision FROM studio_reviews WHERE version_id=x.id ORDER BY id DESC LIMIT 1)='approved'
+                          AND (NOT EXISTS(SELECT 1 FROM studio_completed_design_versions WHERE version_id=x.id)
+                               OR EXISTS(SELECT 1 FROM studio_professional_digital_conversions c
+                                 WHERE c.version_id=x.id AND c.artifact_id=d.artifact_id AND c.approved_by IS NOT NULL))) AS digital,
                        CASE WHEN $2::uuid IS NULL THEN (SELECT jsonb_build_object('id',l.id,'title',l.title,'description',l.description,'published',l.published,'revision',l.revision)
                             FROM studio_public_listings l WHERE l.version_id=x.id) END AS public_listing,
                        CASE WHEN $2::uuid IS NULL THEN (SELECT to_jsonb(d)-'artifact_id'

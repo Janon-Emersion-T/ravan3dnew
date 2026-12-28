@@ -981,7 +981,7 @@ function professionalRevisions(request,project){
     panel.append(content);
     const endpoint=root+'/services/'+request.id;
     const load=async()=>{
-        const {revisions,completion,allowance}=await api(endpoint+'/design-revisions');
+        const {revisions,completion,allowance,digital_conversion}=await api(endpoint+'/design-revisions');
         const rows=[];
         rows.push(node('p',allowance.balance.remaining+' additional revisions available'));
         for(const quote of allowance.additional_quotes){
@@ -1007,7 +1007,6 @@ function professionalRevisions(request,project){
             rows.push(item);
         }
         if(completion){
-            const version=project.versions.find(item=>item.id===completion.version);
             rows.push(node('p','Final design complete.'));
             if(completion.manufacturing_request)rows.push(node('p','Manufacturing request created.'));
             else rows.push(button('Request manufacturing for final design',async()=>{
@@ -1015,7 +1014,22 @@ function professionalRevisions(request,project){
                 await refresh();
                 show('Manufacturing requested for the approved final design.');
             }));
-            if(version?.digital)rows.push(link('Review eligible digital license','/studio/digital/?version='+encodeURIComponent(version.id)));
+            if(digital_conversion?.approved_at){
+                rows.push(link('Review private digital license','/studio/digital/?version='+encodeURIComponent(completion.version)));
+            }else if(digital_conversion){
+                rows.push(node('p','Your digital license request is awaiting staff review.'));
+            }else{
+                const license=node('form');
+                const [rightsLabel,rights]=input('I have permission to authorize private digital delivery of this design','checkbox',{required:true});
+                const submit=node('button','Request a private digital license');
+                submit.type='submit';
+                license.append(rightsLabel,submit);
+                formAction(license,async()=>{
+                    await api(endpoint+'/design-digital',{method:'POST',body:{rights_confirmed:rights.checked}});
+                    await load();
+                });
+                rows.push(license);
+            }
         }
         for(const [index,revision] of revisions.entries()){
             const row=node('article');
