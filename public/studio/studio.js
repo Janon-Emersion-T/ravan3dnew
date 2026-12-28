@@ -427,6 +427,26 @@ function solidEditForm(project, version){
     return panel;
 }
 
+function drawLogoContours(canvas, rings){
+    const coordinates=rings.flat();
+    const xs=coordinates.map(([x])=>x), ys=coordinates.map(([,y])=>y);
+    const left=Math.min(...xs), right=Math.max(...xs), bottom=Math.min(...ys), top=Math.max(...ys);
+    const scale=244/Math.max(right-left,top-bottom);
+    canvas.width=Math.ceil((right-left)*scale+12);
+    canvas.height=Math.ceil((top-bottom)*scale+12);
+    const context=canvas.getContext('2d');
+    context.fillStyle='#fff';
+    context.fillRect(0,0,canvas.width,canvas.height);
+    context.beginPath();
+    for(const ring of rings){
+        ring.forEach(([x,y],index)=>context[index===0?'moveTo':'lineTo'](6+(x-left)*scale,6+(top-y)*scale));
+        context.closePath();
+    }
+    context.fillStyle='#0f172a';
+    context.fill('evenodd');
+    canvas.hidden=false;
+}
+
 function printableReliefForm(project, version, logo=false){
     const panel=node('details');
     if(logo)panel.dataset.printableLogoVersion=version.id;
@@ -454,7 +474,39 @@ function printableReliefForm(project, version, logo=false){
     const [alignmentLabel,alignment]=input('Text alignment','select');
     alignment.replaceChildren(new Option('Left','left'),new Option('Centre','center'),new Option('Right','right'));
     const vectorFields=[[fontTextLabel,fontText],[fontSizeLabel,fontSize],[spacingLabel,spacing],[alignmentLabel,alignment]];
-    const endpoint=()=>versionPath+(logo?'/personalize-logo':font.value?'/personalize-font':'/personalize');
+    const [logoModeLabel,logoMode]=input('Logo conversion','select');
+    logoMode.replaceChildren(new Option('Dot relief (PNG)','dots'),new Option('Trace contours (SVG, PNG, JPEG)','contours'));
+    const [logoSizeLabel,logoSize]=input('Longest side (mm)','number',{min:4,max:180,step:0.1,value:16,required:true});
+    const [thresholdLabel,threshold]=input('Image threshold (0–255)','number',{min:0,max:255,step:1,value:128,required:true});
+    const [invertLabel,invert]=input('Trace light areas instead of dark','checkbox');
+    const contourCanvas=node('canvas');
+    contourCanvas.setAttribute('aria-label','Extracted logo contours');
+    contourCanvas.hidden=true;
+    const traced=()=>logo&&logoMode.value==='contours';
+    const endpoint=()=>versionPath+(traced()?'/personalize-contours':logo?'/personalize-logo':
+        font.value?'/personalize-font':'/personalize');
+    const artworkFormat=()=>{
+        const type=file.files[0]?.type;
+        if(type==='image/svg+xml'||file.files[0]?.name.toLowerCase().endsWith('.svg'))return 'svg';
+        return type==='image/jpeg'||/\.jpe?g$/i.test(file.files[0]?.name??'')?'jpeg':'png';
+    };
+    const contourValues=()=>({format:artworkFormat(),rights_confirmed:rights.checked,
+        threshold:Number(threshold.value),invert:artworkFormat()!=='svg'&&invert.checked,size_mm:Number(logoSize.value)});
+    const encodedArtwork=async artwork=>{
+        if(!artwork || artwork.size>256*1024)throw new Error('Choose an SVG, PNG or JPEG under 256 KiB.');
+        const bytes=new Uint8Array(await artwork.arrayBuffer());
+        let binary='';
+        for(let offset=0;offset<bytes.length;offset+=8192)binary+=String.fromCharCode(...bytes.subarray(offset,offset+8192));
+        return btoa(binary);
+    };
+    const extract=button('Preview extracted contours',async()=>{
+        if(!file.reportValidity()||!rights.reportValidity()||!logoSize.reportValidity()||!threshold.reportValidity())return;
+        const image=file.files[0], settings=contourValues();
+        const result=await api(root+'/logo-contours',{method:'POST',body:{...settings,file_base64:await encodedArtwork(image)}});
+        if(image===file.files[0]&&traced()&&JSON.stringify(settings)===JSON.stringify(contourValues())){
+            drawLogoContours(contourCanvas,result.contours);
+        }
+    });
     const [surfaceLabel,surfaceMode]=input('Placement','select');
     surfaceMode.add(new Option('Rectangular solid top','rectangular'));
     const supportsSurface=version.geometry?.coordinate_units==='mm' && version.geometry?.solid_volume &&
@@ -462,6 +514,7 @@ function printableReliefForm(project, version, logo=false){
     if(supportsSurface)surfaceMode.add(new Option('Pick a flat face','surface'));
     if(!logo&&supportsSurface)for(const item of printFonts)font.add(new Option(item.label,item.id));
     fontLabel.hidden=font.options.length===1;
+    logoModeLabel.hidden=!supportsSurface;
     const [angleLabel,angle]=input(subject+' rotation (degrees)','number',
         {min:-360,max:360,step:'any',value:0,required:true});
     const selection=node('p');
@@ -481,23 +534,32 @@ function printableReliefForm(project, version, logo=false){
     });
     const syncPlacement=()=>{
         const outline=Boolean(font.value);
-        if(outline)surfaceMode.value='surface';
-        surfaceLabel.hidden=!supportsSurface||outline;
+        const vector=traced();
+        if(outline||vector)surfaceMode.value='surface';
+        surfaceLabel.hidden=!supportsSurface||outline||vector;
+        file.accept=vector?'image/svg+xml,image/png,image/jpeg,.svg':'image/png,image/jpeg';
+        rotationLabel.hidden=vector;
+        logoSizeLabel.hidden=logoSize.disabled=!vector;
+        extract.hidden=!vector;
+        thresholdLabel.hidden=threshold.disabled=invertLabel.hidden=!vector||artworkFormat()==='svg';
+        if(!vector)contourCanvas.hidden=true;
         for(const [label,field] of vectorFields)label.hidden=field.disabled=!outline;
         textLabel.hidden=text.disabled=outline;
-        sizeLabel.hidden=size.disabled=outline;
-        relief.options[0].text=outline?'Raised lettering':'Raised dots';
-        relief.options[1].text=outline?'Engraved lettering':'Engraved dots';
+        sizeLabel.hidden=size.disabled=outline||vector;
+        relief.options[0].text=outline?'Raised lettering':vector?'Raised contours':'Raised dots';
+        relief.options[1].text=outline?'Engraved lettering':vector?'Engraved contours':'Engraved dots';
         const picked=surfaceMode.value==='surface';
         xLabel.hidden=zLabel.hidden=picked;
         angleLabel.hidden=selection.hidden=pick.hidden=!picked;
         angle.disabled=!picked;
     };
-    surfaceMode.onchange=font.onchange=syncPlacement;
+    surfaceMode.onchange=font.onchange=logoMode.onchange=file.onchange=syncPlacement;
     syncPlacement();
     const values=()=>{
         const selected=surfaceMode.value==='surface'&&surface
             ?{...surface,rotation_deg:Number(angle.value)}:undefined;
+        if(traced())return {revision:project.revision,edit:{artwork:contourValues(),
+            raised:relief.value==='raised',depth_mm:Number(depth.value),surface:selected}};
         if(font.value)return {revision:project.revision,text:{font:font.value,content:fontText.value,
             size_mm:Number(fontSize.value),spacing_mm:Number(spacing.value),alignment:alignment.value,
             raised:relief.value==='raised',depth_mm:Number(depth.value),surface:selected}};
@@ -516,20 +578,25 @@ function printableReliefForm(project, version, logo=false){
     });
     const invalidate=()=>{save.disabled=true;reviewed=undefined;};
     invalidate();
-    form.oninput=invalidate;
+    form.oninput=()=>{
+        invalidate();
+        contourCanvas.hidden=true;
+    };
     formAction(form,async()=>{
         if(editDirty)throw new Error('Save the project specification before editing geometry.');
         save.disabled=true;
         if(surfaceMode.value==='surface'&&!surface)throw new Error('Pick a flat face before previewing.');
         const placement=values();
         const artwork=file.files[0];
-        let png_base64;
-        if(logo){
-            if(!artwork || artwork.size>18_000)throw new Error('Use a monochrome PNG under 18 KB for automatic relief.');
-            png_base64=btoa(String.fromCharCode(...new Uint8Array(await artwork.arrayBuffer())));
-        }
-        const body={...placement,...(logo?{png_base64}:{})};
         const previewEndpoint=endpoint();
+        let body=placement;
+        if(traced()){
+            const artworkData={...placement.edit.artwork,file_base64:await encodedArtwork(artwork)};
+            body={...placement,edit:{...placement.edit,artwork:artworkData}};
+        }else if(logo){
+            if(!artwork || artwork.size>18_000)throw new Error('Use a monochrome PNG under 18 KB for dot relief.');
+            body={...placement,png_base64:await encodedArtwork(artwork)};
+        }
         const response=await fetch(previewEndpoint,{method:'POST',cache:'no-store',headers:{'Content-Type':'application/json'},
             body:JSON.stringify({...body,preview_only:true})});
         if(!response.ok)throw new Error((await response.json()).error);
@@ -541,7 +608,8 @@ function printableReliefForm(project, version, logo=false){
             save.disabled=false;
         }
     });
-    form.append(...(logo?[fileLabel,rightsLabel,rotationLabel]:
+    form.append(...(logo?[logoModeLabel,fileLabel,rightsLabel,rotationLabel,logoSizeLabel,
+        thresholdLabel,invertLabel,extract,contourCanvas]:
         [fontLabel,textLabel,...vectorFields.map(([label])=>label)]),reliefLabel,sizeLabel,depthLabel,
         surfaceLabel,xLabel,zLabel,angleLabel,pick,selection,
         node('button','Preview printable '+subject),save);
@@ -550,16 +618,16 @@ function printableReliefForm(project, version, logo=false){
         if(!form.reportValidity())return;
         if(editDirty)throw new Error('Save the project specification before requesting professional design.');
         let reference_id;
-        if(logo){
+        if(logo&&artworkFormat()!=='svg'){
             const artwork=file.files[0];
             const extension=artwork.type==='image/png'?'png':'jpg';
             const reference=await api(path(project.id,'/files'),{method:'PUT',file:new File([artwork],'Logo reference.'+extension,{type:artwork.type})});
             reference_id=reference.id;
         }
-        const artwork=logo?'logo with '+rotation.value+' quarter turns':
+        const artwork=logo?(traced()?'traced '+artworkFormat().toUpperCase()+' logo':'logo with '+rotation.value+' quarter turns'):
             font.value?'text in '+font.selectedOptions[0].textContent+': '+fontText.value:'text: '+text.value;
         const sizing=font.value?`Font size ${fontSize.value} mm, spacing ${spacing.value} mm, aligned ${alignment.value}.`:
-            `Dot pitch ${size.value} mm.`;
+            traced()?`Longest side ${logoSize.value} mm. Threshold ${threshold.value}.`:`Dot pitch ${size.value} mm.`;
         const position=surfaceMode.value==='surface'
             ?(surface?`Selected point ${surface.point_mm.map(v=>v.toFixed(3)).join(', ')} mm, outward normal ${surface.outward_normal.map(v=>v.toFixed(4)).join(', ')}, rotation ${angle.value} degrees.`:'Select a suitable face.')
             :`Width offset ${x.value} mm, depth offset ${z.value} mm.`;

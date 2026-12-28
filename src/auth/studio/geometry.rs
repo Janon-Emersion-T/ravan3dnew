@@ -2,6 +2,7 @@ use super::*;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
+pub(super) mod artwork;
 mod crossings;
 pub(super) mod font_outline;
 pub(super) mod gltf_import;

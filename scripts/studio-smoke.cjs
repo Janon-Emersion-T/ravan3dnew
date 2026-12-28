@@ -11,6 +11,7 @@ assert.equal(app.hostname, '127.0.0.1');
 assert.equal(db.hostname, '127.0.0.1');
 assert.equal(db.pathname, '/studio_smoke');
 const psql = process.env.STUDIO_SMOKE_PSQL ?? 'psql';
+const contourSvg='<svg xmlns="http://www.w3.org/2000/svg"><path fill-rule="evenodd" d="M0 0H20V20H0Z M5 5H15V15H5Z"/></svg>';
 const logoPng='iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAAAAABX3VL4AAAADklEQVR4nGNg+M/wnwEABgAB/4/x/JoAAAAASUVORK5CYII=';
 
 function sql(statement) {
@@ -262,6 +263,21 @@ async function chromium(customer, staff, project, partner, manufacturingOrder, o
                 [...document.querySelector('[data-printable-version="${reliefProject.version}"]').querySelectorAll('button')]
                   .some(button=>button.textContent==='Save printable version' && !button.disabled)`);
         }
+        await evaluate(`(()=>{
+            const panel=document.querySelector('[data-printable-logo-version="${reliefProject.version}"]');
+            panel.open=true;
+            const mode=[...panel.querySelectorAll('select')].find(field=>field.querySelector('option[value=contours]'));
+            mode.value='contours';
+            mode.dispatchEvent(new Event('change',{bubbles:true}));
+            const file=panel.querySelector('input[type=file]');
+            const transfer=new DataTransfer();
+            transfer.items.add(new File([${JSON.stringify(contourSvg)}],'logo.svg',{type:'image/svg+xml'}));
+            file.files=transfer.files;
+            file.dispatchEvent(new Event('change',{bubbles:true}));
+            panel.querySelector('input[type=checkbox]').click();
+            [...panel.querySelectorAll('button')].find(button=>button.textContent==='Preview extracted contours').click();
+        })()`);
+        await waitFor(`Boolean(document.querySelector('[data-printable-logo-version="${reliefProject.version}"] canvas:not([hidden])'))`);
         await cdp('Page.navigate', { url: app.origin + '/studio/?project=' + project });
         await waitFor("document.getElementById('project-title')?.textContent === 'Desk tray smoke'");
         await waitFor("Array.from(document.querySelectorAll('button')).some(button => button.textContent === 'Download quotation PDF')");
@@ -2080,7 +2096,25 @@ async function printablePersonalization(customer,stranger,staff){
         await toggle(true);
         fixtureFont=font;
     }
-    console.log('Printable text and logos passed for private geometry previews, physical dimensions, revision conflicts and review gating.');
+    const contourEndpoint='/api/studio/logo-contours';
+    const artwork={format:'svg',file_base64:Buffer.from(contourSvg).toString('base64'),rights_confirmed:true,
+        size_mm:20,threshold:128,invert:false};
+    await call(contourEndpoint,{method:'POST',body:artwork,status:401});
+    const contours=(await call(contourEndpoint,{cookie,method:'POST',body:artwork})).result.contours;
+    assert.equal(contours.length,2);
+    const beforeContour=(await call(path,{cookie})).result;
+    const outlineEndpoint=path+'/versions/'+scaled+'/personalize-contours';
+    const outline={revision:beforeContour.revision,edit:{artwork,raised:false,depth_mm:1,
+        surface:{...planarBody.surface,rotation_deg:0}}};
+    const tracedPreview=await call(outlineEndpoint,{cookie,method:'POST',body:{...outline,preview_only:true}});
+    assert.ok(tracedPreview.result.startsWith('glTF'));
+    const tracedId=(await call(outlineEndpoint,{cookie,method:'POST',body:outline})).result.version;
+    const traced=(await call(path,{cookie})).result.versions.find(version=>version.id===tracedId);
+    assert.equal(traced.parent_id,scaled);
+    assert.equal(traced.review,null);
+    assert.equal(traced.geometry.closed_edges,true);
+    assert.ok(Math.abs(traced.geometry.solid_volume-(60*8*35-300))<0.0001);
+    console.log('Printable text and logos passed for private geometry previews, contour extraction, physical dimensions, revision conflicts and review gating.');
     return {project,version:scaled,font:fixtureFont};
 }
 

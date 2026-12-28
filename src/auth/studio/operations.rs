@@ -18,13 +18,14 @@ pub(super) async fn rate_limit(
         Some("conversation") => "conversation",
         Some("generate") => "generation",
         Some("files") if request.method() == axum::http::Method::PUT => "upload",
+        Some("logo-contours" | "personalize-contours") => "contours",
         _ => return next.run(request).await,
     };
     if request.method() == axum::http::Method::GET {
         return next.run(request).await;
     }
     let maximum = match category {
-        "upload" => 30,
+        "upload" | "contours" => 30,
         "generation" => 25,
         _ => 40,
     };

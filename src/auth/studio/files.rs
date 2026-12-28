@@ -657,6 +657,58 @@ async fn edit_solid(
     .await
 }
 
+const LOGO_CONTOUR_BODY_LIMIT: usize = 352_000;
+
+async fn preview_contours(
+    State(db): State<PgPool>,
+    h: HeaderMap,
+    Json(input): Json<geometry::artwork::Input>,
+) -> Result<Response> {
+    origin(&h)?;
+    owner(&db, &h).await?;
+    static EXTRACTION: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
+    let permit = EXTRACTION.try_acquire().map_err(|_| {
+        Error(
+            StatusCode::TOO_MANY_REQUESTS,
+            "Studio is processing other contour previews",
+        )
+    })?;
+    let rings = tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        geometry::artwork::contours(&input)
+    })
+    .await
+    .map_err(|_| UNAVAILABLE)??;
+    Ok(private(json!({"contours":rings})))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ContourRelief {
+    revision: i64,
+    #[serde(default)]
+    preview_only: bool,
+    edit: geometry::artwork::Relief,
+}
+
+async fn personalize_contours(
+    State(db): State<PgPool>,
+    h: HeaderMap,
+    Path(source): Path<(Uuid, Uuid)>,
+    Json(input): Json<ContourRelief>,
+) -> Result<Response> {
+    derive_geometry(
+        db,
+        h,
+        source,
+        input.revision,
+        "Printable contour logo.glb",
+        input.preview_only,
+        move |contents, units| geometry::artwork::apply(contents, units, &input.edit),
+    )
+    .await
+}
+
 #[derive(Deserialize)]
 struct LogoPersonalization {
     revision: i64,
@@ -868,6 +920,14 @@ pub(super) fn routes() -> Router<PgPool> {
         .route(
             "/api/studio/projects/{project}/versions/{id}/personalize-font",
             post(personalize_font).layer(DefaultBodyLimit::max(4096)),
+        )
+        .route(
+            "/api/studio/logo-contours",
+            post(preview_contours).layer(DefaultBodyLimit::max(LOGO_CONTOUR_BODY_LIMIT)),
+        )
+        .route(
+            "/api/studio/projects/{project}/versions/{id}/personalize-contours",
+            post(personalize_contours).layer(DefaultBodyLimit::max(LOGO_CONTOUR_BODY_LIMIT)),
         )
         .route(
             "/api/studio/projects/{project}/versions/{id}/personalize-logo",

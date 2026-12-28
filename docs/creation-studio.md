@@ -152,6 +152,14 @@ On an approved millimetre solid, open **Printable text** or **Printable logo**, 
 
 The Manifold worker checks that the selected point and outward normal belong to the mesh. It tests the whole artwork footprint for continuous backing and clearance, including a 1.5 mm margin around the artwork and at least 1.5 mm behind an engraving. Jobs can use flat and angled faces, including flat end caps on cylinders. Curved sides, thin walls, nearby obstructions and artwork that crosses an edge require professional design review. This path supports up to 180 active dots per edit.
 
+### Printable logo contours
+
+On an approved millimetre solid, choose **Trace contours** under **Printable logo**. Select an SVG, PNG or JPEG, confirm artwork rights, set its longest side, and preview the extracted contours. Place the design on a flat face, choose raised or engraved relief, and preview the solid edit before saving a new version. The extraction generates closed outlines for printable geometry. The separate texture operation changes the visual material.
+
+Raster extraction accepts images up to 512 by 512 pixels and 256 KiB. It thresholds luminance and removes transparent or thresholded backgrounds. Use the light-area option to reverse the threshold selection. Multiple closed regions and interior holes can be preserved. Photographs and noisy or complex artwork may exceed the contour or printability limits.
+
+SVG extraction accepts a bounded subset of monochrome filled paths, polygons, rectangles, circles and ellipses. The server parses these as geometry and rejects active content, external references, strokes, transforms and unsupported elements. The preview renders extracted contours from numeric coordinates. Unsupported SVGs can be described in a professional design request. A PNG or JPEG reference can be attached through the professional design workflow.
+
 ### Managed outline fonts
 
 Staff with Studio configuration permission can upload a single-face TrueType or OpenType outline font under 2 MiB, record the license and source, and confirm customer fabrication rights. Uploaded fonts start disabled. Enable a font to show it in the customer typeface menu. Disabling it prevents further edits with that font. Studio serves display names and identifiers to customers. The original files and license records stay private.
