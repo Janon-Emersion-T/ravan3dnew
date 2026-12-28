@@ -290,12 +290,11 @@ async fn resolve(tx: &mut Tx<'_>, input: &Selection) -> Result<Value> {
         .map(|color| color.label.to_lowercase())
         .collect::<Vec<_>>();
     let partner_count:i64=sqlx::query_scalar(
-        "SELECT count(*) FROM manufacturing_partners p WHERE p.enabled AND NOT EXISTS (
-            SELECT 1 FROM unnest($4::text[]) AS required(color) WHERE NOT EXISTS (
-                SELECT 1 FROM manufacturing_partner_offers o
-                JOIN manufacturing_partner_locations l ON l.id=o.location_id AND l.enabled
-                WHERE o.partner_id=p.id AND o.enabled AND lower(o.material)=lower($1)
-                  AND lower(o.technology)=lower($2) AND lower(o.finish)=lower($3) AND lower(o.color)=required.color))",
+        "SELECT count(DISTINCT o.partner_id) FROM manufacturing_partner_offers o
+         JOIN manufacturing_partners p ON p.id=o.partner_id AND p.enabled
+         JOIN manufacturing_partner_locations l ON l.id=o.location_id AND l.enabled
+         WHERE o.enabled AND lower(o.material)=lower($1) AND lower(o.technology)=lower($2)
+           AND lower(o.finish)=lower($3) AND manufacturing_palette_matches(o.color,o.additional_colors,o.max_colors,$4)",
     ).bind(&profile.material).bind(&profile.technology).bind(&finish.label)
         .bind(color_names).fetch_one(&mut **tx).await?;
     Ok(json!({

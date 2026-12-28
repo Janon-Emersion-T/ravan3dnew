@@ -2233,10 +2233,10 @@ async function printablePersonalization(customer,stranger,staff){
     await call(optionRoot+'/profile',{cookie:staff.cookie,method:'POST',status:204,body:profile});
     await call(optionRoot+'/profile',{cookie:staff.cookie,method:'POST',status:409,body:profile});
     assert.ok((await call('/api/studio/manufacturing-options',{cookie})).result.some(item=>item.id===profile.id));
-    const existingOffer=sql('SELECT id FROM manufacturing_partner_offers WHERE enabled LIMIT 1');
+    const existingOffer=sql('SELECT o.id FROM manufacturing_partner_offers o JOIN manufacturing_partner_locations l ON l.id=o.location_id WHERE o.enabled AND l.enabled AND l.ships_to_ravan AND cardinality(l.regions)>0 LIMIT 1');
     for(const label of labels){
         sql("INSERT INTO manufacturing_partner_offers(id,partner_id,location_id,technology,material,color,finish,width_mm,depth_mm,height_mm,unit_cents,setup_cents,shipping_cents,min_quantity,turnaround_days,restrictions,enabled) "+
-            "SELECT gen_random_uuid(),partner_id,location_id,'FFF','"+material+"','"+label+"','Matte',width_mm,depth_mm,height_mm,unit_cents,setup_cents,shipping_cents,min_quantity,turnaround_days,restrictions,true "+
+            "SELECT gen_random_uuid(),partner_id,location_id,'FFF','"+material+"','"+label+"','Matte',width_mm,depth_mm,height_mm,unit_cents,setup_cents,shipping_cents,1,turnaround_days,restrictions,true "+
             "FROM manufacturing_partner_offers WHERE id='"+existingOffer+"'");
     }
     await approve(extracted);
@@ -2244,16 +2244,72 @@ async function printablePersonalization(customer,stranger,staff){
     const selection={revision:(await call(path,{cookie})).result.revision,version:extracted,profile:profile.id,colors:swatches,finish:'Matte'};
     await call(optionPath,{cookie:stranger.cookie,method:'POST',body:selection,status:404});
     await call(optionPath,{cookie,method:'POST',body:{...selection,colors:[randomUUID()]},status:422});
-    const selected=(await call(optionPath,{cookie,method:'POST',body:selection})).result;
+    const selectOptions=async()=>{
+        selection.revision=(await call(path,{cookie})).result.revision;
+        return (await call(optionPath,{cookie,method:'POST',body:selection})).result;
+    };
+    assert.equal((await selectOptions()).partners_listing_options,0);
+    const capability=sql("SELECT id FROM manufacturing_partner_offers WHERE material='"+material+"' AND color='"+labels[0]+"'");
+    const supplier=sql("SELECT partner_id FROM manufacturing_partner_offers WHERE id='"+capability+"'");
+    const partnerRoot='/api/admin/manufacturing/partners/'+supplier;
+    const capabilityRecord=(await call(partnerRoot,{cookie:staff.cookie})).result.offers.find(item=>item.id===capability);
+    const configureCapability=(fields,status=204)=>call(partnerRoot+'/offers',{cookie:staff.cookie,method:'POST',status,
+        body:{...capabilityRecord,additional_colors:[labels[1]],max_colors:2,tolerance_microns:200,minimum_feature_microns:400,...fields}});
+    await configureCapability({max_colors:3},400);
+    await configureCapability({});
+    const selected=await selectOptions();
     assert.equal(selected.unit_premium_cents,82);
-    assert.ok(selected.partners_listing_options>=1);
+    assert.equal(selected.partners_listing_options,1);
+    const location=(await call(partnerRoot,{cookie:staff.cookie})).result.locations.find(item=>item.id===capabilityRecord.location_id);
+    const partnerSpec={technology:'FFF',material,color:labels[0],finish:'Matte',additional_colors:[labels[1]],
+        width_mm:60,depth_mm:35,height_mm:8,quantity:1,province:location.regions[0],destination:'ravan',
+        instructions:'Fixture multicolor tolerances',tolerance_microns:250,minimum_feature_microns:450};
+    const capabilities=async fields=>(await call('/api/admin/manufacturing/quote-candidates',{
+        cookie:staff.cookie,method:'POST',body:{...partnerSpec,...fields}
+    })).result;
+    assert.equal((await capabilities({})).some(offer=>offer.id===capability),true);
+    assert.equal((await capabilities({tolerance_microns:100})).some(offer=>offer.id===capability),false);
+    assert.equal((await capabilities({minimum_feature_microns:300})).some(offer=>offer.id===capability),false);
+
     const quoteEstimate=(await call(path+'/versions/'+extracted+'/estimate',{cookie})).result;
     assert.equal(quoteEstimate.basis,'formula');
     assert.equal(quoteEstimate.option_premium_cents,82);
     assert.deepEqual([quoteEstimate.width_mm,quoteEstimate.height_mm,quoteEstimate.depth_mm],[60,8,35]);
     const manufacturing=(await call(path+'/services',{cookie,method:'POST',body:{kind:'manufacturing'}})).result.id;
+    const invitePath='/api/admin/manufacturing/services/'+manufacturing+'/quotes';
+    const invite={version:extracted,specification:partnerSpec,offers:[capability],share_model:true,validity_days:7};
+    await configureCapability({max_colors:1});
+    await call(invitePath,{cookie:staff.cookie,method:'POST',body:invite,status:409});
+    await configureCapability({});
+    const {result:batch}=await call(invitePath,{cookie:staff.cookie,method:'POST',body:invite});
+    const operator=await account();
+    await call(partnerRoot+'/accounts',{cookie:staff.cookie,method:'POST',status:204,body:{email:operator.email,enabled:true}});
+    const vendorRoot='/api/manufacturing/partner/quotes';
+    const inbox=(await call(vendorRoot,{cookie:operator.cookie})).result;
+    const invitation=inbox.find(item=>item.request_id===batch.id)??inbox.find(item=>item.specification?.material===material);
+    assert.ok(invitation);
+    const response=randomUUID();
+    await call(vendorRoot+'/'+invitation.id+'/respond',{cookie:operator.cookie,method:'POST',status:204,body:{key:response,terms:{
+        unit_cents:500,setup_cents:100,shipping_cents:50,weight_g:50,print_minutes:40,
+        completes_at:new Date(Date.now()+86400000*10).toISOString(),
+        expires_at:new Date(Date.now()+86400000*5).toISOString(),restrictions:'Fixture multicolor terms'
+    }}});
+    const adminManufacturing='/api/admin/manufacturing';
+    const approveInvitation=status=>call(adminManufacturing+'/invitations/'+invitation.id+'/approve',{
+        cookie:staff.cookie,method:'POST',status,body:{response}
+    });
+    await configureCapability({max_colors:1});
+    const ranking=(await call(adminManufacturing+'/quotes/'+batch.id+'/recommend',{cookie:staff.cookie,method:'POST'})).result.ranking;
+    assert.equal(ranking.length,0);
+    await approveInvitation(409);
+    await configureCapability({});
+    await approveInvitation(204);
+    const approval=JSON.parse(sql("SELECT snapshot FROM manufacturing_approved_quotes WHERE request_id='"+batch.id+"'"));
+    assert.equal(approval.capability.max_colors,2);
+    assert.deepEqual(approval.specification.additional_colors,[labels[1]]);
     await call(optionRoot+'/profile',{cookie:staff.cookie,method:'POST',status:204,
         body:{...profile,revision:1,material_premium_cents:100}});
+    console.log('Multicolor partner capability smoke passed for explicit palette limits, tolerances, feature size and invitations.');
     const quote=(await call(adminRoot+'/services/'+manufacturing+'/quote',{cookie:staff.cookie,method:'POST',
         body:{cents:4200,days:7,note:'Fixture options',version:extracted}})).result.id;
     const stored=sql("SELECT snapshot->'specification'->'manufacturing_options'->>'unit_premium_cents' FROM studio_quotes WHERE id='"+quote+"'");

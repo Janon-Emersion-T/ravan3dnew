@@ -216,6 +216,12 @@ async function openProject(item){
         if(['requested','assigned','changes','quoted'].includes(req.state)&&req.kind!=='professional'){
             const partnerQuote=link('Partner quotations','/admin/commerce/partner-quotes/?'+new URLSearchParams({
                 service:req.id,version:req.version_id??project.active_version??'',
+                ...(req.manufacturing_options?{
+                    technology:req.manufacturing_options.technology,material:req.manufacturing_options.material,
+                    color:req.manufacturing_options.colors[0].label,
+                    additional_colors:req.manufacturing_options.colors.slice(1).map(color=>color.label).join(', '),
+                    finish:req.manufacturing_options.finish.label
+                }:{}),
             }));
             block.append(partnerQuote);
             block.append(quickForm([['cents','number'],['note','textarea'],['days','number'],['version','text']],

@@ -22,6 +22,10 @@ const locationFields=[
 const offerFields=[
     ['Location','location_id','select',true],['Capability available','enabled','checkbox'],
     ['Printing technology','technology','text',true],['Material','material','text',true],['Color','color','text'],['Surface finish','finish','text'],
+    ['Additional available colors (comma-separated)','additional_colors','text'],
+    ['Maximum colors per item','max_colors','number',true],
+    ['Achievable tolerance (?m)','tolerance_microns','number'],
+    ['Minimum printable feature (?m)','minimum_feature_microns','number'],
     ['Maximum width (mm)','width_mm','number',true],['Maximum depth (mm)','depth_mm','number',true],
     ['Maximum height (mm)','height_mm','number',true],['Unit cost (CAD cents)','unit_cents','number',true],
     ['Setup fee (CAD cents)','setup_cents','number',true],['Estimated shipping (CAD cents)','shipping_cents','number',true],
@@ -69,7 +73,7 @@ function drawOffer(){
     offerDraft=state.offers.find(row=>row.id===offerChooser.value)??{
         id:crypto.randomUUID(),enabled:true,setup_cents:0,shipping_cents:0,unit_cents:0,min_quantity:1,turnaround_days:5,
     };
-    fields(offerForm,offerFields,offerDraft,'Save capability',{location_id:state.locations.map(row=>[row.label,row.id])});
+    fields(offerForm,offerFields,{...offerDraft,max_colors:offerDraft.max_colors??1,additional_colors:(offerDraft.additional_colors??[]).join(', ')},'Save capability',{location_id:state.locations.map(row=>[row.label,row.id])});
 }
 
 async function load(selected=chooser.value){
@@ -116,6 +120,9 @@ formAction(locationForm,async()=>{
 });
 formAction(offerForm,async()=>{
     const body={id:offerDraft.id,...payload(offerForm,offerFields)};
+    body.additional_colors=body.additional_colors.split(',').map(color=>color.trim()).filter(Boolean);
+    body.tolerance_microns=body.tolerance_microns||null;
+    body.minimum_feature_microns=body.minimum_feature_microns||null;
     await api(root+'/'+chooser.value+'/offers',{method:'POST',body});
     await load();offerChooser.value=body.id;drawOffer();show('Capability saved.');
 });

@@ -19,6 +19,12 @@ struct Specification {
     technology: String,
     material: String,
     color: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    additional_colors: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    tolerance_microns: Option<i32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    minimum_feature_microns: Option<i32>,
     finish: String,
     width_mm: i32,
     depth_mm: i32,
@@ -30,10 +36,28 @@ struct Specification {
 }
 
 impl Specification {
+    fn palette(&self) -> Vec<String> {
+        self.additional_colors
+            .iter()
+            .map(|color| color.to_lowercase())
+            .chain((!self.color.is_empty()).then(|| self.color.to_lowercase()))
+            .collect()
+    }
+
     fn validate(mut self) -> Result<Self> {
         self.technology = addresses::clean(&self.technology, 80, false)?;
         self.material = addresses::clean(&self.material, 80, false)?;
         self.color = addresses::clean(&self.color, 80, true)?;
+        normalize_palette(&self.color, &mut self.additional_colors)?;
+        if self
+            .tolerance_microns
+            .is_some_and(|value| !(1..=100000).contains(&value))
+            || self
+                .minimum_feature_microns
+                .is_some_and(|value| !(1..=100000).contains(&value))
+        {
+            return Err(bad());
+        }
         self.finish = addresses::clean(&self.finish, 80, true)?;
         self.instructions = note_text(&self.instructions, 1500, true)?;
         if !addresses::province(&self.province)

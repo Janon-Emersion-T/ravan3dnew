@@ -15,13 +15,16 @@ struct Approval {
 }
 
 const CANDIDATES: &str = "SELECT to_jsonb(t)::text FROM (SELECT o.id,o.partner_id,p.company,l.label AS location,p.priority,
-    o.technology,o.material,o.color,o.finish,o.width_mm,o.depth_mm,o.height_mm,l.regions,
+    o.technology,o.material,o.color,o.finish,o.additional_colors,o.max_colors,o.tolerance_microns,o.minimum_feature_microns,o.width_mm,o.depth_mm,o.height_mm,l.regions,
     o.unit_cents,o.setup_cents,o.shipping_cents,o.turnaround_days,o.restrictions,
     (o.unit_cents*$8+o.setup_cents+o.shipping_cents) AS expected_cents
     FROM manufacturing_partner_offers o JOIN manufacturing_partners p ON p.id=o.partner_id
     JOIN manufacturing_partner_locations l ON l.id=o.location_id
     WHERE p.enabled AND o.enabled AND l.enabled AND lower(o.technology)=lower($1) AND lower(o.material)=lower($2)
-      AND ($3='' OR lower(o.color)=lower($3)) AND ($4='' OR lower(o.finish)=lower($4))
+      AND manufacturing_palette_matches(o.color,o.additional_colors,o.max_colors,$3)
+      AND ($4='' OR lower(o.finish)=lower($4))
+      AND ($12::int IS NULL OR o.tolerance_microns<=$12)
+      AND ($13::int IS NULL OR o.minimum_feature_microns<=$13)
       AND o.width_mm >= $5 AND o.depth_mm >= $6 AND o.height_mm >= $7 AND o.min_quantity <= $8
       AND $9::text=ANY(l.regions::text[])
       AND CASE $10 WHEN 'direct' THEN l.ships_direct WHEN 'collection' THEN l.allows_collection ELSE l.ships_to_ravan END
@@ -37,7 +40,7 @@ pub(super) async fn matched(
     sqlx::query_scalar::<_, String>(CANDIDATES)
         .bind(&spec.technology)
         .bind(&spec.material)
-        .bind(&spec.color)
+        .bind(spec.palette())
         .bind(&spec.finish)
         .bind(spec.width_mm)
         .bind(spec.depth_mm)
@@ -46,6 +49,8 @@ pub(super) async fn matched(
         .bind(&spec.province)
         .bind(&spec.destination)
         .bind(ids)
+        .bind(spec.tolerance_microns)
+        .bind(spec.minimum_feature_microns)
         .fetch_all(&mut **tx)
         .await?
         .iter()
@@ -91,12 +96,20 @@ async fn create(
     let saved = delivery::decode(&saved)?;
     if let Some(options) = saved.get("manufacturing_options") {
         let colors = options["colors"].as_array().ok_or_else(bad)?;
-        if colors.len() != 1
+        let expected = colors
+            .iter()
+            .map(|color| {
+                color["label"]
+                    .as_str()
+                    .ok_or_else(bad)
+                    .map(str::to_lowercase)
+            })
+            .collect::<Result<std::collections::HashSet<_>>>()?;
+        if expected != spec.palette().into_iter().collect()
             || requested_version != Some(input.version)
             || ![
                 (options["technology"].as_str(), spec.technology.as_str()),
                 (options["material"].as_str(), spec.material.as_str()),
-                (colors[0]["label"].as_str(), spec.color.as_str()),
                 (options["finish"]["label"].as_str(), spec.finish.as_str()),
             ]
             .into_iter()
@@ -106,7 +119,7 @@ async fn create(
         {
             return Err(Error(
                 StatusCode::CONFLICT,
-                "Use the saved single-color model and options, or review the request with a partner directly",
+                "Use the saved model, material, finish and full color selection",
             ));
         }
     }
@@ -226,9 +239,14 @@ async fn approve(
         "recommended":rank.first().map(|row|row.response),"override_reason":reason});
     let inserted=sqlx::query("INSERT INTO manufacturing_approved_quotes(request_id,invitation_id,response_id,actor,total_cents,snapshot)
         SELECT r.id,i.id,q.id,$4,q.total_cents,jsonb_build_object('currency','CAD','terms',q.terms,'total_cents',q.total_cents,
-            'capability',i.capability_snapshot,'specification',r.specification,'version',r.version_id,
+            'capability',i.capability_snapshot||jsonb_build_object('technology',o.technology,'material',o.material,
+                'color',o.color,'finish',o.finish,'additional_colors',o.additional_colors,'max_colors',o.max_colors,
+                'tolerance_microns',o.tolerance_microns,'minimum_feature_microns',o.minimum_feature_microns,
+                'width_mm',o.width_mm,'depth_mm',o.depth_mm,'height_mm',o.height_mm),
+            'specification',r.specification,'version',r.version_id,
             'partner_id',i.partner_id,'expires_at',q.expires_at,'revision',q.revision,'selection',$5::jsonb)
         FROM manufacturing_quote_responses q JOIN manufacturing_quote_invitations i ON i.id=q.invitation_id
+        JOIN manufacturing_partner_offers o ON o.id=i.offer_id
         JOIN manufacturing_quote_requests r ON r.id=i.request_id JOIN studio_versions v ON v.id=r.version_id
         JOIN studio_projects p ON p.id=v.project_id
         WHERE q.id=$1 AND r.id=$2 AND i.id=$3 AND q.expires_at>now() AND q.rejected_at IS NULL AND p.state<>'deleted'

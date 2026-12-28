@@ -9,8 +9,13 @@ const provinces=['AB','BC','MB','NB','NL','NS','NT','NU','ON','PE','QC','SK','YT
 const destinations=[['Send to Ravan3D','ravan'],['Direct to customer','direct'],['Collection','collection']];
 const rows=[
     ['Approved model version','version','text',true,query.get('version')??''],
-    ['Printing technology','technology','text',true,'FDM'],
-    ['Material','material','text',true,'PLA'],['Color','color','text'],['Finish','finish','text'],
+    ['Printing technology','technology','text',true,query.get('technology')??'FDM'],
+    ['Material','material','text',true,query.get('material')??'PLA'],
+    ['Primary color','color','text',false,query.get('color')??''],
+    ['Additional required colors (comma-separated)','additional_colors','text',false,query.get('additional_colors')??''],
+    ['Finish','finish','text',false,query.get('finish')??''],
+    ['Required tolerance (?m)','tolerance_microns','number'],
+    ['Smallest required feature (?m)','minimum_feature_microns','number'],
     ['Width (mm)','width_mm','number',true],['Depth (mm)','depth_mm','number',true],['Height (mm)','height_mm','number',true],
     ['Quantity','quantity','number',true,1],['Service province','province','select',true,'ON'],
     ['Destination','destination','select',true,'ravan'],['Instructions for partners','instructions','textarea'],
@@ -35,6 +40,9 @@ formAction(requestForm,async()=>{
     const data=Object.fromEntries(rows.map(([,key,type])=>[key,type==='number'?Number(fields[key].value)
         :type==='checkbox'?fields[key].checked:fields[key].value.trim()]));
     const {version,validity_days,share_model,...specification}=data;
+    specification.additional_colors=specification.additional_colors.split(',').map(color=>color.trim()).filter(Boolean);
+    specification.tolerance_microns=specification.tolerance_microns||null;
+    specification.minimum_feature_microns=specification.minimum_feature_microns||null;
     const candidates=await api(base+'/quote-candidates',{method:'POST',body:specification});
     draft={version,validity_days,share_model,specification};
     const list=$('candidate-list');

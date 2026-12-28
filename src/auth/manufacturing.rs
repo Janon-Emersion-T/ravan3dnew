@@ -59,6 +59,24 @@ struct Location {
     shipping_note: String,
 }
 
+fn single_color() -> i32 {
+    1
+}
+
+fn normalize_palette(primary: &str, extra: &mut Vec<String>) -> Result<()> {
+    if extra.len() > 7 || (!extra.is_empty() && primary.is_empty()) {
+        return Err(bad());
+    }
+    let mut seen = std::collections::HashSet::from([primary.to_lowercase()]);
+    for color in extra {
+        *color = addresses::clean(color, 80, false)?;
+        if !seen.insert(color.to_lowercase()) {
+            return Err(bad());
+        }
+    }
+    Ok(())
+}
+
 #[derive(Deserialize, Serialize)]
 struct Offer {
     id: Uuid,
@@ -66,6 +84,12 @@ struct Offer {
     technology: String,
     material: String,
     color: String,
+    #[serde(default)]
+    additional_colors: Vec<String>,
+    #[serde(default = "single_color")]
+    max_colors: i32,
+    tolerance_microns: Option<i32>,
+    minimum_feature_microns: Option<i32>,
     finish: String,
     width_mm: i32,
     depth_mm: i32,
@@ -182,6 +206,17 @@ async fn save_offer(
     data.technology = addresses::clean(&data.technology, 80, false)?;
     data.material = addresses::clean(&data.material, 80, false)?;
     data.color = addresses::clean(&data.color, 80, true)?;
+    normalize_palette(&data.color, &mut data.additional_colors)?;
+    if !(1..=data.additional_colors.len() as i32 + 1).contains(&data.max_colors)
+        || data
+            .tolerance_microns
+            .is_some_and(|value| !(1..=100000).contains(&value))
+        || data
+            .minimum_feature_microns
+            .is_some_and(|value| !(1..=100000).contains(&value))
+    {
+        return Err(bad());
+    }
     data.finish = addresses::clean(&data.finish, 80, true)?;
     data.restrictions = note_text(&data.restrictions, 1500, true)?;
     if [data.width_mm, data.depth_mm, data.height_mm]
@@ -197,18 +232,20 @@ async fn save_offer(
     }
     let mut tx = db.begin().await?;
     let rows=sqlx::query("INSERT INTO manufacturing_partner_offers(id,partner_id,location_id,technology,material,color,finish,
-        width_mm,depth_mm,height_mm,unit_cents,setup_cents,shipping_cents,min_quantity,turnaround_days,restrictions,enabled)
-        SELECT $1,l.partner_id,l.id,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17
+        width_mm,depth_mm,height_mm,unit_cents,setup_cents,shipping_cents,min_quantity,turnaround_days,restrictions,enabled,additional_colors,max_colors,tolerance_microns,minimum_feature_microns)
+        SELECT $1,l.partner_id,l.id,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21
         FROM manufacturing_partner_locations l WHERE l.partner_id=$2 AND l.id=$3
         ON CONFLICT(id) DO UPDATE SET location_id=excluded.location_id,technology=excluded.technology,material=excluded.material,
         color=excluded.color,finish=excluded.finish,width_mm=excluded.width_mm,depth_mm=excluded.depth_mm,height_mm=excluded.height_mm,
         unit_cents=excluded.unit_cents,setup_cents=excluded.setup_cents,shipping_cents=excluded.shipping_cents,
         min_quantity=excluded.min_quantity,turnaround_days=excluded.turnaround_days,restrictions=excluded.restrictions,
-        enabled=excluded.enabled WHERE manufacturing_partner_offers.partner_id=excluded.partner_id")
+        enabled=excluded.enabled,additional_colors=excluded.additional_colors,max_colors=excluded.max_colors,
+        tolerance_microns=excluded.tolerance_microns,minimum_feature_microns=excluded.minimum_feature_microns WHERE manufacturing_partner_offers.partner_id=excluded.partner_id")
         .bind(data.id).bind(partner).bind(data.location_id).bind(data.technology).bind(data.material)
         .bind(data.color).bind(data.finish).bind(data.width_mm).bind(data.depth_mm).bind(data.height_mm).bind(data.unit_cents)
         .bind(data.setup_cents).bind(data.shipping_cents).bind(data.min_quantity).bind(data.turnaround_days).bind(data.restrictions)
-        .bind(data.enabled).execute(&mut *tx).await?;
+        .bind(data.enabled).bind(data.additional_colors).bind(data.max_colors)
+        .bind(data.tolerance_microns).bind(data.minimum_feature_microns).execute(&mut *tx).await?;
     if rows.rows_affected() != 1 {
         return Err(MISSING);
     }

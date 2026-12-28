@@ -63,6 +63,10 @@ struct OfferSnapshot {
     material: String,
     finish: String,
     color: String,
+    additional_colors: Vec<String>,
+    max_colors: i32,
+    tolerance_microns: Option<i32>,
+    minimum_feature_microns: Option<i32>,
     width_mm: i32,
     depth_mm: i32,
     height_mm: i32,
@@ -229,21 +233,70 @@ fn fits(spec: &Value, offer: &OfferSnapshot) -> bool {
         .get("specification")
         .or_else(|| spec.get("requested"))
         .unwrap_or(spec);
+    let managed = spec.get("manufacturing_options");
     let matches_capability = [
         ("technology", offer.technology.as_str()),
         ("material", offer.material.as_str()),
-        ("color", offer.color.as_str()),
         ("finish", offer.finish.as_str()),
     ]
     .into_iter()
     .all(|(key, configured)| {
-        spec.get(key)
-            .and_then(Value::as_str)
-            .is_none_or(|expected| {
-                expected.trim().is_empty() || expected.trim().eq_ignore_ascii_case(configured)
-            })
+        let expected = match (managed, key) {
+            (Some(options), "finish") => options["finish"]["label"].as_str(),
+            (Some(options), _) => options[key].as_str(),
+            (None, _) => spec[key].as_str(),
+        };
+        expected.is_none_or(|value| {
+            value.trim().is_empty() || value.trim().eq_ignore_ascii_case(configured)
+        })
+    });
+    let available = std::iter::once(&offer.color)
+        .chain(&offer.additional_colors)
+        .collect::<Vec<_>>();
+    let colors = if let Some(options) = managed {
+        let Some(palette) = options["colors"].as_array() else {
+            return false;
+        };
+        let Some(labels) = palette
+            .iter()
+            .map(|c| c["label"].as_str())
+            .collect::<Option<Vec<_>>>()
+        else {
+            return false;
+        };
+        labels
+    } else {
+        spec["additional_colors"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .chain(
+                spec["color"]
+                    .as_str()
+                    .filter(|value| !value.trim().is_empty()),
+            )
+            .collect()
+    };
+    let matches_palette = colors.len() <= offer.max_colors as usize
+        && colors.iter().all(|required| {
+            available
+                .iter()
+                .any(|value| value.eq_ignore_ascii_case(required.trim()))
+        });
+    let matches_features = [
+        ("tolerance_microns", offer.tolerance_microns),
+        ("minimum_feature_microns", offer.minimum_feature_microns),
+    ]
+    .into_iter()
+    .all(|(key, capability)| {
+        spec[key].as_i64().is_none_or(|required| {
+            capability.is_some_and(|available| i64::from(available) <= required)
+        })
     });
     matches_capability
+        && matches_palette
+        && matches_features
         && [
             ("width_mm", offer.width_mm),
             ("depth_mm", offer.depth_mm),
@@ -371,6 +424,7 @@ async fn issue(
         ));
     }
     let offer:OfferSnapshot=sqlx::query_as("SELECT p.company AS partner,p.payment_terms_days,l.label AS location,l.regions::text[] AS regions,o.technology,o.material,o.finish,o.color,
+        o.additional_colors,o.max_colors,o.tolerance_microns,o.minimum_feature_microns,
         o.width_mm,o.depth_mm,o.height_mm,o.unit_cents,o.setup_cents,o.shipping_cents,o.turnaround_days
         FROM manufacturing_partner_offers o JOIN manufacturing_partners p ON p.id=o.partner_id
         JOIN manufacturing_partner_locations l ON l.id=o.location_id
@@ -460,6 +514,8 @@ async fn issue(
           "shipping_cents":approved["terms"]["shipping_cents"],"completes_at":approved["terms"]["completes_at"],
           "quote_revision":approved["revision"]});
     }
+    cost["capability_limits"] = json!({"primary_color":offer.color,"additional_colors":offer.additional_colors,
+        "max_colors":offer.max_colors,"tolerance_microns":offer.tolerance_microns,"minimum_feature_microns":offer.minimum_feature_microns});
     cost["payment_terms_days"] = json!(offer.payment_terms_days);
     let inserted = sqlx::query(
         "INSERT INTO manufacturing_assignments(id,request_id,offer_id,channel,destination,state,
