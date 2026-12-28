@@ -20,6 +20,7 @@ pub(in crate::auth::studio) use surface::Placement as SurfacePlacement;
 enum Work {
     Primitive(Edit),
     Surface(surface::SurfaceEdit),
+    Contours(surface::ContourEdit),
 }
 
 pub(crate) const WORKER_ARG: &str = "studio-solid-worker";
@@ -161,6 +162,7 @@ fn calculate(bytes: &[u8], work: impl Into<Work>) -> Result<Vec<u8>> {
     let (result, expected) = match work.into() {
         Work::Primitive(edit) => primitive(&source, edit, tolerance)?,
         Work::Surface(edit) => edit.modify(&source, &triangles)?,
+        Work::Contours(edit) => edit.modify(&source, &triangles)?,
     };
     if !positive(&result)
         || (result.volume() - expected).abs() > tolerance
@@ -204,7 +206,7 @@ pub(crate) fn worker() -> io::Result<()> {
     let mut length = [0; 4];
     input.read_exact(&mut length)?;
     let length = u32::from_le_bytes(length) as usize;
-    if length == 0 || length > 8192 {
+    if length == 0 || length > 96 * 1024 {
         return Err(io::Error::other("invalid solid edit header size"));
     }
     let mut header = vec![0; length];
@@ -308,6 +310,26 @@ pub(in crate::auth::studio) fn apply_surface(
             pitch,
             depth,
             mask: mask.to_vec(),
+        }),
+    )
+}
+
+pub(in crate::auth::studio) fn apply_contours(
+    source: &[u8],
+    units: &str,
+    placement: SurfacePlacement,
+    raised: bool,
+    depth: f64,
+    rings: super::font_outline::Rings,
+) -> Result<(Vec<u8>, Geometry)> {
+    run(
+        source,
+        units,
+        Work::Contours(surface::ContourEdit {
+            placement,
+            raised,
+            depth,
+            rings,
         }),
     )
 }
@@ -469,6 +491,29 @@ mod tests {
         assert!(calculate(&side, surface(side_center, side_normal, false)).is_err());
         let thin = glb_fixture(&Manifold::cylinder_centered(2., 12., 12., 64, true));
         assert!(calculate(&thin, surface([0., 0., 1.], [0., 0., 1.], false)).is_err());
+    }
+
+    #[test]
+    fn extrudes_closed_contours_and_preserves_the_inner_void() {
+        let rings = vec![
+            vec![[-2., -2.], [2., -2.], [2., 2.], [-2., 2.]],
+            vec![[-1., -1.], [-1., 1.], [1., 1.], [1., -1.]],
+        ];
+        for (raised, volume) in [(true, 1012.), (false, 988.)] {
+            let work = Work::Contours(surface::ContourEdit {
+                placement: serde_json::from_value(json!({
+                    "point_mm": [0., 0., 5.], "outward_normal": [0., 0., 1.], "rotation_deg": 0.
+                }))
+                .unwrap(),
+                depth: 1.,
+                raised,
+                rings: rings.clone(),
+            });
+            let output = calculate(&source(), work).ok().unwrap();
+            let (_, report) = checked(&output, MAX_RESULT_FACES).ok().unwrap();
+            assert!(report.closed_edges);
+            assert!((report.solid_volume.unwrap() - volume).abs() < 1e-6);
+        }
     }
 
     #[test]

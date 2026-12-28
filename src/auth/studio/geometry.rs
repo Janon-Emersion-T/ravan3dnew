@@ -3,6 +3,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
 mod crossings;
+pub(super) mod font_outline;
 pub(super) mod gltf_import;
 pub(super) mod personalization;
 pub(crate) mod solid;

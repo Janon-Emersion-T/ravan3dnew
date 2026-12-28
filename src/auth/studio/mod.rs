@@ -12,6 +12,7 @@ pub(super) mod design_payments;
 pub(super) mod digital_sales;
 mod estimate;
 mod files;
+mod fonts;
 mod generation_prices;
 pub(crate) mod geometry;
 mod jobs;
@@ -109,6 +110,7 @@ async fn notify(
 pub(super) fn routes(db: PgPool) -> Router<PgPool> {
     projects::routes()
         .merge(files::routes())
+        .merge(fonts::routes())
         .merge(talk::routes())
         .merge(assistant_budget::routes())
         .merge(credit_sales::routes())

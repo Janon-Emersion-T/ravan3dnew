@@ -375,12 +375,44 @@ function assistantValues(form){
     return {assistant_templates:templates,required_design_questions:questions};
 }
 
+async function loadPrintFonts(){
+    const fonts=await api(root+'/print-fonts');
+    $('print-fonts').replaceChildren(...fonts.map(font=>{
+        const row=node('p',font.label+' · '+font.license+' · '+(font.enabled?'Enabled':'Disabled')+' ');
+        row.append(button(font.enabled?'Disable':'Enable',async()=>{
+            await api(root+'/print-fonts/'+font.id,{method:'PATCH',body:{enabled:!font.enabled}});
+            await loadPrintFonts();
+        }));
+        return row;
+    }));
+}
+function setupPrintFonts(){
+    const form=$('print-font-upload');
+    const [labelBox,label]=input('Typeface name','text',{maxLength:100,required:true});
+    const [licenseBox,license]=input('Fabrication license and source','textarea',{maxLength:1000,required:true});
+    const [fileBox,file]=input('Outline font','file',{accept:'.otf,.ttf',required:true});
+    const [rightsBox,rights]=input('I confirm this license permits creating printable geometry for customers','checkbox',{required:true});
+    form.append(labelBox,licenseBox,fileBox,rightsBox,node('button','Upload and review font'));
+    formAction(form,async()=>{
+        if(file.files[0].size>2*1024*1024)throw new Error('Choose a font under 2 MiB.');
+        const bytes=new Uint8Array(await file.files[0].arrayBuffer());
+        let binary='';
+        for(let offset=0;offset<bytes.length;offset+=8192)binary+=String.fromCharCode(...bytes.subarray(offset,offset+8192));
+        await api(root+'/print-fonts',{method:'POST',body:{label:label.value,license:license.value,
+            fabrication_rights_confirmed:rights.checked,font_base64:btoa(binary)}});
+        form.reset();
+        await loadPrintFonts();
+        show('Font uploaded. Enable it to make it available in Studio.');
+    });
+}
+setupPrintFonts();
+
 async function config(){
     const output=$('configuration-status');output.textContent='Loading settings…';
     try{configuration=await api(root+'/configuration');}
     catch(error){output.textContent=error.message;return;}
     output.textContent='Budget values are in millionths of a Canadian dollar.';
-    await loadSlicerProfiles();
+    await Promise.all([loadSlicerProfiles(),loadPrintFonts()]);
     const providers=[];
     for(const p of configuration.providers){
         const provider=node('article');provider.append(node('h3',p.name==='openai'?'OpenAI':'Tripo AI'));

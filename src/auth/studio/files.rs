@@ -506,6 +506,36 @@ async fn personalize(
     .await
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FontRelief {
+    revision: i64,
+    #[serde(default)]
+    preview_only: bool,
+    text: geometry::font_outline::Text,
+}
+
+async fn personalize_font(
+    State(db): State<PgPool>,
+    h: HeaderMap,
+    Path(source): Path<(Uuid, Uuid)>,
+    Json(input): Json<FontRelief>,
+) -> Result<Response> {
+    origin(&h)?;
+    owner(&db, &h).await?;
+    let font = fonts::lookup(&db, input.text.font).await?;
+    derive_geometry(
+        db,
+        h,
+        source,
+        input.revision,
+        "Printable font relief.glb",
+        input.preview_only,
+        move |contents, units| geometry::font_outline::apply(contents, units, &font, &input.text),
+    )
+    .await
+}
+
 async fn derive_geometry(
     db: PgPool,
     h: HeaderMap,
@@ -834,6 +864,10 @@ pub(super) fn routes() -> Router<PgPool> {
         .route(
             "/api/studio/projects/{project}/versions/{id}/personalize",
             post(personalize),
+        )
+        .route(
+            "/api/studio/projects/{project}/versions/{id}/personalize-font",
+            post(personalize_font).layer(DefaultBodyLimit::max(4096)),
         )
         .route(
             "/api/studio/projects/{project}/versions/{id}/personalize-logo",

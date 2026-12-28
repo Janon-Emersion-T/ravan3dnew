@@ -152,6 +152,14 @@ On an approved millimetre solid, open **Printable text** or **Printable logo**, 
 
 The Manifold worker checks that the selected point and outward normal belong to the mesh. It tests the whole artwork footprint for continuous backing and clearance, including a 1.5 mm margin around the artwork and at least 1.5 mm behind an engraving. Jobs can use flat and angled faces, including flat end caps on cylinders. Curved sides, thin walls, nearby obstructions and artwork that crosses an edge require professional design review. This path supports up to 180 active dots per edit.
 
+### Managed outline fonts
+
+Staff with Studio configuration permission can upload a single-face TrueType or OpenType outline font under 2 MiB, record the license and source, and confirm customer fabrication rights. Uploaded fonts start disabled. Enable a font to show it in the customer typeface menu. Disabling it prevents further edits with that font. Studio serves display names and identifiers to customers. The original files and license records stay private.
+
+Select an enabled typeface under **Printable text**, enter up to 32 characters across three lines, choose the size, letter spacing and alignment, and pick a flat face. The current renderer supports mapped ASCII glyphs and selected Latin, Greek and Cyrillic letters. The outline extractor preserves counters such as the hole in an O and creates raised or engraved geometry. Very small disconnected strokes or accents, missing glyphs and text requiring complex-script shaping may require professional design. No AI credits are charged. Dot matrix remains available.
+
+Migration 0079 adds the private outline-font library. To run the optional font HTTP and Edge smoke fixture, set `STUDIO_SMOKE_PRINT_FONT` to a local Noto Sans TTF licensed under SIL OFL 1.1. The test font is not included in the repository. [Noto Sans license](https://github.com/google/fonts/blob/main/ofl/notosans/OFL.txt)
+
 ### Printable text on rectangular solids
 
 Open **Printable text** on an approved GLB version with millimetre dimensions. The built-in dot-matrix lettering supports A–Z, digits, spaces and hyphens, up to 16 characters. Set the dot pitch, relief depth and offsets from the centre of the top face. **Preview printable text** generates and displays the actual edited mesh privately. **Save printable version** creates a new version that requires staff review. The source stays available, and neither action uses AI credits.

@@ -1,5 +1,6 @@
 use super::*;
 use manifold_rust::linalg::{Mat3x4, Vec2, cross, dot, length};
+use manifold_rust::{cross_section::CrossSection, types::Polygons};
 
 #[derive(Clone, Copy, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -18,13 +19,28 @@ pub(super) struct SurfaceEdit {
     pub(super) mask: Vec<Vec<bool>>,
 }
 
-impl SurfaceEdit {
+#[derive(Deserialize, Serialize)]
+pub(super) struct ContourEdit {
+    pub(super) placement: Placement,
+    pub(super) raised: bool,
+    pub(super) depth: f64,
+    pub(super) rings: super::super::font_outline::Rings,
+}
+
+struct Artwork {
+    polygons: Polygons,
+    width: f64,
+    height: f64,
+    area: f64,
+}
+
+impl Placement {
     fn frame(&self) -> Result<Mat3x4> {
         let Placement {
             point_mm: [x, y, z],
             outward_normal: [nx, ny, nz],
             rotation_deg,
-        } = self.placement;
+        } = *self;
         let normal = Vec3::new(nx, ny, nz);
         let norm = length(normal);
         if [x, y, z].iter().any(|v| !(-20_000. ..=20_000.).contains(v))
@@ -50,7 +66,9 @@ impl SurfaceEdit {
             Vec3::new(x, y, z),
         ))
     }
+}
 
+impl SurfaceEdit {
     pub(super) fn modify(
         self,
         source: &Manifold,
@@ -66,23 +84,6 @@ impl SurfaceEdit {
         {
             return Err(REJECTED);
         }
-
-        // Require a picked point on a real outward-facing triangle.
-        let frame = self.frame()?;
-        let coords = |[x, y, z]: Point| Vec3::new(x, y, z);
-        if !triangles.iter().any(|triangle| {
-            let [a, b, c] = triangle.map(coords);
-            let n = cross(b - a, c - a);
-            let norm = length(n);
-            dot(n, frame.z) >= norm * 0.99999
-                && dot(frame.w - a, frame.z).abs() <= 0.0001
-                && [(a, b), (b, c), (c, a)]
-                    .into_iter()
-                    .all(|(p, q)| dot(cross(q - p, frame.w - p), frame.z) >= -norm * 1e-6)
-        }) {
-            return Err(REJECTED);
-        }
-
         let pitch = self.pitch;
         let width = (cols as f64 - 0.25) * pitch;
         let height = (rows as f64 - 0.25) * pitch;
@@ -110,43 +111,155 @@ impl SurfaceEdit {
         if polygons.is_empty() || polygons.len() > 180 {
             return Err(REJECTED);
         }
+        let area = polygons.len() as f64 * (pitch * 0.75).powi(2);
+        modify(
+            source,
+            triangles,
+            self.placement,
+            self.raised,
+            self.depth,
+            Artwork {
+                polygons,
+                width,
+                height,
+                area,
+            },
+        )
+    }
+}
 
-        // Verify solid backing and clear space over the entire artwork footprint,
-        // including 1.5 mm at the edges and behind an engraving.
-        let tolerance_mm = 0.0002;
-        let inside = if self.raised { 1.5 } else { self.depth + 1.5 };
-        let outside = if self.raised { self.depth } else { 0.2 };
-        let slab = |bottom, top| {
-            Manifold::cube(Vec3::new(width + 3., height + 3., top - bottom), true)
-                .translate(Vec3::new(0., 0., (bottom + top) / 2.))
-                .transform(&frame)
-        };
-        let interior = slab(-inside, -tolerance_mm);
-        let exterior = slab(tolerance_mm, outside);
-        let full = interior.intersection(source);
-        let clear = exterior.intersection(source);
-        if full.status() != KernelError::NoError
-            || clear.status() != KernelError::NoError
-            || (full.volume() - interior.volume()).abs() > interior.volume() * 1e-8
-            || clear.volume().abs() > 1e-6
+impl ContourEdit {
+    pub(super) fn modify(
+        self,
+        source: &Manifold,
+        triangles: &Triangles,
+    ) -> Result<(Manifold, f64)> {
+        if !(0.6..=5.).contains(&self.depth)
+            || self.rings.is_empty()
+            || self.rings.iter().map(Vec::len).sum::<usize>() > 2000
         {
             return Err(REJECTED);
         }
-
-        let overlap = 0.1;
-        let start = if self.raised { -overlap } else { -self.depth };
-        let tool = Manifold::extrude(&polygons, self.depth + overlap, 0, 0., Vec2::new(1., 1.))
-            .translate(Vec3::new(0., 0., start))
-            .transform(&frame);
-        if !positive(&tool) {
+        let mut low = [f64::INFINITY; 2];
+        let mut high = [f64::NEG_INFINITY; 2];
+        for ring in &self.rings {
+            if ring.len() < 3 {
+                return Err(REJECTED);
+            }
+            for point in ring {
+                for axis in 0..2 {
+                    if !(-2000. ..=2000.).contains(&point[axis]) {
+                        return Err(REJECTED);
+                    }
+                    low[axis] = low[axis].min(point[axis]);
+                    high[axis] = high[axis].max(point[axis]);
+                }
+            }
+        }
+        let [width, height] = std::array::from_fn(|axis| high[axis] - low[axis]);
+        let [x, y] = std::array::from_fn(|axis| (high[axis] + low[axis]) / 2.);
+        let section = CrossSection::new(
+            self.rings
+                .into_iter()
+                .map(|ring| {
+                    ring.into_iter()
+                        .map(|[px, py]| Vec2::new(px - x, py - y))
+                        .collect()
+                })
+                .collect(),
+        );
+        let area = section.area();
+        if area < 0.25
+            || section.num_vert() > 2000
+            || section
+                .decompose()
+                .iter()
+                .any(|part| part.offset(-0.25).is_empty())
+        {
             return Err(REJECTED);
         }
-        let change = polygons.len() as f64 * (pitch * 0.75).powi(2) * self.depth;
-        let (result, expected) = if self.raised {
-            (source.union(&tool), source.volume() + change)
-        } else {
-            (source.difference(&tool), source.volume() - change)
-        };
-        Ok((result, expected))
+        let polygons = section.to_polygons();
+        modify(
+            source,
+            triangles,
+            self.placement,
+            self.raised,
+            self.depth,
+            Artwork {
+                polygons,
+                width,
+                height,
+                area,
+            },
+        )
     }
+}
+
+fn modify(
+    source: &Manifold,
+    triangles: &Triangles,
+    placement: Placement,
+    raised: bool,
+    depth: f64,
+    artwork: Artwork,
+) -> Result<(Manifold, f64)> {
+    let Artwork {
+        polygons,
+        width,
+        height,
+        ..
+    } = artwork;
+    // Require a picked point on a real outward-facing triangle.
+    let frame = placement.frame()?;
+    let coords = |[x, y, z]: Point| Vec3::new(x, y, z);
+    if !triangles.iter().any(|triangle| {
+        let [a, b, c] = triangle.map(coords);
+        let n = cross(b - a, c - a);
+        let norm = length(n);
+        dot(n, frame.z) >= norm * 0.99999
+            && dot(frame.w - a, frame.z).abs() <= 0.0001
+            && [(a, b), (b, c), (c, a)]
+                .into_iter()
+                .all(|(p, q)| dot(cross(q - p, frame.w - p), frame.z) >= -norm * 1e-6)
+    }) {
+        return Err(REJECTED);
+    }
+
+    // Verify solid backing and clear space over the entire artwork footprint,
+    // including 1.5 mm at the edges and behind an engraving.
+    let tolerance_mm = 0.0002;
+    let inside = if raised { 1.5 } else { depth + 1.5 };
+    let outside = if raised { depth } else { 0.2 };
+    let slab = |bottom, top| {
+        Manifold::cube(Vec3::new(width + 3., height + 3., top - bottom), true)
+            .translate(Vec3::new(0., 0., (bottom + top) / 2.))
+            .transform(&frame)
+    };
+    let interior = slab(-inside, -tolerance_mm);
+    let exterior = slab(tolerance_mm, outside);
+    let full = interior.intersection(source);
+    let clear = exterior.intersection(source);
+    if full.status() != KernelError::NoError
+        || clear.status() != KernelError::NoError
+        || (full.volume() - interior.volume()).abs() > interior.volume() * 1e-8
+        || clear.volume().abs() > 1e-6
+    {
+        return Err(REJECTED);
+    }
+
+    let overlap = 0.1;
+    let start = if raised { -overlap } else { -depth };
+    let tool = Manifold::extrude(&polygons, depth + overlap, 0, 0., Vec2::new(1., 1.))
+        .translate(Vec3::new(0., 0., start))
+        .transform(&frame);
+    if !positive(&tool) {
+        return Err(REJECTED);
+    }
+    let change = artwork.area * depth;
+    let (result, expected) = if raised {
+        (source.union(&tool), source.volume() + change)
+    } else {
+        (source.difference(&tool), source.volume() - change)
+    };
+    Ok((result, expected))
 }

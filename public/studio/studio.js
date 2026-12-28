@@ -4,6 +4,7 @@ const root = '/api/studio';
 const path = (id,sub='') => root + '/projects/' + id + sub;
 let config, current, page=1, selecting, viewing, poll, search, editDirty=false;
 let displayedVersions=[];
+let printFonts=[];
 let generateKey = crypto.randomUUID();
 let generationAttempt;
 let conversationKey = crypto.randomUUID();
@@ -444,12 +445,23 @@ function printableReliefForm(project, version, logo=false){
     const [depthLabel,depth]=input('Relief depth (mm)','number',{min:0.6,max:5,step:0.1,value:1,required:true});
     const [xLabel,x]=input('Width offset from centre (mm)','number',{step:0.1,value:0,required:true});
     const [zLabel,z]=input('Depth offset from centre (mm)','number',{step:0.1,value:0,required:true});
-    const endpoint=path(project.id,'/versions/'+version.id+(logo?'/personalize-logo':'/personalize'));
+    const versionPath=path(project.id,'/versions/'+version.id);
+    const [fontLabel,font]=input('Typeface','select');
+    font.add(new Option('Dot matrix',''));
+    const [fontTextLabel,fontText]=input('Text (up to 3 lines)','textarea',{maxLength:32,required:true,rows:3});
+    const [fontSizeLabel,fontSize]=input('Font size (mm)','number',{min:4,max:40,step:0.1,value:12,required:true});
+    const [spacingLabel,spacing]=input('Character spacing (mm)','number',{min:0,max:8,step:0.1,value:0,required:true});
+    const [alignmentLabel,alignment]=input('Text alignment','select');
+    alignment.replaceChildren(new Option('Left','left'),new Option('Centre','center'),new Option('Right','right'));
+    const vectorFields=[[fontTextLabel,fontText],[fontSizeLabel,fontSize],[spacingLabel,spacing],[alignmentLabel,alignment]];
+    const endpoint=()=>versionPath+(logo?'/personalize-logo':font.value?'/personalize-font':'/personalize');
     const [surfaceLabel,surfaceMode]=input('Placement','select');
     surfaceMode.add(new Option('Rectangular solid top','rectangular'));
     const supportsSurface=version.geometry?.coordinate_units==='mm' && version.geometry?.solid_volume &&
         version.geometry?.triangles<=4000;
     if(supportsSurface)surfaceMode.add(new Option('Pick a flat face','surface'));
+    if(!logo&&supportsSurface)for(const item of printFonts)font.add(new Option(item.label,item.id));
+    fontLabel.hidden=font.options.length===1;
     const [angleLabel,angle]=input(subject+' rotation (degrees)','number',
         {min:-360,max:360,step:'any',value:0,required:true});
     const selection=node('p');
@@ -467,24 +479,38 @@ function printableReliefForm(project, version, logo=false){
             panel.scrollIntoView({block:'nearest'});
         });
     });
-    surfaceLabel.hidden=!supportsSurface;
     const syncPlacement=()=>{
+        const outline=Boolean(font.value);
+        if(outline)surfaceMode.value='surface';
+        surfaceLabel.hidden=!supportsSurface||outline;
+        for(const [label,field] of vectorFields)label.hidden=field.disabled=!outline;
+        textLabel.hidden=text.disabled=outline;
+        sizeLabel.hidden=size.disabled=outline;
+        relief.options[0].text=outline?'Raised lettering':'Raised dots';
+        relief.options[1].text=outline?'Engraved lettering':'Engraved dots';
         const picked=surfaceMode.value==='surface';
         xLabel.hidden=zLabel.hidden=picked;
         angleLabel.hidden=selection.hidden=pick.hidden=!picked;
         angle.disabled=!picked;
     };
-    surfaceMode.onchange=syncPlacement;
+    surfaceMode.onchange=font.onchange=syncPlacement;
     syncPlacement();
-    const values=()=>({revision:project.revision,relief:relief.value,pixel_pitch_mm:Number(size.value),
-        depth_mm:Number(depth.value),offset_x_mm:Number(x.value),offset_z_mm:Number(z.value),
-        ...(surfaceMode.value==='surface'&&surface?{surface:{...surface,rotation_deg:Number(angle.value)}}:{}),
-        ...(logo?{quarter_turns:Number(rotation.value),rights_confirmed:rights.checked}:{text:text.value})});
+    const values=()=>{
+        const selected=surfaceMode.value==='surface'&&surface
+            ?{...surface,rotation_deg:Number(angle.value)}:undefined;
+        if(font.value)return {revision:project.revision,text:{font:font.value,content:fontText.value,
+            size_mm:Number(fontSize.value),spacing_mm:Number(spacing.value),alignment:alignment.value,
+            raised:relief.value==='raised',depth_mm:Number(depth.value),surface:selected}};
+        return {revision:project.revision,relief:relief.value,pixel_pitch_mm:Number(size.value),
+            depth_mm:Number(depth.value),offset_x_mm:Number(x.value),offset_z_mm:Number(z.value),
+            surface:selected,
+            ...(logo?{quarter_turns:Number(rotation.value),rights_confirmed:rights.checked}:{text:text.value})};
+    };
     let reviewed;
     const save=button('Save printable version',async()=>{
         if(editDirty)throw new Error('Save the project specification before editing geometry.');
         if(!reviewed)throw new Error('Preview the current placement before saving.');
-        await api(endpoint,{method:'POST',body:reviewed});
+        await api(reviewed.endpoint,{method:'POST',body:reviewed.body});
         await refresh();
         show('Printable '+subject+' version created for review.');
     });
@@ -503,18 +529,20 @@ function printableReliefForm(project, version, logo=false){
             png_base64=btoa(String.fromCharCode(...new Uint8Array(await artwork.arrayBuffer())));
         }
         const body={...placement,...(logo?{png_base64}:{})};
-        const response=await fetch(endpoint,{method:'POST',cache:'no-store',headers:{'Content-Type':'application/json'},
+        const previewEndpoint=endpoint();
+        const response=await fetch(previewEndpoint,{method:'POST',cache:'no-store',headers:{'Content-Type':'application/json'},
             body:JSON.stringify({...body,preview_only:true})});
         if(!response.ok)throw new Error((await response.json()).error);
         const url=URL.createObjectURL(await response.blob());
         try {await preview(url,'Printable '+subject+' geometry preview. Save to create a version.');}
         finally {URL.revokeObjectURL(url);}
-        if(JSON.stringify(placement)===JSON.stringify(values()) && artwork===file.files[0]){
-            reviewed=body;
+        if(previewEndpoint===endpoint() && JSON.stringify(placement)===JSON.stringify(values()) && artwork===file.files[0]){
+            reviewed={endpoint:previewEndpoint,body};
             save.disabled=false;
         }
     });
-    form.append(...(logo?[fileLabel,rightsLabel,rotationLabel]:[textLabel]),reliefLabel,sizeLabel,depthLabel,
+    form.append(...(logo?[fileLabel,rightsLabel,rotationLabel]:
+        [fontLabel,textLabel,...vectorFields.map(([label])=>label)]),reliefLabel,sizeLabel,depthLabel,
         surfaceLabel,xLabel,zLabel,angleLabel,pick,selection,
         node('button','Preview printable '+subject),save);
     panel.append(node('p',logo?'Use black artwork on a white or transparent PNG up to 24 × 24 pixels.':'Dot-matrix text is supported on the top of an approved rectangular solid measured in millimetres.'),form);
@@ -528,8 +556,15 @@ function printableReliefForm(project, version, logo=false){
             const reference=await api(path(project.id,'/files'),{method:'PUT',file:new File([artwork],'Logo reference.'+extension,{type:artwork.type})});
             reference_id=reference.id;
         }
+        const artwork=logo?'logo with '+rotation.value+' quarter turns':
+            font.value?'text in '+font.selectedOptions[0].textContent+': '+fontText.value:'text: '+text.value;
+        const sizing=font.value?`Font size ${fontSize.value} mm, spacing ${spacing.value} mm, aligned ${alignment.value}.`:
+            `Dot pitch ${size.value} mm.`;
+        const position=surfaceMode.value==='surface'
+            ?(surface?`Selected point ${surface.point_mm.map(v=>v.toFixed(3)).join(', ')} mm, outward normal ${surface.outward_normal.map(v=>v.toFixed(4)).join(', ')}, rotation ${angle.value} degrees.`:'Select a suitable face.')
+            :`Width offset ${x.value} mm, depth offset ${z.value} mm.`;
         await api(path(project.id,'/services'),{method:'POST',body:{kind:'professional',source_version:version.id,reference_id,
-            instructions:`Printable ${relief.value} ${logo?'logo with '+rotation.value+' quarter turns':'text: '+text.value}. Dot pitch ${size.value} mm, depth ${depth.value} mm. Width offset ${x.value} mm, depth offset ${z.value} mm.`}});
+            instructions:`Printable ${relief.value} ${artwork}. ${sizing} Depth ${depth.value} mm. ${position}`}});
         await refresh();
         show('Professional design request submitted.');
     }));
@@ -906,7 +941,8 @@ function suggestions(){
 }
 }
 async function init(){
-    fields();updateUnits(false);await refreshOptions();
+    fields();updateUnits(false);
+    await Promise.all([refreshOptions(),api(root+'/print-fonts').then(fonts=>{printFonts=fonts;})]);
     $('workspace').hidden=false;
     $('welcome').textContent=config.welcome;
     $('start-guidance').textContent=config.openai?'Start with a description or reference image.':'You can prepare a project and request human design assistance.';

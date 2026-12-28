@@ -3,6 +3,7 @@
 const assert = require('node:assert/strict');
 const { createHash, createHmac, createCipheriv, randomBytes, randomUUID } = require('node:crypto');
 const { execFileSync } = require('node:child_process');
+const { readFileSync } = require('node:fs');
 
 const app = new URL(process.env.STUDIO_SMOKE_ORIGIN ?? 'http://127.0.0.1:43180');
 const db = new URL(process.env.STUDIO_SMOKE_DATABASE_URL ?? 'postgres://ravan_test@127.0.0.1:55432/studio_smoke');
@@ -248,6 +249,19 @@ async function chromium(customer, staff, project, partner, manufacturingOrder, o
         await waitFor("Array.from(document.querySelectorAll('#versions [aria-live]')).some(node=>node.textContent.startsWith('Placement point'))");
         await evaluate(`document.querySelector('[data-printable-version="${reliefProject.version}"] form').requestSubmit()`);
         await waitFor("document.getElementById('model-status')?.textContent.startsWith('Printable text geometry preview')");
+        if(reliefProject.font){
+            await evaluate(`(()=>{
+                const panel=document.querySelector('[data-printable-version="${reliefProject.version}"]');
+                const font=[...panel.querySelectorAll('select')].find(field=>field.querySelector('option[value="${reliefProject.font}"]'));
+                font.value='${reliefProject.font}';
+                font.dispatchEvent(new Event('change',{bubbles:true}));
+                panel.querySelector('textarea').value='O';
+                panel.querySelector('form').requestSubmit();
+            })()`);
+            await waitFor(`document.getElementById('model-status')?.textContent.startsWith('Printable text geometry preview') &&
+                [...document.querySelector('[data-printable-version="${reliefProject.version}"]').querySelectorAll('button')]
+                  .some(button=>button.textContent==='Save printable version' && !button.disabled)`);
+        }
         await cdp('Page.navigate', { url: app.origin + '/studio/?project=' + project });
         await waitFor("document.getElementById('project-title')?.textContent === 'Desk tray smoke'");
         await waitFor("Array.from(document.querySelectorAll('button')).some(button => button.textContent === 'Download quotation PDF')");
@@ -2032,8 +2046,42 @@ async function printablePersonalization(customer,stranger,staff){
     assert.ok(Math.abs(planar.geometry.solid_volume-(60*8*35+18*2.25))<0.001);
     const planarLogo={...logoBody,revision:planarBody.revision+1,surface:planarBody.surface};
     assert.ok((await call(logoEndpoint,{cookie,method:'POST',body:{...planarLogo,preview_only:true}})).result.startsWith('glTF'));
+    let fixtureFont;
+    if(process.env.STUDIO_SMOKE_PRINT_FONT){
+        const library='/api/admin/studio/print-fonts';
+        const upload={label:'Fixture Noto Sans',license:'SIL OFL 1.1, Noto Project Authors',
+            fabrication_rights_confirmed:true,font_base64:readFileSync(process.env.STUDIO_SMOKE_PRINT_FONT).toString('base64')};
+        await call(library,{cookie,method:'GET',status:401});
+        await call(library,{cookie:staff.cookie,method:'POST',body:{...upload,font_base64:'bm90LWEtZm9udA=='},status:422});
+        const font=(await call(library,{cookie:staff.cookie,method:'POST',body:upload})).result.id;
+        const toggle=(enabled)=>call(library+'/'+font,{cookie:staff.cookie,method:'PATCH',body:{enabled},status:204});
+        const catalog=()=>call('/api/studio/print-fonts',{cookie}).then(result=>result.result);
+        assert.ok(!(await catalog()).some(entry=>entry.id===font));
+        await toggle(true);
+        assert.deepEqual((await catalog()).find(entry=>entry.id===font),{label:upload.label,id:font});
+        const fontEndpoint=path+'/versions/'+scaled+'/personalize-font';
+        const fontBody={revision:planarLogo.revision,text:{font,content:'O\nÉ',size_mm:11,spacing_mm:1,
+            alignment:'center',raised:true,depth_mm:1,surface:planarBody.surface}};
+        await call(fontEndpoint,{cookie:stranger.cookie,method:'POST',body:fontBody,status:404});
+        await call(fontEndpoint,{cookie,method:'POST',body:{...fontBody,text:{...fontBody.text,content:'🙂'}},status:422});
+        const glyphPreview=(await call(fontEndpoint,{cookie,method:'POST',body:{...fontBody,preview_only:true}})).result;
+        assert.ok(glyphPreview.startsWith('glTF'));
+        const glyphVersion=(await call(fontEndpoint,{cookie,method:'POST',body:fontBody})).result.version;
+        const printed=(await call(path,{cookie})).result.versions.find(version=>version.id===glyphVersion);
+        assert.equal(printed.parent_id,scaled);
+        assert.equal(printed.review,null);
+        assert.equal(printed.geometry.closed_edges,true);
+        assert.deepEqual(printed.geometry.dimensions,[60,9,35]);
+        assert.ok(printed.geometry.solid_volume>60*8*35);
+        await toggle(false);
+        assert.ok(!(await catalog()).some(entry=>entry.id===font));
+        await call(fontEndpoint,{cookie,method:'POST',body:{...fontBody,revision:fontBody.revision+1},status:404});
+        console.log('Licensed font relief passed for restricted administration, Unicode outlines, immutable geometry and font withdrawal.');
+        await toggle(true);
+        fixtureFont=font;
+    }
     console.log('Printable text and logos passed for private geometry previews, physical dimensions, revision conflicts and review gating.');
-    return {project,version:scaled};
+    return {project,version:scaled,font:fixtureFont};
 }
 
 async function recoveryAccount(user) {
