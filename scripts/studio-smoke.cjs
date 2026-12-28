@@ -2092,6 +2092,17 @@ async function printablePersonalization(customer,stranger,staff){
     const scaled=(await call(path+'/versions/'+source+'/resize',{cookie,method:'POST',body:{width_mm:60,height_mm:8,depth_mm:35}})).result.version;
     await approve(scaled);
     const before=(await call(path,{cookie})).result;
+    const wall=path+'/versions/'+scaled+'/wall-thickness?threshold_mm=9';
+    await call(wall,{cookie:stranger.cookie,status:404});
+    await call(path+'/versions/'+scaled+'/wall-thickness?threshold_mm=101',{cookie,status:400});
+    const diagnostics=(await call(wall,{cookie})).result;
+    assert.equal(diagnostics.method,'sampled_inward_rays');
+    assert.ok(Math.abs(diagnostics.report.sampled_min_mm-8)<1e-6);
+    assert.equal(diagnostics.report.review_required,true);
+    assert.ok(diagnostics.report.thinner_than_threshold>0);
+    assert.deepEqual((await call('/api/admin/studio/projects/'+project+'/versions/'+scaled+'/wall-thickness?threshold_mm=9',{cookie:staff.cookie})).result,
+        diagnostics);
+    console.log('Wall diagnostics passed private isolated sampling and bounded threshold checks.');
     const endpoint=path+'/versions/'+scaled+'/personalize';
     const body={revision:before.revision,text:'A1',relief:'raised',pixel_pitch_mm:2,depth_mm:1,offset_x_mm:0,offset_z_mm:0};
     await call(endpoint,{cookie:stranger.cookie,method:'POST',body,status:404});

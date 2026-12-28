@@ -41,6 +41,45 @@ export function geometryDetails(geometry) {
     return rows;
 }
 
+export function wallThicknessPanel(endpoint,showLocations=false) {
+    const panel=node('details');
+    const form=node('form');
+    const [label,threshold]=input('Minimum feature to check (mm)','number',{
+        min:0.05,max:100,step:0.01,value:1.2,required:true
+    });
+    const output=node('section');
+    output.setAttribute('aria-live','polite');
+    const submit=node('button','Sample wall thickness');
+    submit.type='submit';
+    form.append(label,submit);
+    formAction(form,async()=>{
+        output.replaceChildren(node('p','Sampling wall thickness...'));
+        try{
+            const {report}=await api(endpoint+'?'+new URLSearchParams({threshold_mm:threshold.value}));
+            const min=report.sampled_min_mm;
+            output.replaceChildren(
+                node('p',min===null?'No reliable thickness samples.':'Smallest sampled thickness '+min.toFixed(3)+' mm'),
+                node('p',report.measured+' usable samples of '+report.attempted
+                    +' ? '+report.thinner_than_threshold+' below '+report.threshold_mm+' mm'),
+                node('p','Sampling can miss thin areas.'),
+            );
+            if(report.boundary_shells!==1)output.append(node('p','Multiple boundary shells detected. A review can distinguish cavities from separate parts.'));
+            if(report.review_required)output.append(node('p','Manufacturing review required.'));
+            if(showLocations&&report.thin_locations_mm.length){
+                const list=node('ul');
+                for(const point of report.thin_locations_mm){
+                    list.append(node('li',point.map(value=>value.toFixed(3)).join(', ')+' mm'));
+                }
+                output.append(node('p','Sample positions below the selected threshold'),list);
+            }
+        }catch(error){
+            output.replaceChildren(node('p',error.message));
+        }
+    });
+    panel.append(node('summary','Wall thickness'),form,output);
+    return panel;
+}
+
 export function button(label, action) {
     const item = node('button', label);
     item.type = 'button';

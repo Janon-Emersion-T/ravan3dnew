@@ -152,6 +152,10 @@ Studio reviewers can issue an additional revision quotation under the existing p
 
 Use surface placement to wrap printable text or a logo onto a supported regular cylinder. The geometry worker verifies that the source is an axis-aligned solid cylinder with matching cap rings. It bounds the wrap width, checks end and backing clearance, and verifies the added or removed material. Raised relief and engraving use the same private preview and reviewed new-version workflow as planar relief. Tilted cylinder sides, tapered cylinders, curved shells, and arbitrary convex or concave surfaces remain review-assisted. If a placement fails, use the professional design option to send the selected source model and placement details.
 
+### Wall-thickness diagnostics
+
+The wall-thickness panel samples inward rays at up to 128 positions on a closed millimetre mesh. It reports the smallest usable measurement, coverage, and the number of samples below the chosen threshold. Staff can view the coordinates of thin samples. The worker marks low coverage, thin measurements, and multiple boundary shells for review. Multiple shells alone do not distinguish separate parts from internal cavities. Sampling can miss narrow or unsampled features, and the report cannot certify a global minimum thickness. If the worker cannot verify the input mesh, use professional review.
+
 ### Manufacturing estimates
 
 Catalog customization and Studio use the same estimation module. Catalog customization uses the configured reference weight, duration, and retail price scaled to the requested dimensions. The catalog preview file is not assumed to be manufacturing geometry. Studio uses mesh volume, surface area, material parameters, and the selected options. Versions normalized to millimetres supply their physical bounds. Other versions need target dimensions.

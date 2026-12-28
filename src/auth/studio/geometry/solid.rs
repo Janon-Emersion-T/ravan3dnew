@@ -13,7 +13,9 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 mod limits;
 mod surface;
+mod wall;
 pub(in crate::auth::studio) use surface::Placement as SurfacePlacement;
+pub(in crate::auth::studio) use wall::Report as WallReport;
 
 #[derive(Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -23,6 +25,7 @@ enum Work {
     Surface(surface::SurfaceEdit),
     Contours(surface::ContourEdit),
     ExtractComponent(u8),
+    WallThickness(f64),
 }
 
 pub(crate) const WORKER_ARG: &str = "studio-solid-worker";
@@ -189,6 +192,13 @@ fn calculate(bytes: &[u8], work: impl Into<Work>) -> Result<Vec<u8>> {
     };
     let (triangles, _) = checked(primary, MAX_SOURCE_FACES)?;
     let source = mesh(&triangles);
+    if let Work::WallThickness(threshold) = work {
+        if !positive(&source) {
+            return Err(REJECTED);
+        }
+        let report = wall::sample(&triangles, threshold, source.decompose().len())?;
+        return serde_json::to_vec(&report).map_err(|_| UNAVAILABLE);
+    }
     if !positive(&source)
         || (!matches!(work, Work::ExtractComponent(_)) && source.decompose().len() != 1)
     {
@@ -201,6 +211,7 @@ fn calculate(bytes: &[u8], work: impl Into<Work>) -> Result<Vec<u8>> {
         }
         Work::Surface(edit) => edit.modify(&source, &triangles)?,
         Work::Contours(edit) => edit.modify(&source, &triangles)?,
+        Work::WallThickness(_) => unreachable!(),
         Work::ExtractComponent(index) => {
             let mut components = source.decompose();
             if !(2..=16).contains(&components.len())
@@ -441,6 +452,17 @@ fn run_meshes(
     units: &str,
     edit: Work,
 ) -> Result<(Vec<u8>, Geometry)> {
+    let bytes = run_work(source, secondary, units, edit)?;
+    let (_, geometry) = checked(&bytes, MAX_RESULT_FACES)?;
+    Ok((bytes, geometry))
+}
+
+pub(in crate::auth::studio) fn wall_report(source: &[u8], threshold: f64) -> Result<WallReport> {
+    let bytes = run_work(source, &[], "mm", Work::WallThickness(threshold))?;
+    serde_json::from_slice(&bytes).map_err(|_| UNAVAILABLE)
+}
+
+fn run_work(source: &[u8], secondary: &[u8], units: &str, edit: Work) -> Result<Vec<u8>> {
     if units != "mm" || source.len() > MAX_INPUT || secondary.len() > MAX_INPUT {
         return Err(REJECTED);
     }
@@ -448,14 +470,12 @@ fn run_meshes(
     let header = serde_json::to_vec(&edit).map_err(|_| REJECTED)?;
     let mut command = tokio::process::Command::new(executable);
     command.arg(WORKER_ARG).env_clear();
-    let bytes = tokio::runtime::Handle::current().block_on(run_child(
+    tokio::runtime::Handle::current().block_on(run_child(
         command,
         &header,
         [source, secondary],
         DEADLINE,
-    ))?;
-    let (_, geometry) = checked(&bytes, MAX_RESULT_FACES)?;
-    Ok((bytes, geometry))
+    ))
 }
 
 #[cfg(test)]
@@ -601,6 +621,23 @@ mod tests {
         assert!(calculate(&bytes, surface([0., 0., 0.], normal, true)).is_err());
         let thin = glb_fixture(&Manifold::cylinder_centered(2., 12., 12., 64, true));
         assert!(calculate(&thin, surface([0., 0., 1.], [0., 0., 1.], false)).is_err());
+    }
+
+    #[test]
+    fn samples_slab_thickness_and_marks_thin_regions() {
+        let plate = glb_fixture(&Manifold::cube(Vec3::new(40., 30., 0.8), true));
+        let bytes = calculate(&plate, Work::WallThickness(1.2)).unwrap();
+        let report: WallReport = serde_json::from_slice(&bytes).unwrap();
+        assert!((report.sampled_min_mm.unwrap() - 0.8).abs() < 1e-5);
+        assert!(report.thinner_than_threshold > 0);
+        assert!(report.review_required);
+        assert_eq!(report.boundary_shells, 1);
+        let thick = glb_fixture(&Manifold::cube(Vec3::new(40., 30., 3.), true));
+        let bytes = calculate(&thick, Work::WallThickness(1.2)).unwrap();
+        let report: WallReport = serde_json::from_slice(&bytes).unwrap();
+        assert!((report.sampled_min_mm.unwrap() - 3.).abs() < 1e-5);
+        assert_eq!(report.thinner_than_threshold, 0);
+        assert!(!report.review_required);
     }
 
     #[test]

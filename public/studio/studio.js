@@ -1,4 +1,4 @@
-import { $, api, button, formAction, geometryDetails, jobStates, activeJobs, input, link, methods, modelViewer, money, node, show } from './ui.js?v=geometry-details';
+import { $, api, button, formAction, geometryDetails, wallThicknessPanel, jobStates, activeJobs, input, link, methods, modelViewer, money, node, show } from './ui.js?v=geometry-details';
 
 const root = '/api/studio';
 const path = (id,sub='') => root + '/projects/' + id + sub;
@@ -886,6 +886,9 @@ function versions(project){
         const source=parent?' · From '+versionLabel(project,parent):'';
         entry.append(node('p',versionLabel(project,version)+' · '+date+(version.review?' · '+version.review.decision:'')+source));
         if(version.geometry)entry.append(...geometryDetails(version.geometry));
+        if(version.geometry?.coordinate_units==='mm'&&version.can_preview){
+            entry.append(wallThicknessPanel(path(project.id,'/versions/'+version.id+'/wall-thickness')));
+        }
         if(version.digital)entry.append(link('Review digital license · '+money(version.digital.price_cents),
             '/studio/digital/?version='+encodeURIComponent(version.id)));
         if(version.review?.note) entry.append(node('p',version.review.note));

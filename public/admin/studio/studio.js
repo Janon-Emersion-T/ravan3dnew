@@ -1,4 +1,4 @@
-import { $, api, button, formAction, geometryDetails, input, jobStates, link, methods, modelViewer, money, node, show } from '/studio/ui.js?v=geometry-details';
+import { $, api, button, formAction, geometryDetails, wallThicknessPanel, input, jobStates, link, methods, modelViewer, money, node, show } from '/studio/ui.js?v=geometry-details';
 
 import { pricingFields } from '/admin/commerce/service-pricing.js';
 const root='/api/admin/studio';
@@ -140,6 +140,9 @@ async function openProject(item){
         const card=node('article');
         card.append(node('h3','Model '+version.id),node('p',version.review?.decision??'Awaiting review'));
         if(version.geometry)card.append(...geometryDetails(version.geometry));
+        if(version.geometry?.coordinate_units==='mm'){
+            card.append(wallThicknessPanel(root+'/projects/'+project.id+'/versions/'+version.id+'/wall-thickness',true));
+        }
         card.append(button('View private model',async()=>{
             clearViewer();viewport=new AbortController();$('viewer').hidden=false;
             await modelViewer($('viewer'),root+'/projects/'+id+'/files/'+version.file_id,$('viewer-tools'),viewport.signal);

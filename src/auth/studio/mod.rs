@@ -19,6 +19,7 @@ pub(crate) mod geometry;
 mod jobs;
 mod materials;
 mod operations;
+mod print_diagnostics;
 mod processing;
 mod professional_digital;
 mod projects;
@@ -119,6 +120,7 @@ pub(super) fn routes(db: PgPool) -> Router<PgPool> {
         .merge(design_revisions::routes())
         .merge(revision_allowances::routes())
         .merge(professional_digital::routes())
+        .merge(print_diagnostics::routes())
         .merge(talk::routes())
         .merge(assistant_budget::routes())
         .merge(credit_sales::routes())
