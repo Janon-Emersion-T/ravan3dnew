@@ -119,9 +119,36 @@ pub(super) async fn version(
     snapshot: Value,
     geometry: &geometry::Geometry,
 ) -> Result<Uuid> {
+    let id = detached_version(
+        tx,
+        project.id,
+        project.active_version,
+        file,
+        job,
+        snapshot,
+        geometry,
+    )
+    .await?;
+    sqlx::query("UPDATE studio_projects SET active_version=$2,updated_at=now() WHERE id=$1")
+        .bind(project.id)
+        .bind(id)
+        .execute(&mut **tx)
+        .await?;
+    Ok(id)
+}
+
+pub(super) async fn detached_version(
+    tx: &mut Tx<'_>,
+    project: Uuid,
+    parent: Option<Uuid>,
+    file: Uuid,
+    job: Option<Uuid>,
+    snapshot: Value,
+    geometry: &geometry::Geometry,
+) -> Result<Uuid> {
     let room:bool=sqlx::query_scalar(
         "SELECT versions_limit>(SELECT count(*) FROM studio_versions WHERE project_id=$1) FROM studio_settings",
-    ).bind(project.id).fetch_one(&mut **tx).await?;
+    ).bind(project).fetch_one(&mut **tx).await?;
     if !room {
         return Err(Error(
             StatusCode::CONFLICT,
@@ -134,43 +161,22 @@ pub(super) async fn version(
          VALUES($1,$2,$3,$4,$5,$6::jsonb,$7::jsonb)",
     )
     .bind(id)
-    .bind(project.id)
+    .bind(project)
     .bind(file)
-    .bind(project.active_version)
+    .bind(parent)
     .bind(job)
     .bind(encode(&snapshot)?)
     .bind(encode(geometry)?)
     .execute(&mut **tx)
     .await?;
-    sqlx::query("UPDATE studio_projects SET active_version=$2,updated_at=now() WHERE id=$1")
-        .bind(project.id)
-        .bind(id)
-        .execute(&mut **tx)
-        .await?;
     Ok(id)
 }
 
-async fn upload_with(
-    State(db): State<PgPool>,
-    h: HeaderMap,
-    Path(project): Path<Uuid>,
+pub(super) async fn decode_upload(
+    h: &HeaderMap,
     bytes: Bytes,
-    staff_upload: bool,
-) -> Result<Response> {
-    origin(&h)?;
-    let (user, kind) = if staff_upload {
-        staff::permission(&db, &h, "studio.review").await?;
-        let user =
-            sqlx::query_scalar("SELECT user_id FROM studio_projects WHERE id=$1 AND state='draft'")
-                .bind(project)
-                .fetch_optional(&db)
-                .await?
-                .ok_or(MISSING)?;
-        (user, "design")
-    } else {
-        (owner(&db, &h).await?, "uploaded")
-    };
-    projects::owned(&db, project, user).await?;
+    model_only: bool,
+) -> Result<(File, Option<geometry::Geometry>)> {
     let name = clean(
         h.get("x-file-name")
             .and_then(|v| v.to_str().ok())
@@ -184,6 +190,9 @@ async fn upload_with(
         .and_then(|v| v.to_str().ok())
         .is_some_and(|declared| declared != mime && declared != "application/octet-stream")
     {
+        return Err(INVALID);
+    }
+    if model_only && mime.starts_with("image/") {
         return Err(INVALID);
     }
     let mut stored = bytes.to_vec();
@@ -213,34 +222,12 @@ async fn upload_with(
         })
         .await
         .map_err(|_| UNAVAILABLE)??;
-    let mut tx = db.begin().await?;
-    cart::lock_account(&mut tx, user).await?;
-    let project = projects::lock(&mut tx, project, user).await?;
-    if !staff_upload {
-        let enabled: bool =
-            sqlx::query_scalar("SELECT enabled AND (uploaded_models OR $1) FROM studio_settings")
-                .bind(geom.1.is_none())
-                .fetch_one(&mut *tx)
-                .await?;
-        if !enabled {
-            return Err(UNAVAILABLE);
-        }
-    }
-    if staff_upload && geom.1.is_none() {
-        return Err(INVALID);
-    }
-    let id = Uuid::new_v4();
-    let file_kind = if geom.1.is_none() { "reference" } else { kind };
     let name = if geom.1.is_some() && mime != "model/gltf-binary" {
         format!("{}.glb", name.rsplit_once('.').unwrap().0)
     } else {
         name
     };
-    store(
-        &mut tx,
-        project.id,
-        id,
-        file_kind,
+    Ok((
         File {
             name,
             mime: if geom.1.is_some() {
@@ -250,9 +237,53 @@ async fn upload_with(
             },
             contents: geom.0,
         },
-    )
-    .await?;
-    let version_id = if let Some(geometry) = geom.1 {
+        geom.1,
+    ))
+}
+
+async fn upload_with(
+    State(db): State<PgPool>,
+    h: HeaderMap,
+    Path(project): Path<Uuid>,
+    bytes: Bytes,
+    staff_upload: bool,
+) -> Result<Response> {
+    origin(&h)?;
+    let (user, kind) = if staff_upload {
+        staff::permission(&db, &h, "studio.review").await?;
+        let user =
+            sqlx::query_scalar("SELECT user_id FROM studio_projects WHERE id=$1 AND state='draft'")
+                .bind(project)
+                .fetch_optional(&db)
+                .await?
+                .ok_or(MISSING)?;
+        (user, "design")
+    } else {
+        (owner(&db, &h).await?, "uploaded")
+    };
+    projects::owned(&db, project, user).await?;
+    let (file, geometry) = decode_upload(&h, bytes, staff_upload).await?;
+    let mut tx = db.begin().await?;
+    cart::lock_account(&mut tx, user).await?;
+    let project = projects::lock(&mut tx, project, user).await?;
+    if !staff_upload {
+        let enabled: bool =
+            sqlx::query_scalar("SELECT enabled AND (uploaded_models OR $1) FROM studio_settings")
+                .bind(geometry.is_none())
+                .fetch_one(&mut *tx)
+                .await?;
+        if !enabled {
+            return Err(UNAVAILABLE);
+        }
+    }
+    let id = Uuid::new_v4();
+    let file_kind = if geometry.is_none() {
+        "reference"
+    } else {
+        kind
+    };
+    store(&mut tx, project.id, id, file_kind, file).await?;
+    let version_id = if let Some(geometry) = geometry {
         Some(
             version(
                 &mut tx,

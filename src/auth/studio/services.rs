@@ -56,7 +56,13 @@ async fn request(
     }
     if let Some(version) = input.source_version {
         let owned: bool = sqlx::query_scalar(
-            "SELECT EXISTS(SELECT 1 FROM studio_versions WHERE id=$1 AND project_id=$2)",
+            "SELECT EXISTS(
+                SELECT 1 FROM studio_versions v JOIN studio_files f ON f.id=v.file_id AND f.project_id=v.project_id
+                WHERE v.id=$1 AND v.project_id=$2 AND (f.kind='uploaded' OR EXISTS (
+                    SELECT 1 FROM studio_versions shared WHERE shared.project_id=v.project_id AND shared.file_id=v.file_id
+                    AND (SELECT decision FROM studio_reviews WHERE version_id=shared.id ORDER BY id DESC LIMIT 1)='approved'
+                ))
+            )",
         )
         .bind(version)
         .bind(project)
@@ -74,10 +80,10 @@ async fn request(
     }
     let id = Uuid::new_v4();
     let saved:Option<Uuid>=sqlx::query_scalar(
-        "INSERT INTO studio_service_requests(id,project_id,kind,version_id,specification)
-         VALUES($1,$2,$3,$4,$5::jsonb)
+        "INSERT INTO studio_service_requests(id,project_id,kind,version_id,specification,designer_source_version_id)
+         VALUES($1,$2,$3,$4,$5::jsonb,$6)
          ON CONFLICT(project_id,kind) WHERE state IN ('requested','assigned','quoted','changes') DO NOTHING RETURNING id",
-    ).bind(id).bind(project).bind(&input.kind).bind(source).bind(encode(&snapshot)?).fetch_optional(&mut *tx).await?;
+    ).bind(id).bind(project).bind(&input.kind).bind(source).bind(encode(&snapshot)?).bind(input.source_version).fetch_optional(&mut *tx).await?;
     let result = if let Some(id) = saved {
         id
     } else if explicit_revision {

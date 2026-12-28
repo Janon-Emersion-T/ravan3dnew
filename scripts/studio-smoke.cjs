@@ -27,12 +27,13 @@ function servicePricing(base_cents,minimum_cents=0) {
     }};
 }
 
-async function call(path, { method = 'GET', body, cookie, status = 200, origin = app.origin, file } = {}) {
+async function call(path, { method = 'GET', body, cookie, status = 200, origin = app.origin, file, revisionNote } = {}) {
     const headers = { Origin: origin };
     if (cookie) headers.Cookie = cookie;
     if (file) {
         headers['X-File-Name'] = file.name;
         headers['Content-Type'] = 'application/octet-stream';
+        if (revisionNote !== undefined) headers['X-Revision-Note'] = Buffer.from(revisionNote).toString('base64');
     } else if (body !== undefined) headers['Content-Type'] = 'application/json';
     const response = await fetch(new URL(path, app), { method, headers,
         body: file?.bytes ?? (body === undefined ? undefined : JSON.stringify(body)) });
@@ -92,7 +93,7 @@ const mesh = Buffer.from([
 ].join('\n'));
 
 
-async function chromium(customer, staff, project, partner, manufacturingOrder, operator, service, paidOrder, subscriber, deliverySources, stockItem, reliefProject, professional) {
+async function chromium(customer, staff, project, partner, manufacturingOrder, operator, service, paidOrder, subscriber, deliverySources, stockItem, reliefProject, professional, designerFixture) {
     const debug = new URL(process.env.STUDIO_SMOKE_BROWSER);
     assert.equal(debug.hostname, '127.0.0.1');
     const opened=await fetch(new URL('/json/new?about:blank',debug),{method:'PUT'});
@@ -149,6 +150,27 @@ async function chromium(customer, staff, project, partner, manufacturingOrder, o
     try {
         await cdp('Network.enable');
         await cdp('Network.setCacheDisabled',{cacheDisabled:true});
+        await setSession(designerFixture.account);
+        await cdp('Page.navigate',{url:app.origin+'/admin/studio/designer/'});
+        await waitFor("[...document.querySelectorAll('#assignments button')].some(button=>button.textContent.includes('Fixture designer workspace'))");
+        await evaluate("[...document.querySelectorAll('#assignments button')].find(button=>button.textContent.includes('Fixture designer workspace')).click()");
+        await waitFor("document.querySelector('#assignment form input[type=file]')");
+        await evaluate(`(()=>{
+            const form=document.querySelector('#assignment form');
+            const transfer=new DataTransfer();
+            transfer.items.add(new File([atob('${mesh.toString('base64')}')],'designer.obj'));
+            form.querySelector('input[type=file]').files=transfer.files;
+            form.querySelector('textarea').value='Browser fixture revision';
+            form.requestSubmit(form.querySelector('button[type=submit]'));
+        })()`);
+        await waitFor("document.querySelector('#assignment').textContent.includes('Browser fixture revision')");
+        for(const [width,height,mobile] of [[1280,900,false],[820,1000,true],[390,844,true]]){
+            await cdp('Emulation.setDeviceMetricsOverride',{width,height,deviceScaleFactor:1,mobile});
+            await waitFor(`document.querySelector('#assignment').textContent.includes('Browser fixture revision') &&
+                document.documentElement.scrollWidth<=${width}`);
+        }
+        await cdp('Emulation.clearDeviceMetricsOverride');
+
         await setSession(customer);
         for (const [source, query] of deliverySources.entries()) {
             if (source === 1) {
@@ -2275,6 +2297,100 @@ async function verifyStaffMfa(staff, buyer) {
     await call('/api/auth/staff/login', { method: 'POST', body: { email: mail, password: buyer.password, code }, status: 401 });
 }
 
+async function assignedDesignerSmoke(customer,staff){
+    const designers=[staffSession(),staffSession()];
+    for(const designer of designers){
+        sql("DELETE FROM user_roles WHERE user_id='"+designer.id+"';"
+            +"INSERT INTO user_roles(user_id,role_id) SELECT '"+designer.id+"',id FROM roles WHERE name='Studio Designer'");
+    }
+    const [first,second]=designers;
+    const root='/api/studio/designer/assignments';
+    const create=async(title)=>(await call('/api/studio/projects',{cookie:customer.cookie,method:'POST',
+        body:{title,method:'upload'}})).result;
+    const {id:project}=await create('Fixture designer access');
+    const path='/api/studio/projects/'+project;
+    const upload=async(name,bytes)=>(await call(path+'/files',{cookie:customer.cookie,method:'PUT',file:{name,bytes}})).result;
+    const source=await upload('explicit-source.obj',mesh);
+    const reference=await upload('shared.png',Buffer.from(logoPng,'base64'));
+    const unrelated=await upload('unrelated.png',Buffer.from(logoPng,'base64'));
+    const {result:request}=await call(path+'/services',{cookie:customer.cookie,method:'POST',
+        body:{kind:'professional',source_version:source.version,reference_id:reference.id,instructions:'Fixture design instructions'}});
+    const endpoint=root+'/'+request.id;
+    const staffProject='/api/admin/studio/projects/'+project;
+    const assign='/api/admin/studio/services/'+request.id+'/assign';
+    const requestAdmin=async()=>(await call(staffProject,{cookie:staff.cookie})).result.requests.find(row=>row.id===request.id);
+    const assignTo=async(staff_id,assignment_token,status=204)=>call(assign,{cookie:staff.cookie,method:'POST',
+        body:{staff_id,assignment_token,note:'Fixture private assignment note'},status});
+    await call(endpoint,{cookie:first.cookie,status:404});
+    await call(endpoint,{cookie:customer.cookie,status:401});
+    await call(staffProject,{cookie:first.cookie,status:401});
+    await call('/api/admin/studio/configuration',{cookie:first.cookie,status:401});
+    await call('/api/admin/studio/finance',{cookie:first.cookie,status:401});
+    await assignTo(first.id,(await requestAdmin()).assignment_token);
+    const details=(await call(endpoint,{cookie:first.cookie})).result;
+    assert.deepEqual(details.requirements,{professional_instructions:'Fixture design instructions'});
+    assert.equal(details.has_source,true);
+    assert.equal(details.has_reference,true);
+    assert.equal(details.private_note,undefined);
+    assert.equal((await call(root,{cookie:first.cookie})).result.items.some(item=>item.id===request.id),true);
+    assert.equal((await call(root,{cookie:second.cookie})).result.items.some(item=>item.id===request.id),false);
+    await call(endpoint,{cookie:second.cookie,status:404});
+    await call(endpoint+'/assets/source',{cookie:second.cookie,status:404});
+    await call(endpoint+'/assets/'+unrelated.id,{cookie:first.cookie,status:404});
+    assert.equal((await call(endpoint+'/assets/source',{cookie:first.cookie})).headers.get('content-type'),'model/gltf-binary');
+    assert.equal((await call(endpoint+'/assets/reference',{cookie:first.cookie})).headers.get('content-type'),'image/png');
+    const revision=(actor,token,previous,status=200,bytes=mesh,final=false)=>{
+        const query=new URLSearchParams({assignment_token:token,final_candidate:String(final)});
+        if(previous)query.set('previous',previous);
+        return call(endpoint+'/revisions?'+query,{cookie:actor.cookie,method:'PUT',status,revisionNote:'Fixture revision',
+            file:{name:'revision.obj',bytes}});
+    };
+    await revision(second,details.assignment_token,null,404);
+    await revision(first,details.assignment_token,null,422,Buffer.from('invalid OBJ'));
+    const {result:initial}=await revision(first,details.assignment_token,null);
+    await revision(first,details.assignment_token,null,409);
+    assert.equal((await call(path,{cookie:customer.cookie})).result.active_version,source.version);
+    const decisions='/api/studio/services/'+request.id+'/design-revisions/';
+    await call(decisions+initial.id+'/decision',{cookie:customer.cookie,method:'POST',status:204,
+        body:{decision:'changes',feedback:'Change dimensions.'}});
+    assert.equal((await call(endpoint,{cookie:first.cookie})).result.revisions[0].feedback,'Change dimensions.');
+    const compete=staff_id=>fetch(new URL(assign,app),{method:'POST',
+        headers:{Cookie:staff.cookie,Origin:app.origin,'Content-Type':'application/json'},
+        body:JSON.stringify({staff_id,assignment_token:details.assignment_token,note:''})});
+    const both=await Promise.all([compete(second.id),compete(null)]);
+    assert.deepEqual(both.map(result=>result.status).sort(),[204,409]);
+    const successor=await requestAdmin();
+    if(!successor.assigned_to)await assignTo(second.id,successor.assignment_token);
+    const next=(await call(endpoint,{cookie:second.cookie})).result;
+    await call(endpoint,{cookie:first.cookie,status:404});
+    await call(endpoint+'/assets/'+initial.id,{cookie:first.cookie,status:404});
+    await revision(first,details.assignment_token,initial.id,404);
+    await revision(second,details.assignment_token,initial.id,409);
+    const {result:final}=await revision(second,next.assignment_token,initial.id,200,mesh,true);
+    const finalDetails=(await call(endpoint,{cookie:second.cookie})).result;
+    const version=finalDetails.revisions[0].version_id;
+    await call(decisions+final.id+'/decision',{cookie:customer.cookie,method:'POST',status:404,
+        body:{decision:'approved',feedback:''}});
+    await call(staffProject+'/versions/'+version+'/review',{cookie:staff.cookie,method:'POST',status:204,
+        body:{decision:'approved',note:'Fixture fabrication review'}});
+    await call(decisions+final.id+'/decision',{cookie:customer.cookie,method:'POST',status:204,
+        body:{decision:'approved',feedback:''}});
+    await assignTo(null,next.assignment_token);
+    await call(endpoint+'/assets/reference',{cookie:second.cookie,status:404});
+    await revision(second,next.assignment_token,final.id,404);
+    await call('/api/admin/studio/services/'+request.id+'/design-completion',{cookie:staff.cookie,method:'POST',status:204,
+        body:{revision:final.id}});
+    console.log('Assigned designer smoke passed for scoped assets, uploads, stale assignments, and review.');
+    if(process.env.STUDIO_SMOKE_BROWSER){
+        const browser=await create('Fixture designer workspace');
+        const {result:service}=await call('/api/studio/projects/'+browser.id+'/services',{cookie:customer.cookie,method:'POST',
+            body:{kind:'professional'}});
+        await call('/api/admin/studio/services/'+service.id+'/assign',{cookie:staff.cookie,method:'POST',status:204,
+            body:{staff_id:second.id,note:''}});
+        return {account:second};
+    }
+}
+
 async function main() {
     await call('/api/ready', { status: 204 });
     await call('/studio/');
@@ -2595,6 +2711,7 @@ async function main() {
         body:{staff_id:staff.id,note:'Fixture assignment'}});
     await studioServiceSales(customer,stranger,staff,professional.id,created.id,upload.version,upload.id,product,stockItem);
     await designRevisionsSmoke();
+    const designerFixture=await assignedDesignerSmoke(customer,staff);
     await membershipSmoke(customer,stranger,staff,product);
     await subscriptionSmoke(stranger,staff,customer);
     await assistantSettingsSmoke(customer,staff);
@@ -2644,7 +2761,7 @@ async function main() {
         await call('/api/admin/customization/requests/'+customer.id+'/'+browserQuote,{cookie:admin,method:'POST',status:204,
             body:{quoted_cents:10000,note:'Fixture saved offer',validity_days:14}});
         await chromium(customer, staff, created.id, partner, manufacturingOrder, portalRun?.operator, request.id, customOrder.id, stranger,
-            [{customization:browserQuote},{manufacturing:shippingQuote.id}],stockItem,reliefProject,professional.id);
+            [{customization:browserQuote},{manufacturing:shippingQuote.id}],stockItem,reliefProject,professional.id,designerFixture);
     }
     if(portalRun)await quotedReassignmentSmoke(customer,staff,portalRun,order.id,otherPartner);
     const beforeBranch=(await call(path,{cookie})).result;

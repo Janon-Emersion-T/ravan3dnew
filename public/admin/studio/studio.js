@@ -190,8 +190,8 @@ async function openProject(item){
         if(req.quote)block.append(node('p',money(req.quote.amount_cents)+' · '+req.quote.note));
         if(req.kind==='professional'&&['requested','assigned','changes','quoted','accepted'].includes(req.state))block.append(quickForm([
             ['staff_id','text'],['note','textarea'],
-        ],async body=>{await api(root+'/services/'+req.id+'/assign',{method:'POST',body});await refreshProject();},
-        'Assign designer and save internal note',{staff_id:req.assigned_to,note:req.private_note}));
+        ],async body=>{await api(root+'/services/'+req.id+'/assign',{method:'POST',body:{...body,note:body.note??'',assignment_token:req.assignment_token}});await refreshProject();},
+        'Save designer assignment (leave ID blank to revoke)',{staff_id:req.assigned_to,note:req.private_note}));
         if(['requested','assigned','changes','quoted'].includes(req.state)&&req.kind==='professional'){
             let designPricing;
             const designForm=quickForm([

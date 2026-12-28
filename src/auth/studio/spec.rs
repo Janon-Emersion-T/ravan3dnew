@@ -33,6 +33,20 @@ const NUMBERS: &[&str] = &[
     "budget_cents",
 ];
 
+pub(super) fn designer_requirements(value: &Value) -> Value {
+    let fields = TEXT
+        .iter()
+        .chain(NUMBERS)
+        .copied()
+        .filter(|key| *key != "budget_cents")
+        .chain(["professional_instructions"]);
+    Value::Object(
+        fields
+            .filter_map(|key| value.get(key).map(|v| (key.to_owned(), v.clone())))
+            .collect(),
+    )
+}
+
 pub(super) fn validate(value: Value) -> Result<Value> {
     let object = value.as_object().ok_or_else(bad)?;
     let mut normalized = serde_json::Map::new();

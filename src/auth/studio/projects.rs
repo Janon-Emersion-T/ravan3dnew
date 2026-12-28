@@ -207,6 +207,7 @@ pub(super) async fn detail(
                        s.specification->>'professional_instructions' AS professional_instructions,
                        s.specification->>'professional_reference_id' AS professional_reference_id,
                        CASE WHEN $2::uuid IS NULL THEN s.assigned_to END AS assigned_to,
+                       CASE WHEN $2::uuid IS NULL THEN s.assignment_token END AS assignment_token,
                        CASE WHEN $2::uuid IS NULL THEN s.private_note END AS private_note,
                        (SELECT jsonb_build_object(
                     'id',q.id,'amount_cents',q.amount_cents,'note',q.note,'expires_at',q.expires_at,

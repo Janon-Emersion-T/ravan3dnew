@@ -1019,6 +1019,10 @@ function professionalRevisions(request,project){
                 const [label,feedback]=input('Revision feedback','textarea',{maxLength:1200,rows:3});
                 const approve=node('button',revision.final_candidate?'Approve final design':'Approve revision');
                 approve.value='approved';
+                if(revision.final_candidate&&revision.model_review!=='approved'){
+                    approve.disabled=true;
+                    row.append(node('p','Final approval is available after staff reviews the model.'));
+                }
                 const change=node('button','Request revision changes');
                 change.value='changes';
                 const reject=node('button','Reject revision');
@@ -1050,7 +1054,36 @@ function services(project){
     const actions=[];
     for(const [kind,title] of Object.entries(requestTypes)){
         if ((kind==='professional'&&!config.professional)||(kind==='manufacturing'&&!project.active_version)||project.state!=='draft') continue;
-        actions.push(button(title,async()=>{await api(path(project.id,'/services'),{method:'POST',body:{kind}});await refresh();}));
+        if(kind==='professional'){
+            const panel=node('details');
+            panel.append(node('summary',title));
+            const form=node('form');
+            const [sourceLabel,source]=input('Source model to share','select');
+            source.add(new Option('No source model',''));
+            for(const version of project.versions.filter(item=>item.can_preview)){
+                source.add(new Option(versionLabel(project,version),version.id));
+            }
+            const [referenceLabel,reference]=input('Reference image to share','select');
+            reference.add(new Option('No reference image',''));
+            for(const image of project.files.filter(item=>item.kind==='reference')){
+                reference.add(new Option(image.name,image.id));
+            }
+            const [instructionsLabel,instructions]=input('Design instructions','textarea',{maxLength:1000,rows:3});
+            const submit=node('button',title);
+            submit.type='submit';
+            form.append(sourceLabel,referenceLabel,instructionsLabel,submit);
+            formAction(form,async()=>{
+                await api(path(project.id,'/services'),{method:'POST',body:{
+                    kind,source_version:source.value||null,reference_id:reference.value||null,
+                    instructions:instructions.value.trim()||null,
+                }});
+                await refresh();
+            });
+            panel.append(form);
+            actions.push(panel);
+        }else{
+            actions.push(button(title,async()=>{await api(path(project.id,'/services'),{method:'POST',body:{kind}});await refresh();}));
+        }
     }
     $('service-actions').replaceChildren(...actions);
     const rows=project.requests.map(request=>{

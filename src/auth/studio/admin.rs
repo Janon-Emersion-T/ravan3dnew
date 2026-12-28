@@ -541,7 +541,8 @@ async fn review(
 
 #[derive(Deserialize)]
 struct Assignment {
-    staff_id: Uuid,
+    staff_id: Option<Uuid>,
+    assignment_token: Option<Uuid>,
     note: String,
 }
 async fn assign(
@@ -554,32 +555,46 @@ async fn assign(
     let actor = staff::permission(&db, &h, "studio.review").await?;
     let note = clean(&input.note, 2400, true)?;
     let mut tx = db.begin().await?;
-    let row:Option<(Uuid,Uuid)>=sqlx::query_as(
+    let row:Option<(Uuid,Uuid,Uuid)>=sqlx::query_as(
         "UPDATE studio_service_requests r SET assigned_to=$2,private_note=$3,
-           state=CASE WHEN r.state='requested' THEN 'assigned' ELSE r.state END
+           assignment_token=gen_random_uuid(),
+           state=CASE WHEN r.state='requested' AND $2::uuid IS NOT NULL THEN 'assigned' ELSE r.state END
          FROM studio_projects p WHERE r.id=$1 AND p.id=r.project_id AND p.state='draft'
            AND r.kind='professional' AND r.state IN ('requested','assigned','changes','quoted','accepted')
+           AND (r.assignment_token=$4 OR ($4::uuid IS NULL AND r.assigned_to IS NULL AND $2 IS NOT NULL))
            AND NOT EXISTS (SELECT 1 FROM studio_design_completions c WHERE c.request_id=r.id)
-           AND EXISTS(SELECT 1 FROM users u JOIN user_roles ur ON ur.user_id=u.id JOIN roles roles ON roles.id=ur.role_id
+           AND ($2 IS NULL OR EXISTS(SELECT 1 FROM users u JOIN user_roles ur ON ur.user_id=u.id JOIN roles roles ON roles.id=ur.role_id
                      JOIN role_permissions rp ON rp.role_id=roles.id JOIN permissions perm ON perm.id=rp.permission_id
-                     WHERE u.id=$2 AND roles.is_staff AND u.status='active' AND perm.name='studio.review')
-         RETURNING p.id,p.user_id",
-    ).bind(id).bind(input.staff_id).bind(note).fetch_optional(&mut *tx).await?;
-    let (project, user) = row.ok_or(CHANGED)?;
+                     WHERE u.id=$2 AND roles.is_staff AND u.status='active' AND u.email_verified_at IS NOT NULL AND perm.name=$5))
+         RETURNING p.id,p.user_id,r.assignment_token",
+    ).bind(id).bind(input.staff_id).bind(note).bind(input.assignment_token)
+        .bind(design_revisions::DESIGNER).fetch_optional(&mut *tx).await?;
+    let (project, user, assignment_token) = row.ok_or(CHANGED)?;
+    let (event, message) = if input.staff_id.is_some() {
+        (
+            "designer_assigned",
+            "A designer has been assigned to your design request.",
+        )
+    } else {
+        (
+            "designer_unassigned",
+            "Your design request is waiting for a designer assignment.",
+        )
+    };
     notify(
         &mut tx,
         user,
         project,
-        "designer_assigned",
-        &format!("assign:{id}:{}", input.staff_id),
-        "A staff member was assigned to your design request.",
+        event,
+        &format!("assign:{id}:{assignment_token}"),
+        message,
     )
     .await?;
     audit(
         &mut tx,
         actor,
         "studio.service.assign",
-        json!({"id":id,"assigned_to":input.staff_id}),
+        json!({"id":id,"assigned_to":input.staff_id,"assignment_token":assignment_token}),
     )
     .await?;
     tx.commit().await?;

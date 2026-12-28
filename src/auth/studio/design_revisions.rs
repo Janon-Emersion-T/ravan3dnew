@@ -1,8 +1,16 @@
 use super::*;
-use axum::extract::Path;
+use axum::{
+    body::Bytes,
+    extract::{DefaultBodyLimit, Path, Query},
+    routing::put,
+};
+use base64::{Engine, engine::general_purpose::STANDARD};
+
+pub(super) const DESIGNER: &str = "studio.design.assigned";
 
 const REVISION_FIELDS: &str = "SELECT coalesce(jsonb_agg(t ORDER BY t.number DESC),'[]')::text FROM (
-    SELECT d.id,d.number,d.version_id,d.note,d.final_candidate,d.created_at,a.decision,a.feedback,a.decided_at
+    SELECT d.id,d.number,d.version_id,d.note,d.final_candidate,d.created_at,a.decision,a.feedback,a.decided_at,
+        (SELECT decision FROM studio_reviews WHERE version_id=d.version_id ORDER BY id DESC LIMIT 1) AS model_review
     FROM studio_design_revisions d LEFT JOIN studio_design_revision_decisions a ON a.revision_id=d.id
     WHERE d.request_id=$1 ORDER BY d.number DESC LIMIT 50) t";
 
@@ -101,17 +109,7 @@ async fn publish(
             "Assign a designer before sharing a revision",
         ));
     }
-    let previous = latest(&mut tx, request).await?;
-    if previous.map(|(id, _)| id) != input.previous {
-        return Err(CHANGED);
-    }
-    let completed:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM studio_design_completions WHERE request_id=$1)
-        OR EXISTS(SELECT 1 FROM studio_design_revisions r JOIN studio_design_revision_decisions d ON d.revision_id=r.id
-             WHERE r.request_id=$1 AND r.final_candidate AND d.decision='approved')")
-        .bind(request).fetch_one(&mut *tx).await?;
-    if completed {
-        return Err(CHANGED);
-    }
+    let number = next_number(&mut tx, request, input.previous).await?;
     let geometry:bool=sqlx::query_scalar(
         "SELECT EXISTS(SELECT 1 FROM studio_versions v JOIN studio_files f ON f.project_id=v.project_id AND f.id=v.file_id
             WHERE v.project_id=$1 AND v.id=$2 AND v.geometry IS NOT NULL AND f.mime='model/gltf-binary')",
@@ -122,6 +120,31 @@ async fn publish(
     if input.final_candidate {
         processing::approved_version(&mut tx, e.project_id, input.version).await?;
     }
+    let result = record_revision(
+        &mut tx,
+        request,
+        &e,
+        actor,
+        number,
+        Publish { note, ..input },
+    )
+    .await?;
+    tx.commit().await?;
+    Ok(result)
+}
+
+async fn next_number(tx: &mut Tx<'_>, request: Uuid, expected: Option<Uuid>) -> Result<i32> {
+    let previous = latest(tx, request).await?;
+    if previous.map(|(id, _)| id) != expected {
+        return Err(CHANGED);
+    }
+    let completed:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM studio_design_completions WHERE request_id=$1)
+        OR EXISTS(SELECT 1 FROM studio_design_revisions r JOIN studio_design_revision_decisions d ON d.revision_id=r.id
+             WHERE r.request_id=$1 AND r.final_candidate AND d.decision='approved')")
+        .bind(request).fetch_one(&mut **tx).await?;
+    if completed {
+        return Err(CHANGED);
+    }
     let number = previous.map_or(1, |(_, number)| number + 1);
     if number > 50 {
         return Err(Error(
@@ -129,20 +152,31 @@ async fn publish(
             "The professional request reached its revision limit",
         ));
     }
+    Ok(number)
+}
+
+async fn record_revision(
+    tx: &mut Tx<'_>,
+    request: Uuid,
+    e: &Engagement,
+    actor: Uuid,
+    number: i32,
+    input: Publish,
+) -> Result<Response> {
     let id = Uuid::new_v4();
     sqlx::query("INSERT INTO studio_design_revisions(id,request_id,project_id,version_id,number,note,final_candidate,published_by)
                  VALUES($1,$2,$3,$4,$5,$6,$7,$8)")
-        .bind(id).bind(request).bind(e.project_id).bind(input.version).bind(number).bind(note)
-        .bind(input.final_candidate).bind(actor).execute(&mut *tx).await?;
+        .bind(id).bind(request).bind(e.project_id).bind(input.version).bind(number).bind(input.note)
+        .bind(input.final_candidate).bind(actor).execute(&mut **tx).await?;
     audit(
-        &mut tx,
+        tx,
         actor,
         "studio.design.revision",
         json!({"request":request,"revision":id,"version":input.version}),
     )
     .await?;
     notify(
-        &mut tx,
+        tx,
         e.user_id,
         e.project_id,
         "design_revision",
@@ -150,7 +184,6 @@ async fn publish(
         "A professional design revision is ready to preview.",
     )
     .await?;
-    tx.commit().await?;
     Ok(private(json!({"id":id,"number":number})))
 }
 
@@ -350,8 +383,211 @@ async fn manufacture(
     Ok(private(json!({"id":id})))
 }
 
+#[derive(Deserialize)]
+struct AssignmentPage {
+    page: Option<i32>,
+}
+
+async fn assigned_list(
+    State(db): State<PgPool>,
+    h: HeaderMap,
+    Query(query): Query<AssignmentPage>,
+) -> Result<Response> {
+    let actor = staff::permission(&db, &h, DESIGNER).await?;
+    let page = query.page.unwrap_or(1);
+    if !(1..=100).contains(&page) {
+        return Err(bad());
+    }
+    let rows: Value = sqlx::query_scalar(
+        "SELECT coalesce(jsonb_agg(t),'[]') FROM (
+            SELECT r.id,r.state,p.title,c.request_id IS NOT NULL AS completed
+            FROM studio_service_requests r JOIN studio_projects p ON p.id=r.project_id
+            LEFT JOIN studio_design_completions c ON c.request_id=r.id
+            WHERE r.assigned_to=$1 AND r.kind='professional' AND r.state<>'declined' AND p.state='draft'
+            ORDER BY r.created_at DESC,r.id LIMIT 26 OFFSET $2) t",
+    ).bind(actor).bind((page-1)*25).fetch_one(&db).await?;
+    let mut items = rows.as_array().cloned().ok_or(UNAVAILABLE)?;
+    let more = items.len() > 25;
+    items.truncate(25);
+    Ok(private(json!({"items":items,"has_more":more&&page<100})))
+}
+
+#[derive(sqlx::FromRow)]
+struct Assigned {
+    project_id: Uuid,
+    user_id: Uuid,
+    assignment_token: Uuid,
+    designer_source_version_id: Option<Uuid>,
+    specification: Value,
+    title: String,
+    state: String,
+    completed: bool,
+}
+
+async fn assigned(tx: &mut Tx<'_>, actor: Uuid, request: Uuid) -> Result<Assigned> {
+    sqlx::query_as(
+        "SELECT r.project_id,p.user_id,r.assignment_token,r.designer_source_version_id,r.specification,p.title,r.state,
+            EXISTS(SELECT 1 FROM studio_design_completions WHERE request_id=r.id) AS completed
+         FROM studio_service_requests r JOIN studio_projects p ON p.id=r.project_id
+         WHERE r.id=$1 AND r.assigned_to=$2 AND r.kind='professional' AND r.state<>'declined' AND p.state='draft'
+         FOR UPDATE OF r,p",
+    ).bind(request).bind(actor).fetch_optional(&mut **tx).await?.ok_or(MISSING)
+}
+
+async fn assigned_detail(
+    State(db): State<PgPool>,
+    h: HeaderMap,
+    Path(request): Path<Uuid>,
+) -> Result<Response> {
+    let actor = staff::permission(&db, &h, DESIGNER).await?;
+    let mut tx = db.begin().await?;
+    let a = assigned(&mut tx, actor, request).await?;
+    let raw: String = sqlx::query_scalar(REVISION_FIELDS)
+        .bind(request)
+        .fetch_one(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    Ok(private(
+        json!({"title":a.title,"state":a.state,"assignment_token":a.assignment_token,
+        "requirements":spec::designer_requirements(&a.specification),"revisions":parse(&raw)?,"completed":a.completed,
+        "has_reference":a.specification["professional_reference_id"].is_string(),
+        "has_source":a.designer_source_version_id.is_some()}),
+    ))
+}
+
+async fn assigned_asset(
+    State(db): State<PgPool>,
+    h: HeaderMap,
+    Path((request, asset)): Path<(Uuid, String)>,
+) -> Result<Response> {
+    let actor = staff::permission(&db, &h, DESIGNER).await?;
+    let (name,mime,contents):(String,String,Vec<u8>) = sqlx::query_as(
+        "SELECT f.name,f.mime,f.contents
+         FROM studio_service_requests r JOIN studio_projects p ON p.id=r.project_id
+         JOIN studio_files f ON f.project_id=p.id
+         WHERE r.id=$1 AND r.assigned_to=$2 AND r.kind='professional' AND r.state<>'declined' AND p.state='draft'
+         AND (
+             ($3='reference' AND f.kind='reference' AND f.id::text=r.specification->>'professional_reference_id')
+             OR (f.mime='model/gltf-binary' AND EXISTS(
+                 SELECT 1 FROM studio_versions v WHERE v.project_id=p.id AND v.file_id=f.id
+                 AND (($3='source' AND v.id=r.designer_source_version_id)
+                      OR EXISTS(SELECT 1 FROM studio_design_revisions d
+                                WHERE d.request_id=r.id AND d.id::text=$3 AND d.version_id=v.id))
+             ))
+         )",
+    ).bind(request).bind(actor).bind(asset).fetch_optional(&db).await?.ok_or(MISSING)?;
+    Ok((
+        [
+            ("cache-control", "private, no-store".to_owned()),
+            ("content-type", mime),
+            (
+                "content-disposition",
+                format!("attachment; filename=\"{name}\""),
+            ),
+            ("x-content-type-options", "nosniff".to_owned()),
+        ],
+        contents,
+    )
+        .into_response())
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DesignerUpload {
+    assignment_token: Uuid,
+    previous: Option<Uuid>,
+    final_candidate: bool,
+}
+
+async fn assigned_upload(
+    State(db): State<PgPool>,
+    h: HeaderMap,
+    Path(request): Path<Uuid>,
+    Query(input): Query<DesignerUpload>,
+    bytes: Bytes,
+) -> Result<Response> {
+    origin(&h)?;
+    let actor = staff::permission(&db, &h, DESIGNER).await?;
+    let encoded = h
+        .get("x-revision-note")
+        .and_then(|value| value.to_str().ok())
+        .filter(|value| value.len() <= 1600)
+        .ok_or_else(bad)?;
+    let decoded = STANDARD.decode(encoded).map_err(|_| bad())?;
+    let note = addresses::clean(
+        std::str::from_utf8(&decoded).map_err(|_| bad())?,
+        1200,
+        false,
+    )?;
+    let user:Uuid = sqlx::query_scalar(
+        "SELECT p.user_id FROM studio_service_requests r JOIN studio_projects p ON p.id=r.project_id
+         WHERE r.id=$1 AND r.assigned_to=$2 AND r.kind='professional' AND r.state<>'declined' AND p.state='draft'",
+    ).bind(request).bind(actor).fetch_optional(&db).await?.ok_or(MISSING)?;
+    let (file, geometry) = files::decode_upload(&h, bytes, true).await?;
+    let geometry = geometry.ok_or_else(bad)?;
+    let mut tx = db.begin().await?;
+    cart::lock_account(&mut tx, user).await?;
+    let a = assigned(&mut tx, actor, request).await?;
+    if a.assignment_token != input.assignment_token {
+        return Err(CHANGED);
+    }
+    let number = next_number(&mut tx, request, input.previous).await?;
+    let parent: Option<Uuid> = if let Some(previous) = input.previous {
+        Some(
+            sqlx::query_scalar(
+                "SELECT version_id FROM studio_design_revisions WHERE id=$1 AND request_id=$2",
+            )
+            .bind(previous)
+            .bind(request)
+            .fetch_one(&mut *tx)
+            .await?,
+        )
+    } else {
+        a.designer_source_version_id
+    };
+    let id = Uuid::new_v4();
+    files::store(&mut tx, a.project_id, id, "design", file).await?;
+    let version = files::detached_version(
+        &mut tx,
+        a.project_id,
+        parent,
+        id,
+        None,
+        json!({"specification":a.specification,"operation":"professional_revision"}),
+        &geometry,
+    )
+    .await?;
+    let e = Engagement {
+        project_id: a.project_id,
+        user_id: a.user_id,
+        assigned_to: Some(actor),
+    };
+    let publish = Publish {
+        previous: input.previous,
+        version,
+        note,
+        final_candidate: input.final_candidate,
+    };
+    let result = record_revision(&mut tx, request, &e, actor, number, publish).await?;
+    tx.commit().await?;
+    Ok(result)
+}
+
 pub(super) fn routes() -> Router<PgPool> {
     Router::new()
+        .route("/api/studio/designer/assignments", get(assigned_list))
+        .route(
+            "/api/studio/designer/assignments/{id}",
+            get(assigned_detail),
+        )
+        .route(
+            "/api/studio/designer/assignments/{id}/assets/{asset}",
+            get(assigned_asset),
+        )
+        .route(
+            "/api/studio/designer/assignments/{id}/revisions",
+            put(assigned_upload).layer(DefaultBodyLimit::max(files::MAX_MODEL)),
+        )
         .route(
             "/api/studio/services/{id}/design-revisions",
             get(customer_list),

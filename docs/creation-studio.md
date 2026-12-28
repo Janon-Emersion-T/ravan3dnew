@@ -140,7 +140,9 @@ Use PostgreSQL 15 or newer and a disposable PostgreSQL database for tests. Studi
 
 Staff with Studio review permission can assign a designer and publish a numbered revision from an uploaded project version. Customers can privately preview the shared model, compare it with the previous revision, and approve, reject with reasons, or request changes. Decisions apply to the latest revision and are recorded once. A final candidate requires an approved geometry review, customer approval, and a separate staff completion action. Published versions are retained. A completed design can create a manufacturing request tied to its approved version, with duplicate conversion requests returning the existing request.
 
-An assigned designer still needs Studio review permission. Dedicated designer access, included revision allowances, and a dedicated digital licensing conversion remain open.
+Invite designers using the **Studio Designer** staff role. They sign in through the assigned-design link on the staff login page and work at `/admin/studio/designer/`. The role grants only `studio.design.assigned`. Studio reviewers manage assignments from the project request, including revocation by clearing the designer ID. Assignment changes replace the form's concurrency token and immediately block subsequent request, download, and upload calls by the former assignee.
+
+Customers choose which source model and reference image to share at intake. Existing requests without an explicit source-sharing record grant no designer access to the source model. Designers can download shared source and reference assets, read design requirements and feedback, and upload a numbered private revision. Uploads use the existing model validation and storage limits and leave the customer's active version in place. A final candidate still needs staff geometry approval before the customer can approve it. Included and additional revision allowances and dedicated digital licensing conversion remain open.
 
 ## Scope boundaries
 
