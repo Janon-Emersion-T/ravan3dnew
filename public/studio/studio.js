@@ -401,6 +401,12 @@ function versions(project){
             await preview(path(project.id,'/files/'+version.file_id),
                 'Visual preview. Review the version status for manufacturing approval.',version.id);
         }));
+        if(version.can_preview&&version.geometry&&project.state==='draft') entry.append(button('Start a branch',async()=>{
+            if(editDirty)throw new Error('Save the specification before starting a branch.');
+            await api(path(project.id,'/versions/'+version.id+'/branch'),{method:'POST',body:{revision:project.revision}});
+            await refresh();
+            show('Branch created from '+versionLabel(project,version)+'.');
+        }));
         if(!active&&project.state==='draft') entry.append(button('Restore specification and version',async()=>{
             await api(path(project.id,'/versions/'+version.id+'/restore'),{method:'POST'});
             editDirty=false;await refresh();

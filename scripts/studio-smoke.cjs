@@ -1554,6 +1554,32 @@ async function main() {
     await call('/api/studio/notifications', { cookie });
     if (process.env.STUDIO_SMOKE_BROWSER) await chromium(customer, staff, created.id, partner, manufacturingOrder, portalRun?.operator, request.id);
     if(portalRun)await quotedReassignmentSmoke(customer,staff,portalRun,order.id,otherPartner);
+    const beforeBranch=(await call(path,{cookie})).result;
+    const branchUrl=path+'/versions/'+upload.version+'/branch';
+    const branchBody={revision:beforeBranch.revision};
+    await call(branchUrl,{cookie:stranger.cookie,method:'POST',status:404,body:branchBody});
+    const sendBranch=()=>fetch(new URL(branchUrl,app),{method:'POST',
+        headers:{Origin:app.origin,Cookie:cookie,'Content-Type':'application/json'},body:JSON.stringify(branchBody)});
+    const attempts=await Promise.all([sendBranch(),sendBranch()]);
+    assert.deepEqual(attempts.map(response=>response.status).sort(),[200,409]);
+    const saved=(await attempts.find(response=>response.ok).json()).version;
+    assert.ok(saved,'One concurrent branch should succeed');
+    const branched=(await call(path,{cookie})).result;
+    const baseline=beforeBranch.versions.find(version=>version.id===upload.version);
+    const copy=branched.versions.find(version=>version.id===saved);
+    assert.equal(branched.revision,beforeBranch.revision+1);
+    assert.equal(branched.active_version,saved);
+    assert.equal(branched.versions.length,beforeBranch.versions.length+1);
+    assert.equal(copy.parent_id,baseline.id);
+    assert.equal(copy.file_id,baseline.file_id);
+    assert.equal(copy.review,null);
+    assert.equal(copy.can_preview,true);
+    assert.deepEqual(copy.geometry,baseline.geometry);
+    assert.deepEqual(branched.specification,baseline.snapshot.specification??baseline.snapshot);
+    await call(path+'/versions/'+baseline.id+'/restore',{cookie,method:'POST',status:204});
+    await call(path+'/versions/'+saved,{cookie,method:'DELETE',status:204});
+    await call(path+'/files/'+baseline.file_id,{cookie});
+    console.log('Studio branching smoke passed for concurrent revisions, private access, shared geometry and independent review.');
     console.log('Studio HTTP smoke passed with local fixtures. Project ' + created.id);
 }
 main().catch(error => { console.error(error.message); process.exitCode = 1; });

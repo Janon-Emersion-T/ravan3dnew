@@ -181,7 +181,9 @@ pub(super) async fn detail(
                         WHERE o.version_id=x.id AND o.project_id=p.id
                           AND (SELECT decision FROM studio_reviews WHERE version_id=x.id ORDER BY id DESC LIMIT 1)='approved') AS conversion_mime,
                        (f.kind='uploaded' OR $2::uuid IS NULL OR EXISTS(
-                           SELECT 1 FROM studio_reviews r WHERE r.id=(SELECT max(id) FROM studio_reviews WHERE version_id=x.id)
+                           SELECT 1 FROM studio_versions shared JOIN studio_reviews r
+                             ON r.id=(SELECT max(id) FROM studio_reviews WHERE version_id=shared.id)
+                           WHERE shared.project_id=x.project_id AND shared.file_id=x.file_id
                              AND r.decision='approved')) AS can_preview
                 FROM studio_versions x JOIN studio_files f ON f.id=x.file_id WHERE x.project_id=p.id) v),'[]'),
             'requests',coalesce((SELECT jsonb_agg(r ORDER BY r.created_at DESC) FROM (

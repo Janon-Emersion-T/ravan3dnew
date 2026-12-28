@@ -56,7 +56,7 @@ Print format conversion accepts STL and standalone 3MF with a longest side of 1 
 
 Smart UV unwraps an approved model with up to 80,000 triangles. Customers can choose whether Tripo should bake the model's existing textures onto the new UV layout. Studio checks that the returned model has finite texture coordinates for each vertex, then sends the new version for review. [Tripo Smart UV](https://developers.tripo3d.ai/en/docs/mesh-uv)
 
-A model version shows its source version. Use **Compare models** to view any two versions you can preview and choose a baseline. The paired viewers frame each model independently and offer shared orientation controls. The comparison table gives actual stored dimensions, triangle counts, area, volume estimates and mesh checks. Measurements show their recorded units, with numeric differences available where the units match.
+A model version shows its source version. **Start a branch** creates a new current version using the selected model and its saved specification. The branch shares the private model file and goes through its own review before manufacturing or digital sale. Use **Compare models** to view any two versions you can preview and choose a baseline. The paired viewers frame each model independently and offer shared orientation controls. The comparison table gives actual stored dimensions, triangle counts, area, volume estimates and mesh checks. Measurements show their recorded units, with numeric differences available where the units match.
 
 ## Allowances and recovery
 

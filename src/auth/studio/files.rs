@@ -407,6 +407,47 @@ async fn restore(
 }
 
 #[derive(Deserialize)]
+struct Branch {
+    revision: i64,
+}
+
+async fn branch(
+    State(db): State<PgPool>,
+    h: HeaderMap,
+    Path((project, id)): Path<(Uuid, Uuid)>,
+    Json(input): Json<Branch>,
+) -> Result<Response> {
+    origin(&h)?;
+    let user = owner(&db, &h).await?;
+    let mut tx = db.begin().await?;
+    let mut p = projects::lock(&mut tx, project, user).await?;
+    if p.revision != input.revision {
+        return Err(CHANGED);
+    }
+    let (file, snapshot, geometry): (Uuid, String, String) = sqlx::query_as(
+        "SELECT f.id,coalesce(v.snapshot->'specification',v.snapshot)::text,v.geometry::text
+         FROM studio_versions v JOIN studio_files f ON f.id=v.file_id AND f.project_id=v.project_id
+         WHERE v.project_id=$1 AND v.id=$2 AND v.geometry IS NOT NULL
+           AND (f.kind='uploaded' OR EXISTS (
+              SELECT 1 FROM studio_versions shared JOIN studio_reviews r
+                ON r.id=(SELECT max(id) FROM studio_reviews WHERE version_id=shared.id)
+              WHERE shared.project_id=v.project_id AND shared.file_id=f.id AND r.decision='approved'))",
+    ).bind(project).bind(id).fetch_optional(&mut *tx).await?.ok_or(MISSING)?;
+    let geometry = serde_json::from_str(&geometry).map_err(|_| UNAVAILABLE)?;
+    p.active_version = Some(id);
+    let branched = version(&mut tx, &p, file, None, parse(&snapshot)?, &geometry).await?;
+    sqlx::query(
+        "UPDATE studio_projects SET specification=$2::jsonb,revision=revision+1 WHERE id=$1",
+    )
+    .bind(project)
+    .bind(snapshot)
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(private(json!({"version":branched})))
+}
+
+#[derive(Deserialize)]
 struct Scale {
     width_mm: i32,
     height_mm: i32,
@@ -541,6 +582,10 @@ pub(super) fn routes() -> Router<PgPool> {
         .route(
             "/api/studio/projects/{project}/versions/{id}/restore",
             post(restore),
+        )
+        .route(
+            "/api/studio/projects/{project}/versions/{id}/branch",
+            post(branch),
         )
         .route(
             "/api/studio/projects/{project}/versions/{id}/resize",
