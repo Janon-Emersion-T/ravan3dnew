@@ -56,6 +56,8 @@ Print format conversion accepts STL and standalone 3MF with a longest side of 1 
 
 Smart UV unwraps an approved model with up to 80,000 triangles. Customers can choose whether Tripo should bake the model's existing textures onto the new UV layout. Studio checks that the returned model has finite texture coordinates for each vertex, then sends the new version for review. [Tripo Smart UV](https://developers.tripo3d.ai/en/docs/mesh-uv)
 
+A model version shows its source version. Use **Compare models** to view any two versions you can preview and choose a baseline. The paired viewers frame each model independently and offer shared orientation controls. The comparison table gives actual stored dimensions, triangle counts, area, volume estimates and mesh checks. Measurements show their recorded units, with numeric differences available where the units match.
+
 ## Allowances and recovery
 
 Authorized staff can configure paid credit packages and billing tax rules in **AI Control Center → Generation credit sales**. The bank transfer instructions come from the shared delivery policy. Customers choose a package and Canadian billing address, review its price and tax, then place a Studio credit order. An approved tax rule is required for the selected province. There are no default service tax rates. Stripe uses the existing isolated sandbox configuration.

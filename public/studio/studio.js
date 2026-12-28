@@ -3,6 +3,7 @@ import { $, api, button, formAction, geometryDetails, jobStates, activeJobs, inp
 const root = '/api/studio';
 const path = (id,sub='') => root + '/projects/' + id + sub;
 let config, current, page=1, selecting, viewing, poll, search, editDirty=false;
+let displayedVersions=[];
 let generateKey = crypto.randomUUID();
 let generationAttempt;
 let conversationKey = crypto.randomUUID();
@@ -99,6 +100,9 @@ function clearViewer(){
     viewing=undefined;
     $('viewer').replaceChildren();
     $('viewer').hidden=true;
+    $('version-comparison').replaceChildren();
+    $('version-comparison').hidden=true;
+    displayedVersions=[];
     $('version-tools').replaceChildren();
     $('model-status').textContent='';
 }
@@ -118,6 +122,7 @@ async function select(id,userAction=false){
             generateKey=crypto.randomUUID();
             generationAttempt=undefined;
         }
+        if(displayedVersions.some(version=>!project.versions.some(v=>v.id===version&&v.can_preview))) clearViewer();
         current=project;
         if(userAction){
             const url=new URL(location.href);
@@ -222,8 +227,9 @@ function jobs(project){
     });
     $('jobs').replaceChildren(...(rows.length?rows:[node('p','No generations yet.')]));
 }
-async function preview(url, description){
+async function preview(url, description, version){
     clearViewer();
+    if(version)displayedVersions=[version];
     const controller=new AbortController();viewing=controller;
     $('viewer').hidden=false;
     $('model-status').textContent='Loading model…';
@@ -292,12 +298,95 @@ function processingForm(project,version){
     return details;
 }
 
+function versionLabel(project,version){
+    const number=project.versions.length-project.versions.indexOf(version);
+    const suffix=version.id===project.active_version?' (current)':'';
+    return 'Version '+number+suffix;
+}
+function comparisonMetrics(base,target){
+    const table=node('table');
+    table.append(node('caption','Geometry comparison'));
+    const header=node('tr');
+    for(const title of ['Measurement','Baseline','Selected','Change']){
+        const cell=node('th',title);cell.scope='col';header.append(cell);
+    }
+    const head=node('thead');head.append(header);table.append(head);
+    const body=node('tbody');
+    const format=new Intl.NumberFormat(undefined,{maximumSignificantDigits:5});
+    const number=(geometry,value,exponent=0)=>Number.isFinite(value)
+        ?format.format(value)+(exponent?' '+geometry.coordinate_units+(exponent===2?'²':exponent===3?'³':''):'')
+        :'Unavailable';
+    const difference=(a,b)=>a===b?'0':(b>a?'+':'')+format.format(b-a);
+    const metrics=[
+        ['Width',g=>g?.dimensions?.[0],1],['Height',g=>g?.dimensions?.[1],1],['Depth',g=>g?.dimensions?.[2],1],
+        ['Triangles',g=>g?.triangles,0],['Surface area',g=>g?.surface_area,2],['Estimated volume',g=>g?.solid_volume,3],
+        ['Boundary edges',g=>g?.integrity?.boundary_edges,0],['Non-manifold edges',g=>g?.integrity?.non_manifold_edges,0],
+        ['Winding errors',g=>g?.integrity?.inconsistent_edges,0],['Degenerate triangles',g=>g?.integrity?.degenerate_triangles,0],
+    ];
+    for(const [label,get,exponent] of metrics){
+        const a=get(base),b=get(target);
+        const row=node('tr');
+        const cell=node('th',label);cell.scope='row';
+        const comparable=Number.isFinite(a)&&Number.isFinite(b)&&(!exponent||base.coordinate_units===target.coordinate_units);
+        row.append(cell,node('td',number(base,a,exponent)),node('td',number(target,b,exponent)),
+            node('td',comparable?difference(a,b):'—'));
+        body.append(row);
+    }
+    table.append(body);
+    const panel=node('div',undefined,'comparison-metrics');panel.append(table);return panel;
+}
+async function compareVersions(project,baseline,selected){
+    clearViewer();
+    const activeProject=current;
+    if(!baseline||activeProject?.id!==project.id||[baseline,selected].some(version=>!activeProject.versions.some(v=>v.id===version.id&&v.can_preview)))return;
+    const controller=new AbortController();viewing=controller;
+    displayedVersions=[baseline.id,selected.id];
+    const comparison=$('version-comparison');
+    comparison.hidden=false;
+    const grid=node('div',undefined,'comparison-grid');
+    const views=[baseline,selected].map((version,index)=>{
+        const card=node('section');
+        card.append(node('h4',(index===0?'Baseline · ':'Selected · ')+versionLabel(project,version)),
+            node('p',version.review?.decision??'Awaiting review'));
+        const canvas=node('div',undefined,'comparison-viewer');
+        card.append(canvas);grid.append(card);
+        return canvas;
+    });
+    comparison.append(grid,comparisonMetrics(baseline.geometry,selected.geometry));
+    const tools=$('version-tools');
+    const close=button('Close comparison',clearViewer);
+    tools.append(close);
+    close.focus();
+    $('model-status').textContent='Loading model previews…';
+    try{
+        const {mount}=await import('/shop/model-viewer.js');
+        const viewers=await Promise.all(views.map((container,index)=>
+            mount(container,path(project.id,'/files/'+[baseline,selected][index].file_id),controller.signal)));
+        if(viewing!==controller)return;
+        tools.append(button('Reset both views',()=>viewers.forEach(viewer=>viewer.reset())));
+        if(viewers.every(viewer=>viewer.direction)){
+            for(const name of ['Front','Right','Top']){
+                tools.append(button(name,()=>viewers.forEach(viewer=>viewer.direction(name.toLowerCase()))));
+            }
+        }
+        $('model-status').textContent='Model comparison ready.';
+    }catch(error){
+        if(viewing===controller&&error.name!=='AbortError'){
+            controller.abort();
+            grid.remove();
+            $('model-status').textContent='Model previews could not be loaded.';
+        }
+    }
+}
 function versions(project){
-    const rows=project.versions.map((version,i)=>{
+    const comparable=project.versions.filter(version=>version.can_preview);
+    const rows=project.versions.map(version=>{
         const entry=node('div',undefined,'record');
         const active=version.id===project.active_version;
         const date=new Date(version.created_at).toLocaleString();
-        entry.append(node('p',(active?'Current · ':'')+date+(version.review?' · '+version.review.decision:'')));
+        const parent=project.versions.find(candidate=>candidate.id===version.parent_id);
+        const source=parent?' · From '+versionLabel(project,parent):'';
+        entry.append(node('p',versionLabel(project,version)+' · '+date+(version.review?' · '+version.review.decision:'')+source));
         if(version.geometry)entry.append(...geometryDetails(version.geometry));
         if(version.digital)entry.append(link('Review digital license · '+money(version.digital.price_cents),
             '/studio/digital/?version='+encodeURIComponent(version.id)));
@@ -310,7 +399,7 @@ function versions(project){
         }
         if(version.can_preview) entry.append(button('Preview',async()=>{
             await preview(path(project.id,'/files/'+version.file_id),
-                'Visual preview. Review the version status for manufacturing approval.');
+                'Visual preview. Review the version status for manufacturing approval.',version.id);
         }));
         if(!active&&project.state==='draft') entry.append(button('Restore specification and version',async()=>{
             await api(path(project.id,'/versions/'+version.id+'/restore'),{method:'POST'});
@@ -321,11 +410,13 @@ function versions(project){
             await api(path(project.id,'/versions/'+version.id),{method:'DELETE'});
             clearViewer();await refresh();
         }));
-        if(i+1<project.versions.length) entry.append(button('Compare dimensions',()=>{
-            const other=project.versions[i+1];
-            const label=v=>v.geometry?.dimensions.map(n=>Number(n.toFixed(2))).join(' × ')??'Unavailable';
-            $('model-status').textContent='Selected version '+label(version)+' · Previous version '+label(other)+' (native units)';
-        }));
+        if(version.can_preview&&comparable.length>1){
+            const [label,select]=input('Compare with','select');
+            const candidates=comparable.filter(other=>other.id!==version.id);
+            select.replaceChildren(...candidates.map(other=>new Option(versionLabel(project,other),other.id)));
+            if(candidates.some(other=>other.id===version.parent_id))select.value=version.parent_id;
+            entry.append(label,button('Compare models',()=>compareVersions(project,candidates.find(other=>other.id===select.value),version)));
+        }
         if(active&&version.can_preview) entry.append(button('Estimate production',async()=>{
             const estimate=await api(path(project.id,'/versions/'+version.id+'/estimate'));
             const parts=[money(estimate.total_cents)+' estimated total'];

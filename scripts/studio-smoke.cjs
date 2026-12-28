@@ -130,8 +130,16 @@ async function chromium(customer, staff, project, partner, manufacturingOrder, o
         await evaluate("Array.from(document.querySelectorAll('#versions button')).find(b => b.textContent === 'Preview').click()");
         await waitFor("Boolean(document.querySelector('#viewer canvas')) && document.getElementById('model-status')?.textContent.startsWith('Visual')");
         await evaluate("Array.from(document.querySelectorAll('#version-tools button')).find(b => b.textContent === 'Projection').click()");
+        await evaluate("Array.from(document.querySelectorAll('#versions button')).find(b => b.textContent === 'Compare models').click()");
+        await waitFor("document.querySelectorAll('#version-comparison canvas').length === 2 && document.getElementById('model-status').textContent === 'Model comparison ready.'");
+        await waitFor("document.querySelector('#version-comparison table').textContent.includes('Boundary edges') && document.querySelector('#versions').textContent.includes('From Version')");
+        await evaluate("Array.from(document.querySelectorAll('#version-tools button')).find(b => b.textContent === 'Reset both views').click()");
         await cdp('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 1, mobile: true });
-        await waitFor("document.querySelector('#viewer')?.getBoundingClientRect().width <= 390");
+        await waitFor("document.querySelector('.comparison-viewer').getBoundingClientRect().width <= 390 && document.documentElement.scrollWidth <= 390");
+        await evaluate("Array.from(document.querySelectorAll('#version-tools button')).find(b => b.textContent === 'Close comparison').click()");
+        await waitFor("document.getElementById('version-comparison').hidden && document.querySelectorAll('#version-comparison canvas').length === 0");
+        await evaluate("Array.from(document.querySelectorAll('#versions button')).find(b => b.textContent === 'Preview').click()");
+        await waitFor("Boolean(document.querySelector('#viewer canvas')) && document.querySelector('#viewer').getBoundingClientRect().width <= 390");
         await cdp('Page.navigate', { url: app.origin + '/account/addresses/' });
         await waitFor("document.getElementById('address-list')?.textContent.includes('Smoke address')");
         await waitFor("document.documentElement.scrollWidth <= 390");
