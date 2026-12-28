@@ -5,6 +5,7 @@ use serde::Serialize;
 use serde_json::Value;
 use sqlx::FromRow;
 
+mod aging;
 mod profit;
 
 const PERMISSION: &str = "commerce.finance.report";
@@ -180,6 +181,7 @@ async fn export(
 
 pub(super) fn routes() -> Router<PgPool> {
     Router::new()
+        .merge(aging::routes())
         .merge(profit::routes())
         .route("/api/admin/commerce/financial-activity", get(report))
         .route("/api/admin/commerce/financial-activity.csv", get(export))

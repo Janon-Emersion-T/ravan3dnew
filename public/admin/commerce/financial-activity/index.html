@@ -81,6 +81,21 @@
                 <form id="expense-order"><label>Order ID<input name="order" type="text" required></label><button>Open expenses</button></form>
                 <div id="expense-ledger"></div>
             </section>
+            <section><h2>Current payment aging</h2>
+                <form id="aging-filters">
+                    <label>Balance type<select name="side"><option value="">All balances</option><option value="customer">Customer receivables</option><option value="partner">Partner payables</option></select></label>
+                    <label>Customer ID<input name="customer" type="text"></label>
+                    <label>Partner ID<input name="partner" type="text"></label>
+                    <label>First period ends (days)<input name="first" type="number" min="1" max="3650" value="30" required></label>
+                    <label>Second period ends (days)<input name="second" type="number" min="1" max="3650" value="60" required></label>
+                    <label>Third period ends (days)<input name="third" type="number" min="1" max="3650" value="90" required></label>
+                    <label>Dispute status<select name="disputed"><option value="">All</option><option value="true">Disputed</option><option value="false">Undisputed</option></select></label>
+                    <button>Load balances</button><button type="button" id="aging-download" disabled>Export aging CSV</button>
+                </form>
+                <div id="aging-summary" class="financial-table"></div><div id="aging-accounts" class="financial-table"></div><div id="aging-detail" class="financial-table"></div>
+                <button type="button" id="aging-previous" disabled>Previous balances</button>
+                <button type="button" id="aging-next" disabled>Next balances</button>
+            </section>
         </main>
     </div>
 </body>

@@ -80,7 +80,7 @@ This matrix tracks the numbered consolidated brief. A partially delivered sectio
 | 68. Customer account completion | Incomplete | Customer authentication, account, orders, Studio and refund history exist. Remaining account sections remain open. |
 | 69. Customer support and reviews | Incomplete | Support tickets and reviews remain open. |
 | 70. AI usage reporting | Incomplete | Provider request cost and usage reporting exist. Expanded profitability and analytics remain open. |
-| 71. Financial reporting | Incomplete | Financial Activity provides permissioned summaries, pagination and CSV export with date, customer, partner and activity filters. Sources include confirmed orders, recorded membership invoices, successful refunds, promotion discounts, supplier expense movements and reported provider costs by currency. HTTP fixtures verify exact order and refund amounts, supplier totals, transfer exclusion and CSV access. Outstanding payment aging, fee attribution and consolidated operating reports remain open. |
+| 71. Financial reporting | Incomplete | Financial Activity provides permissioned summaries, pagination and CSV export with date, customer, partner and activity filters. Sources include confirmed orders, recorded membership invoices, successful refunds, promotion discounts, supplier expense movements and reported provider costs by currency. HTTP fixtures verify exact order and refund amounts, supplier totals, transfer exclusion and CSV access. Current aging covers customer payment holds and approved or disputed partner invoices, with configurable periods, overdue totals, account summaries, settlement details and CSV. Customer partial settlements require a supporting payment workflow. Fee attribution and consolidated operating reports remain open. |
 | 72. Manufacturing reporting | Incomplete | Track partner performance, turnaround, quality, quoted costs and actual costs. |
 | 73. Administration overview | Incomplete | Existing administration overview retained. Expanded operational and financial overview remains open. |
 | 74. RBAC expansion | Incomplete | Distinct payment configuration, reconciliation and refund permissions added. Remaining RBAC subdivisions remain open. |
@@ -127,7 +127,7 @@ This matrix tracks the numbered consolidated brief. A partially delivered sectio
 
 ## Resume order
 
-- Complete customer and partner payment aging with configurable periods, disputes and settlement detail. Then extend centralized pricing across remaining checkout and quotation flows.
+- Extend centralized pricing across catalog products, variants and customization, then remaining checkout and quotation flows. Customer partial settlement and dispute tracking depend on additional payment evidence.
 - Verify subscription refund initiation and event delivery externally when Stripe sandbox credentials and the webhook endpoint are configured.
 - Add other documented Tripo processing operations with validated outputs.
 - Verify the Stripe Tax journal and reversals against a configured external sandbox. External sandbox verification is independent of remaining application work.
@@ -135,6 +135,8 @@ This matrix tracks the numbered consolidated brief. A partially delivered sectio
 Migration 0070 passed fresh PostgreSQL 18 migration and authenticated HTTP smoke checks for shared expense permissions, concurrent retries, released usage, exchange corrections and exact splits. The 50 Rust tests passed during this batch. Edge desktop and mobile Studio and administrator smoke checks passed on the local fixture.
 
 Migration 0071 moved the order cost evidence query into PostgreSQL for reuse by profitability. The isolated HTTP suite verified all five groupings, access control, CSV and exact order contribution and margin. Desktop and mobile Edge smoke passed.
+
+Payment aging passed the local signed webhook HTTP fixture, including authorization, customer balance removal, partner credit transfers, invalid period boundaries and CSV. A rolled-back PostgreSQL fixture verified the overdue and disputed totals and custom aging periods. Edge desktop and mobile smoke passed.
 
 ## End-to-end acceptance
 

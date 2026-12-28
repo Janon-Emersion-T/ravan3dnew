@@ -128,3 +128,50 @@ for (const [id, offset] of [['profit-previous', -1], ['profit-next', 1]]) {
     $(id).onclick = () => loadProfit(profitQuery, profitPage + offset).catch(error => show(error.message, true));
 }
 $('profit-download').onclick = () => downloadCsv(profitEndpoint + '.csv?' + profitQuery, 'profitability.csv');
+
+const agingForm = $('aging-filters');
+const agingEndpoint = endpoint + '/aging';
+let agingQuery;
+let agingPage = 0;
+async function loadAging(filters, page) {
+    show('Loading aging balances…');
+    const params = new URLSearchParams(filters);
+    params.set('page', page);
+    const data = await api(agingEndpoint + '?' + params);
+    const sides = { customer: 'Customer receivables', partner: 'Partner payables' };
+    const cents = value => amount(BigInt(value) * 10000n, 'CAD');
+    table('aging-summary', ['Balance type', 'Days overdue', 'Records', 'Outstanding'],
+        data.summary.map(row => [sides[row.side], row.bucket, row.count, cents(row.amount_cents)]));
+    table('aging-accounts', ['Balance type', 'Account ID', 'Records', 'Outstanding', 'Overdue', 'Disputed'],
+        data.accounts.map(row => [sides[row.side], row.account_id, row.count, cents(row.amount_cents),
+            cents(row.overdue_cents), cents(row.disputed_cents)]));
+    table('aging-detail', ['Balance type', 'Due date (UTC)', 'Date basis', 'Days overdue', 'Overdue', 'Outstanding', 'Status', 'Reference'],
+        data.entries.map(row => [sides[row.side], row.due_on, row.due_basis, row.days_overdue, cents(row.overdue_cents),
+            cents(row.amount_cents), row.disputed ? 'Disputed' : 'Open', row.reference]));
+    data.entries.forEach((row, index) => {
+        const details = node('details');
+        details.append(node('summary', row.reference), node('p', 'Order ' + row.order_id),
+            node('p', 'Original ' + cents(row.original_cents)));
+        if (row.side === 'partner') {
+            details.append(node('p', 'Payments ' + cents(row.payments_cents) + ' · Credit notes ' + cents(row.credits_cents)
+                + ' · Applied credits ' + cents(row.applied_cents)));
+        } else {
+            details.append(node('p', [row.method, row.payable_status].filter(Boolean).join(' · ')));
+        }
+        for (const t of row.transactions) {
+            details.append(node('p', [t.occurred_at, t.kind, t.reference, t.amount_cents === null ? '' : cents(t.amount_cents)].join(' · ')));
+        }
+        $('aging-detail').querySelector('tbody').rows[index].lastElementChild.replaceChildren(details);
+    });
+    agingQuery = filters;
+    agingPage = page;
+    $('aging-previous').disabled = page === 0;
+    $('aging-next').disabled = !data.more;
+    $('aging-download').disabled = false;
+    show('Aging balances loaded. Page ' + (page + 1));
+}
+formAction(agingForm, () => loadAging(new URLSearchParams([...new FormData(agingForm)].filter(([, value]) => value !== '')), 0));
+$('aging-previous').addEventListener('click', () => loadAging(agingQuery, agingPage - 1).catch(error => show(error.message, true)));
+$('aging-next').addEventListener('click', () => loadAging(agingQuery, agingPage + 1).catch(error => show(error.message, true)));
+$('aging-download').addEventListener('click', () => downloadCsv(agingEndpoint + '.csv?' + agingQuery, 'payment-aging.csv'));
+load(selected(), 0).catch(error => show(error.message, true));
