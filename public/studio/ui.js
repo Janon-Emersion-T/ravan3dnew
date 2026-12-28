@@ -34,7 +34,9 @@ export function geometryDetails(geometry) {
         if(checks.non_manifold_edges)issues.push(checks.non_manifold_edges+' non-manifold edges');
         if(checks.inconsistent_edges)issues.push(checks.inconsistent_edges+' edges with inconsistent winding');
         if(checks.degenerate_triangles)issues.push(checks.degenerate_triangles+' degenerate triangles');
+        if(checks.face_crossing===true)issues.push('Non-coplanar face crossing detected');
         rows.push(node('p',issues.length?issues.join(' ? '):'Edge and degeneracy checks passed'));
+        if(checks.face_crossing===false)rows.push(node('p','No non-coplanar face crossings detected.'));
     }
     return rows;
 }

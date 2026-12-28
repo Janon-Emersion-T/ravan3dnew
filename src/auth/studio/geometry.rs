@@ -2,6 +2,7 @@ use super::*;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
+mod crossings;
 pub(super) mod gltf_import;
 mod three_mf;
 
@@ -26,6 +27,8 @@ pub(super) struct MeshIntegrity {
     non_manifold_edges: usize,
     inconsistent_edges: usize,
     degenerate_triangles: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    face_crossing: Option<bool>,
 }
 
 #[derive(Clone, Deserialize, Serialize)]
@@ -391,11 +394,14 @@ pub(super) fn analyse(triangles: &Triangles, units: &str) -> Result<Geometry> {
     if !area.is_finite() || area <= 0. {
         return Err(INVALID);
     }
+    let dimensions = delta(max, min);
+    let face_crossing = crossings::crossing(triangles, origin, dimensions);
     let mut integrity = MeshIntegrity {
         boundary_edges: 0,
         non_manifold_edges: 0,
         inconsistent_edges: 0,
         degenerate_triangles,
+        face_crossing,
     };
     for &(count, winding) in edges.values() {
         match count {
@@ -410,9 +416,13 @@ pub(super) fn analyse(triangles: &Triangles, units: &str) -> Result<Geometry> {
         && integrity.inconsistent_edges == 0
         && integrity.degenerate_triangles == 0;
     Ok(Geometry {
-        dimensions: delta(max, min),
+        dimensions,
         surface_area: area,
-        solid_volume: (closed && volume.is_finite() && volume.abs() > 0.).then_some(volume.abs()),
+        solid_volume: (closed
+            && face_crossing != Some(true)
+            && volume.is_finite()
+            && volume.abs() > 0.)
+            .then_some(volume.abs()),
         triangles: triangles.len(),
         closed_edges: closed,
         coordinate_units: units.into(),
@@ -588,6 +598,25 @@ mod tests {
         let open = analyse(&vec![[a, b, c]], "mm").unwrap();
         assert!(!open.closed_edges);
         assert_eq!(open.integrity.unwrap().boundary_edges, 3);
+    }
+
+    #[test]
+    fn intersecting_closed_shells_do_not_supply_an_estimated_volume() {
+        let a = [0., 0., 0.];
+        let b = [2., 0., 0.];
+        let c = [0., 2., 0.];
+        let d = [0., 0., 2.];
+        let tetra = [[a, c, b], [a, b, d], [b, c, d], [c, a, d]];
+        let clean = analyse(&tetra.to_vec(), "mm").unwrap();
+        assert!(clean.solid_volume.is_some());
+        let mut overlapping = tetra.to_vec();
+        overlapping.extend(tetra.map(|triangle| {
+            triangle.map(|point| [point[0] + 0.6, point[1] + 0.3, point[2] + 0.2])
+        }));
+        let result = analyse(&overlapping, "mm").unwrap();
+        assert!(result.closed_edges);
+        assert_eq!(result.integrity.unwrap().face_crossing, Some(true));
+        assert!(result.solid_volume.is_none());
     }
 
     #[test]

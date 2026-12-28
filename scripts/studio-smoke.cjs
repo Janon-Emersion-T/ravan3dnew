@@ -641,6 +641,15 @@ async function additionalModelFormats(customer){
         'ABQAAAAIABm2m12JA64QlgAAANoAAAALAAAAAAAAAAAAAACAAQAAAABfcmVscy8ucmVsc1BLAQIUABQAAAAIABm2m10Zh5ow' +
         'wAAAAF8BAAAOAAAAAAAAAAAAAACAAb8AAAAzRC9pbnB1dC5tb2RlbFBLBQYAAAAAAgACAHUAAACrAQAAAAA=','base64');
     const packaged=(await upload('fixture.3mf',packageBytes)).result;
+    const points=[[0,0,0],[2,0,0],[0,2,0],[0,0,2]];
+    const faces=[[0,2,1],[0,1,3],[1,2,3],[2,0,3]];
+    const overlapping=Buffer.from(['solid overlap',
+        ...[[0,0,0],[0.6,0.3,0.2]].flatMap(offset=>faces.flatMap(face=>[
+            'facet normal 0 0 0','outer loop',...face.map(index=>
+                'vertex '+points[index].map((value,axis)=>value+offset[axis]).join(' ')),
+            'endloop','endfacet',
+        ])), 'endsolid overlap'].join('\n'));
+    const crossed=(await upload('crossed.stl',overlapping)).result;
     const model=(await call(route,{cookie})).result;
     for(const version of [imported.version,stl.version]){
         const geometry=model.versions.find(row=>row.id===version).geometry;
@@ -651,6 +660,10 @@ async function additionalModelFormats(customer){
     const physical=model.versions.find(row=>row.id===packaged.version).geometry;
     assert.deepEqual(physical.dimensions,[10,10,0]);
     assert.equal(physical.coordinate_units,'mm');
+    const crossing=model.versions.find(row=>row.id===crossed.version).geometry;
+    assert.equal(crossing.closed_edges,true);
+    assert.equal(crossing.integrity.face_crossing,true);
+    assert.equal(crossing.solid_volume,null);
     await call(route+'/state',{cookie,method:'PATCH',status:204,body:{state:'deleted'}});
     console.log('Model format smoke passed for embedded glTF, ASCII STL, millimetre 3MF and mesh diagnostics.');
 }
