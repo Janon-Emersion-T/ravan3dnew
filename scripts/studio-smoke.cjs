@@ -183,6 +183,13 @@ async function chromium(customer, staff, project, partner, manufacturingOrder, o
         await cdp('Page.navigate', { url: app.origin + '/admin/commerce/documents/' });
         await waitFor("document.querySelector('input[name=invoice_prefix]')?.value === 'INV'");
         await waitFor("document.querySelector('input[name=quotation_prefix]')?.value === 'QUO'");
+        await cdp('Page.navigate', { url: app.origin + '/admin/commerce/financial-activity/' });
+        await waitFor("document.getElementById('studio-status')?.textContent === 'Page 1'");
+        await evaluate("(()=>{const form=document.getElementById('expense-order');form.elements.order.value="+JSON.stringify(paidOrder)+";form.requestSubmit();})()");
+        await waitFor("document.getElementById('expense-ledger')?.textContent.includes('Actual contribution incomplete.')");
+        await cdp('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 1, mobile: true });
+        await waitFor("document.documentElement.scrollWidth <= 390");
+        await cdp('Emulation.clearDeviceMetricsOverride');
         await cdp('Page.navigate', { url: app.origin + '/admin/commerce/memberships/' });
         await waitFor("document.getElementById('tier')?.textContent.includes('Fixture member')");
         await cdp('Page.navigate', { url: app.origin + '/admin/commerce/promotions/' });
@@ -797,6 +804,16 @@ async function documentSmoke(customer, stranger, staff, order) {
         await call(settings, { cookie: staff.cookie, method: 'POST', status: 204,
             body: { ...identity, revision: current.result.revision } });
     }
+    const contribution = '/api/admin/commerce/orders/' + order + '/contribution';
+    const reviews = '/api/admin/commerce/orders/' + order + '/cost-reviews/';
+    const staffReport = async () => (await call(contribution, { cookie: staff.cookie })).result;
+    await call(contribution, { cookie: customer.cookie, status: 401 });
+    assert.equal((await staffReport()).actual_contribution_cents, null);
+    const review = (kind, state, status = 204) => call(reviews + kind, { cookie: staff.cookie, method: 'POST', status,
+        body: {id: randomUUID(), state, note: 'Verified fixture cost state'} });
+    for (const kind of ['ai','manufacturing','shipping','processing','design','other']) await review(kind, 'not_applicable');
+    await review('packaging', 'confirmed_zero');
+    assert.equal((await staffReport()).actual_contribution_cents, '899');
     const refundId = randomUUID();
     await call(documents, { cookie: customer.cookie, method: 'POST', status: 404,
         body: { kind: 'credit_note', refund_id: refundId } });
@@ -817,6 +834,9 @@ async function documentSmoke(customer, stranger, staff, order) {
     const refund = report.entries.find(row => row.kind === 'refund' && row.reference === refundId);
     assert.deepEqual(sale.map(row => [row.stream,row.amount_micros,row.tax_micros]), [['customized','9440000','450000']]);
     assert.deepEqual([refund.amount_micros,refund.tax_micros], ['500000',null]);
+    const partial = await staffReport();
+    assert.equal(partial.refund_tax_pending, true);
+    assert.equal(partial.actual_contribution_cents, null);
     const expenses = '/api/admin/commerce/orders/' + order + '/expenses';
     const before = (await call(expenses, { cookie: staff.cookie })).result;
     assert.deepEqual(before.totals, {});
@@ -831,6 +851,12 @@ async function documentSmoke(customer, stranger, staff, order) {
     const winner = posted[0].ok ? expense : competing;
     await call(expenses, { cookie: staff.cookie, method: 'POST', body: winner, status: 204 });
     assert.deepEqual((await call(expenses, { cookie: staff.cookie })).result.totals, { packaging: '125' });
+    const allocated = await staffReport();
+    assert.equal(allocated.categories.find(row=>row.cost.kind==='packaging').confirmed_cents,null);
+    assert.deepEqual(allocated.allocations.map(row=>row.allocated_cents).sort((a,b)=>a-b),[42,83]);
+    await review('packaging','confirmed_zero',409);
+    await review('packaging','complete');
+    assert.equal((await staffReport()).categories.find(row=>row.cost.kind==='packaging').confirmed_cents,125);
     const reversal = expenses + '/' + winner.id + '/reverse';
     const correction = { id: randomUUID(), effective_on: today, note: 'Fixture correction' };
     const duplicate = { ...correction, id: randomUUID() };
@@ -843,6 +869,12 @@ async function documentSmoke(customer, stranger, staff, order) {
     filters.set('kind','order_expense');
     const expenseReport = (await call('/api/admin/commerce/financial-activity?' + filters, { cookie: staff.cookie })).result;
     assert.deepEqual(expenseReport.summary.map(row => [row.stream,row.amount_micros,row.entries]), [['packaging','0',2]]);
+    const line_id = before.lines[0].id;
+    const earmarked = { ...expense, id: randomUUID(), source_reference: 'Fixture earmarked ' + randomUUID(), amount_cents: 27, line_id };
+    await call(expenses,{cookie:staff.cookie,method:'POST',body:{...earmarked,line_id:randomUUID()},status:404});
+    await call(expenses,{cookie:staff.cookie,method:'POST',body:earmarked,status:204});
+    assert.deepEqual((await staffReport()).allocations.filter(row=>row.allocated_cents>0),[{kind:'packaging',line_id,allocated_cents:27}]);
+    console.log('Contribution smoke passed for cost states, partial refund uncertainty, and exact line allocation.');
     console.log('Order expense smoke passed for authorization, concurrent deduplication, immutable reversal and report attribution.');
     console.log('Commercial PDF smoke passed for order and refund documents, issuance races, ownership and immutable downloads.');
 }

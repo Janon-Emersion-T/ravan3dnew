@@ -388,6 +388,14 @@ async fn paid_sale_and_partial_refunds_post_once_in_order(pool: PgPool) {
             .await
             .unwrap();
     assert_eq!(tax, vec![419, -12]);
+    let attribution: (i64, Option<i64>) = sqlx::query_as(
+        "SELECT amount_cents,tax_cents FROM commerce_order_refund_tax WHERE refund_id=$1",
+    )
+    .bind(refund)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(attribution, (101, Some(12)));
 
     let mut competing = Vec::new();
     for provider_id in ["tax_CompetingA", "tax_CompetingB"] {
