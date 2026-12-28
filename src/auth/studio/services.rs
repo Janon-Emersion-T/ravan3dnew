@@ -281,9 +281,11 @@ async fn estimated(
     h: HeaderMap,
     Path((project, version)): Path<(Uuid, Uuid)>,
 ) -> Result<Response> {
-    let p = projects::owned(&db, project, owner(&db, &h).await?).await?;
+    let user = owner(&db, &h).await?;
+    let p = projects::owned(&db, project, user).await?;
     let result = estimate::calculate(&db, &p, version).await?;
-    let scope: String = sqlx::query_scalar("SELECT pricing_visibility FROM studio_settings")
+    let scope: String = sqlx::query_scalar("SELECT studio_customer_pricing_visibility($1)")
+        .bind(user)
         .fetch_one(&db)
         .await?;
     let mut fields = json!({"total_cents":result.total_cents,"currency":"CAD","quantity":result.quantity,

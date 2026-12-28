@@ -1749,6 +1749,26 @@ async function main() {
     const { result: estimate } = await call(path + '/versions/' + upload.version + '/estimate', { cookie });
     assert.ok(estimate.total_cents >= 550);
     assert.ok(estimate.estimated_weight_g > 0);
+    const visibilityPath = '/api/admin/studio/customers/' + customer.id;
+    const estimatePath = path + '/versions/' + upload.version + '/estimate';
+    const visibility = { free_allowance: null, daily_micros: null, suspended: false, reason: 'Fixture pricing visibility' };
+    await call(visibilityPath,{cookie,method:'POST',body:{...visibility,pricing_visibility:'total'},status:401});
+    await call(visibilityPath,{cookie:admin,method:'POST',body:{...visibility,pricing_visibility:'private_costs'},status:400});
+    await call(visibilityPath,{cookie:admin,method:'POST',body:{...visibility,pricing_visibility:'total'},status:204});
+    const totalOnly=(await call(estimatePath,{cookie})).result;
+    assert.deepEqual(Object.keys(totalOnly).sort(),['currency','quantity','total_cents']);
+    assert.equal(totalOnly.total_cents,estimate.total_cents);
+    assert.equal((await call('/api/studio',{cookie})).result.pricing,'total');
+    await call(visibilityPath,{cookie:admin,method:'POST',body:visibility,status:204});
+    assert.equal((await call(visibilityPath,{cookie:admin})).result.pricing_visibility,'total');
+    await call(visibilityPath,{cookie:admin,method:'POST',body:{...visibility,pricing_visibility:'detailed'},status:204});
+    const detailed=(await call(estimatePath,{cookie})).result;
+    assert.ok(detailed.material_consumption_g>0);
+    assert.equal(Object.hasOwn(detailed,'partner_cost_cents'),false);
+    assert.equal(Object.hasOwn(detailed,'margin_cents'),false);
+    await call(visibilityPath,{cookie:admin,method:'POST',body:{...visibility,pricing_visibility:null},status:204});
+    assert.deepEqual((await call(estimatePath,{cookie})).result,estimate);
+    console.log('Customer pricing visibility smoke passed for scoped overrides, legacy saves, and private costs.');
     const { result: scaled } = await call(path + '/versions/' + upload.version + '/resize', {
         cookie, method: 'POST', body: { width_mm: 102, height_mm: 80, depth_mm: 70 },
     });

@@ -319,7 +319,7 @@ async fn options(State(db): State<PgPool>, h: HeaderMap) -> Result<Response> {
     let (free, granted) = cost::allowance(&mut tx, user).await?;
     let settings:String=sqlx::query_scalar(
         "SELECT jsonb_build_object('enabled',s.enabled,'professional',s.professional,'catalog',s.catalog,
-          'uploaded_models',s.uploaded_models,'generation_mode',s.generation_mode,'assistant_name',s.assistant_name,'welcome',s.welcome,'pricing',s.pricing_visibility,'suggested_prompts',s.suggested_prompts,
+          'uploaded_models',s.uploaded_models,'generation_mode',s.generation_mode,'assistant_name',s.assistant_name,'welcome',s.welcome,'pricing',studio_customer_pricing_visibility($1),'suggested_prompts',s.suggested_prompts,
           'required_design_questions',s.required_design_questions,
           'free_expires_at',(SELECT expires_at FROM studio_free_allowance_policy WHERE user_id=$1),
           'openai',o.enabled AND o.credential_version IS NOT NULL,

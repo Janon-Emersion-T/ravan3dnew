@@ -11,7 +11,7 @@ function fieldset(form, defs, values={}, submit='Save'){
     for(const [name,type,choices] of defs){
         const label=name==='free_lifetime_days'?'Free allowance days after email verification':title(name);
         const [box,field]=input(label,type,{name});
-        if(type==='select')for(const value of choices)field.add(new Option(title(value),value));
+        if(type==='select')for(const value of choices)field.add(new Option(value ? title(value) : 'Use global setting',value));
         if(type==='checkbox')field.checked=Boolean(values[name]);
         else field.value=values[name]??'';
         if(type==='number'){field.step='1';field.min='0';}
@@ -405,7 +405,8 @@ formAction($('material'),async form=>{await api(root+'/materials',{method:'POST'
 formAction($('professional'),async form=>{await api(root+'/professional-policy',{method:'POST',body:values(form)});show('Service pricing saved.');});
 fieldset($('allowances'),[['customer','text'],['free_allowance','number'],['free_lifetime_days','number'],
     ['daily_micros','number'],['generations_per_project','number'],['model_jobs_per_day','number'],
-    ['conversations_per_day','number'],['suspended','checkbox'],['reason','textarea']],{},'Save override');
+    ['conversations_per_day','number'],controls('pricing_visibility',['','total','basic','detailed']),
+    ['suspended','checkbox'],['reason','textarea']],{},'Save override');
 $('allowances').append(button('Load customer limits',loadCustomerAllowance));
 fieldset($('grants'),[['customer','text'],['amount','number'],['expires_days','number'],['reason','textarea']],{},'Grant credits');
 formAction($('allowances'),async form=>{

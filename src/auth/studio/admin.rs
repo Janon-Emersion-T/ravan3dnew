@@ -268,6 +268,8 @@ struct Allowance {
     model_jobs_per_day: Option<Option<i32>>,
     #[serde(default, deserialize_with = "optional_customer_limit")]
     conversations_per_day: Option<Option<i32>>,
+    #[serde(default, deserialize_with = "optional_customer_limit")]
+    pricing_visibility: Option<Option<String>>,
     daily_micros: Option<i64>,
     suspended: bool,
     reason: String,
@@ -289,10 +291,10 @@ async fn allowance_detail(
     Ok(private(parse(&row)?))
 }
 
-fn optional_customer_limit<'de, D: serde::Deserializer<'de>>(
+fn optional_customer_limit<'de, T: Deserialize<'de>, D: serde::Deserializer<'de>>(
     deserializer: D,
-) -> std::result::Result<Option<Option<i32>>, D::Error> {
-    Option::<i32>::deserialize(deserializer).map(Some)
+) -> std::result::Result<Option<Option<T>>, D::Error> {
+    Option::<T>::deserialize(deserializer).map(Some)
 }
 
 async fn allowance(
@@ -304,6 +306,13 @@ async fn allowance(
     origin(&h)?;
     let actor = staff::permission(&db, &h, "studio.allowances").await?;
     let reason = clean(&input.reason, 1000, false)?;
+    let pricing_visibility = input
+        .pricing_visibility
+        .as_ref()
+        .and_then(|value| value.as_deref());
+    if pricing_visibility.is_some_and(|value| !matches!(value, "total" | "basic" | "detailed")) {
+        return Err(bad());
+    }
     let limits = [
         input.generations_per_project,
         input.model_jobs_per_day,
@@ -340,26 +349,29 @@ async fn allowance(
     .await?;
     let changed: Option<String> = sqlx::query_scalar(
         "INSERT INTO studio_customer_overrides(user_id,free_allowance,daily_micros,suspended,reason,
-             free_lifetime_days,generations_per_project,model_jobs_per_day,conversations_per_day)
-         SELECT id,$2,$3,$4,$5,$6,$8,$10,$12 FROM users WHERE id=$1
+             free_lifetime_days,generations_per_project,model_jobs_per_day,conversations_per_day,pricing_visibility)
+         SELECT id,$2,$3,$4,$5,$6,$8,$10,$12,$14 FROM users WHERE id=$1
          ON CONFLICT(user_id) DO UPDATE SET free_allowance=EXCLUDED.free_allowance,daily_micros=EXCLUDED.daily_micros,
              suspended=EXCLUDED.suspended,reason=EXCLUDED.reason,updated_at=now(),
              free_lifetime_days=CASE WHEN $7 THEN EXCLUDED.free_lifetime_days ELSE studio_customer_overrides.free_lifetime_days END,
              generations_per_project=CASE WHEN $9 THEN EXCLUDED.generations_per_project ELSE studio_customer_overrides.generations_per_project END,
              model_jobs_per_day=CASE WHEN $11 THEN EXCLUDED.model_jobs_per_day ELSE studio_customer_overrides.model_jobs_per_day END,
-             conversations_per_day=CASE WHEN $13 THEN EXCLUDED.conversations_per_day ELSE studio_customer_overrides.conversations_per_day END
+             conversations_per_day=CASE WHEN $13 THEN EXCLUDED.conversations_per_day ELSE studio_customer_overrides.conversations_per_day END,
+             pricing_visibility=CASE WHEN $15 THEN EXCLUDED.pricing_visibility ELSE studio_customer_overrides.pricing_visibility END
          RETURNING to_jsonb(studio_customer_overrides)::text",
     ).bind(user).bind(input.free_allowance).bind(input.daily_micros).bind(input.suspended).bind(reason)
         .bind(input.free_lifetime_days.flatten()).bind(input.free_lifetime_days.is_some())
         .bind(input.generations_per_project.flatten()).bind(input.generations_per_project.is_some())
         .bind(input.model_jobs_per_day.flatten()).bind(input.model_jobs_per_day.is_some())
         .bind(input.conversations_per_day.flatten()).bind(input.conversations_per_day.is_some())
+        .bind(pricing_visibility).bind(input.pricing_visibility.is_some())
         .fetch_optional(&mut *tx).await?;
     let after = parse(&changed.ok_or(MISSING)?)?;
     audit(&mut tx,actor,"studio.allowance.override",json!({"user":user,"before":before.as_deref().map(parse).transpose()?,
       "free":input.free_allowance,"budget_micros":input.daily_micros,"suspended":input.suspended,"reason":reason,
       "free_lifetime_days":after["free_lifetime_days"],"generations_per_project":after["generations_per_project"],
-      "model_jobs_per_day":after["model_jobs_per_day"],"conversations_per_day":after["conversations_per_day"]})).await?;
+      "model_jobs_per_day":after["model_jobs_per_day"],"conversations_per_day":after["conversations_per_day"],
+      "pricing_visibility":after["pricing_visibility"]})).await?;
     tx.commit().await?;
     Ok(StatusCode::NO_CONTENT)
 }

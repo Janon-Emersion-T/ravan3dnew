@@ -142,6 +142,10 @@ Automatic generation applies to eligible text projects. Image and multiview jobs
 
 This implementation does not sell credits, take Stripe payments, grant digital downloads, or calculate actual manufacturing profit. Production verification of the provider contracts requires provisioned provider accounts, an active encrypted key, enabled spending limits and a controlled provider verification window. SMTP delivery requires a real configured mail relay.
 
+## Customer estimate visibility
+
+In AI Control Center, load a customer in the override form to set their estimate visibility. Total shows quantity and price. Basic adds dimensions, estimated weight and print time. Detailed adds model volume and estimated material use. Use global setting clears the override. These controls change the displayed estimate fields and leave the amount, saved quotes, private supplier costs and margin data untouched.
+
 ## Membership benefits
 
 Staff with the Memberships permission can configure tiers and assign a tier to a customer in Commerce → Memberships. Leave the spending floor blank for a manually assigned tier. When a customer has no manual assignment, the highest-priority qualifying tier applies. Qualification uses settled CAD order totals less successful refunds. Disabling a manually assigned tier pauses its benefits until the tier is enabled again or staff update the assignment.
