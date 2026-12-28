@@ -320,13 +320,14 @@ async fn options(State(db): State<PgPool>, h: HeaderMap) -> Result<Response> {
         "SELECT jsonb_build_object('enabled',s.enabled,'professional',s.professional,'catalog',s.catalog,
           'uploaded_models',s.uploaded_models,'generation_mode',s.generation_mode,'assistant_name',s.assistant_name,'welcome',s.welcome,'pricing',s.pricing_visibility,'suggested_prompts',s.suggested_prompts,
           'required_design_questions',s.required_design_questions,
+          'free_expires_at',(SELECT expires_at FROM studio_free_allowance_policy WHERE user_id=$1),
           'openai',o.enabled AND o.credential_version IS NOT NULL,
           'tripo',t.enabled AND t.credential_version IS NOT NULL,
           'text',t.text_enabled,'image',t.image_enabled,'multiview',t.multiview_enabled,
           'retopology',t.retopology_enabled,'texturing',t.texturing_enabled,'format_conversion',t.format_conversion_enabled,'smart_uv',t.smart_uv_enabled,'print_check',t.print_check_enabled,'print_repair',t.print_repair_enabled,
           'professional_policy',(SELECT to_jsonb(policy)-'singleton' FROM studio_professional_policy policy))::text
          FROM studio_settings s JOIN studio_providers o ON o.name='openai' JOIN studio_providers t ON t.name='tripo'",
-    ).fetch_one(&mut *tx).await?;
+    ).bind(user).fetch_one(&mut *tx).await?;
     let mut output = parse(&settings)?;
     output["free"] = json!(free);
     output["granted"] = json!(granted);

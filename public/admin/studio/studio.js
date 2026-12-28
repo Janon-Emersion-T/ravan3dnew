@@ -9,11 +9,13 @@ let configuration, selected, project, viewport, page=1;
 function fieldset(form, defs, values={}, submit='Save'){
     const controls=[];
     for(const [name,type,choices] of defs){
-        const label=title(name), [box,field]=input(label,type,{name});
+        const label=name==='free_lifetime_days'?'Free allowance days after email verification':title(name);
+        const [box,field]=input(label,type,{name});
         if(type==='select')for(const value of choices)field.add(new Option(title(value),value));
         if(type==='checkbox')field.checked=Boolean(values[name]);
         else field.value=values[name]??'';
         if(type==='number'){field.step='1';field.min='0';}
+        if(name==='free_lifetime_days'){field.min='1';field.max='3650';}
         if(type==='password')field.autocomplete='current-password';
         controls.push(box);
     }
@@ -212,7 +214,7 @@ async function openProject(item){
 }
 const settingsDefs=[
     ...['enabled','professional','catalog','uploaded_models','customer_email','failure_email'].map(key=>[key,'checkbox']),
-    ...['free_allowance','projects_limit','versions_limit','storage_bytes','retention_days','queue_limit','concurrency',
+    ...['free_allowance','free_lifetime_days','projects_limit','versions_limit','storage_bytes','retention_days','queue_limit','concurrency',
         'project_generations','conversations_per_day','assistant_project_tokens','assistant_output_tokens'].map(key=>[key,'number']),
     controls('recurrence',['once','day','week','month','year']),controls('generation_mode',['manual','hybrid','automatic']),controls('pricing_visibility',['total','basic','detailed']),
     ['assistant_name','text'],['assistant_language','text'],['welcome','textarea'],['instructions','textarea'],['suggested_prompts','textarea'],['additional_safety_terms','textarea'],['admin_email','email']
@@ -320,7 +322,7 @@ formAction($('settings'),async form=>{
 });
 formAction($('material'),async form=>{await api(root+'/materials',{method:'POST',body:values(form)});show('Material saved.');await config();});
 formAction($('professional'),async form=>{await api(root+'/professional-policy',{method:'POST',body:values(form)});show('Service pricing saved.');});
-fieldset($('allowances'),[['customer','text'],['free_allowance','number'],['daily_micros','number'],['suspended','checkbox'],['reason','textarea']],{},'Save override');
+fieldset($('allowances'),[['customer','text'],['free_allowance','number'],['free_lifetime_days','number'],['daily_micros','number'],['suspended','checkbox'],['reason','textarea']],{},'Save override');
 fieldset($('grants'),[['customer','text'],['amount','number'],['expires_days','number'],['reason','textarea']],{},'Grant credits');
 formAction($('allowances'),async form=>{
     const {customer,...body}=values(form);

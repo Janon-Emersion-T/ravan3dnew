@@ -1600,6 +1600,45 @@ async function main() {
     });
     await call(path+'/files/'+oriented.file_id,{cookie});
     console.log('Studio rotation smoke passed for dimension changes, source lineage, stale revisions and review gating.');
+    {
+        const ageAccount=await account();
+        const studioConfig='/api/admin/studio/configuration';
+        const policy=(await call(studioConfig,{cookie:admin})).result.settings;
+        const updatePolicy=body=>call(studioConfig,{cookie:admin,method:'POST',status:204,body});
+        const state=async ()=>(await call('/api/studio',{cookie:ageAccount.cookie})).result;
+        const override=(body,status=204)=>call('/api/admin/studio/customers/'+ageAccount.id,{cookie:admin,method:'POST',status,body});
+        const baseOverride={free_allowance:4,daily_micros:null,suspended:false,reason:'Fixture allowance age'};
+        sql("UPDATE users SET email_verified_at=now()-interval '31 days' WHERE id='"+ageAccount.id+"'");
+        await call('/api/admin/studio/customers/'+ageAccount.id+'/grants',{
+            cookie:admin,method:'POST',status:204,body:{amount:3,expires_days:10,reason:'Fixture paid balance'},
+        });
+        try{
+            await updatePolicy({...policy,free_allowance:4,free_lifetime_days:30,recurrence:'month'});
+            const expired=await state();
+            assert.equal(expired.free,0);
+            assert.equal(expired.granted,3);
+            assert.ok(Date.parse(expired.free_expires_at)<Date.now());
+            await override({...baseOverride,free_lifetime_days:0},400);
+            await override({...baseOverride,free_lifetime_days:45});
+            const extended=await state();
+            assert.equal(extended.free,4);
+            assert.equal(extended.granted,3);
+            assert.ok(Date.parse(extended.free_expires_at)>Date.now());
+            await override({...baseOverride,free_allowance:6});
+            const legacy=await state();
+            assert.equal(legacy.free,6);
+            assert.equal(legacy.free_expires_at,extended.free_expires_at);
+            await override({...baseOverride,free_lifetime_days:null});
+            const inherited=await state();
+            assert.equal(inherited.free,0);
+            assert.equal(inherited.granted,3);
+            assert.equal(inherited.free_expires_at,expired.free_expires_at);
+        }finally{
+            const current=(await call(studioConfig,{cookie:admin})).result.settings;
+            await updatePolicy({...policy,revision:current.revision});
+        }
+        console.log('Studio allowance expiry smoke passed for the verified-account window, overrides and independent grants.');
+    }
     console.log('Studio HTTP smoke passed with local fixtures. Project ' + created.id);
 }
 main().catch(error => { console.error(error.message); process.exitCode = 1; });

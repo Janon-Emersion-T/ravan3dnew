@@ -89,7 +89,10 @@ async function list() {
     $('project-pages').replaceChildren(...paging);
 }
 function updateCredits(){
-    $('credits').textContent=config.free+' free generations remaining · '+config.granted+' additional credits';
+    const expiry=config.free_expires_at?new Date(config.free_expires_at):null;
+    const time=expiry?new Intl.DateTimeFormat(undefined,{dateStyle:'medium',timeStyle:'short'}).format(expiry):'';
+    const expiryLabel=expiry?' · '+(expiry>Date.now()?'Free allowance ends ':'Free allowance ended ')+time:'';
+    $('credits').textContent=config.free+' free generations remaining · '+config.granted+' additional credits'+expiryLabel;
 }
 async function refreshOptions(){
     config=await api(root);

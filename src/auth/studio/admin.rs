@@ -67,6 +67,7 @@ async fn save_settings(
     let row:Option<(i64,String)>=sqlx::query_as(
         "UPDATE studio_settings s SET revision=s.revision+1,enabled=v.enabled,professional=v.professional,
            catalog=v.catalog,uploaded_models=v.uploaded_models,free_allowance=v.free_allowance,recurrence=v.recurrence,
+           free_lifetime_days=CASE WHEN $1::jsonb ? 'free_lifetime_days' THEN v.free_lifetime_days ELSE s.free_lifetime_days END,
            projects_limit=v.projects_limit,versions_limit=v.versions_limit,storage_bytes=v.storage_bytes,
            retention_days=v.retention_days,queue_limit=v.queue_limit,concurrency=v.concurrency,
            project_generations=v.project_generations,conversations_per_day=v.conversations_per_day,
@@ -259,10 +260,18 @@ async fn connection(
 #[derive(Deserialize)]
 struct Allowance {
     free_allowance: Option<i32>,
+    #[serde(default, deserialize_with = "allowance_lifetime")]
+    free_lifetime_days: Option<Option<i32>>,
     daily_micros: Option<i64>,
     suspended: bool,
     reason: String,
 }
+fn allowance_lifetime<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> std::result::Result<Option<Option<i32>>, D::Error> {
+    Option::<i32>::deserialize(deserializer).map(Some)
+}
+
 async fn allowance(
     State(db): State<PgPool>,
     h: HeaderMap,
@@ -275,6 +284,10 @@ async fn allowance(
     if input
         .free_allowance
         .is_some_and(|x| !(0..=1000).contains(&x))
+        || input
+            .free_lifetime_days
+            .flatten()
+            .is_some_and(|days| !(1..=3650).contains(&days))
         || input
             .daily_micros
             .is_some_and(|x| !(0..=1_000_000_000_000).contains(&x))
@@ -289,17 +302,20 @@ async fn allowance(
     .bind(user)
     .fetch_optional(&mut *tx)
     .await?;
-    let changed=sqlx::query(
-        "INSERT INTO studio_customer_overrides(user_id,free_allowance,daily_micros,suspended,reason)
-         SELECT id,$2,$3,$4,$5 FROM users WHERE id=$1
+    let changed: Option<String> = sqlx::query_scalar(
+        "INSERT INTO studio_customer_overrides(user_id,free_allowance,daily_micros,suspended,reason,free_lifetime_days)
+         SELECT id,$2,$3,$4,$5,$6 FROM users WHERE id=$1
          ON CONFLICT(user_id) DO UPDATE SET free_allowance=EXCLUDED.free_allowance,daily_micros=EXCLUDED.daily_micros,
-             suspended=EXCLUDED.suspended,reason=EXCLUDED.reason,updated_at=now()",
-    ).bind(user).bind(input.free_allowance).bind(input.daily_micros).bind(input.suspended).bind(reason).execute(&mut *tx).await?;
-    if changed.rows_affected() != 1 {
-        return Err(MISSING);
-    }
+             suspended=EXCLUDED.suspended,reason=EXCLUDED.reason,updated_at=now(),
+             free_lifetime_days=CASE WHEN $7 THEN EXCLUDED.free_lifetime_days ELSE studio_customer_overrides.free_lifetime_days END
+         RETURNING to_jsonb(studio_customer_overrides)::text",
+    ).bind(user).bind(input.free_allowance).bind(input.daily_micros).bind(input.suspended).bind(reason)
+        .bind(input.free_lifetime_days.flatten()).bind(input.free_lifetime_days.is_some())
+        .fetch_optional(&mut *tx).await?;
+    let after = parse(&changed.ok_or(MISSING)?)?;
     audit(&mut tx,actor,"studio.allowance.override",json!({"user":user,"before":before.as_deref().map(parse).transpose()?,
-      "free":input.free_allowance,"budget_micros":input.daily_micros,"suspended":input.suspended,"reason":reason})).await?;
+      "free":input.free_allowance,"budget_micros":input.daily_micros,"suspended":input.suspended,"reason":reason,
+      "free_lifetime_days":after["free_lifetime_days"]})).await?;
     tx.commit().await?;
     Ok(StatusCode::NO_CONTENT)
 }
