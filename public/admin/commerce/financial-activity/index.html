@@ -41,6 +41,27 @@
                 <button type="button" id="previous" disabled>Previous page</button>
                 <button type="button" id="next" disabled>Next page</button>
             </section>
+            <section><h2>Shared project expenses</h2>
+                <form id="shared-project"><label>Project ID<input name="project" required></label><button>Load project</button></form>
+                <div id="shared-history"></div>
+                <form id="shared-post" hidden>
+                    <label>Source<select name="source" required></select></label>
+                    <fieldset id="shared-design" hidden>
+                        <label>Invoice reference<input name="reference" maxlength="140"></label>
+                        <label>Original amount<input name="amount" inputmode="decimal"></label>
+                        <label>Currency<input name="currency" maxlength="3" value="CAD"></label>
+                    </fieldset>
+                    <fieldset id="shared-rate" hidden>
+                        <label>CAD per unit<input name="rate" inputmode="decimal"></label>
+                        <label>Rate source<input name="rate_source" maxlength="140"></label>
+                        <label>Effective date<input type="date" name="rate_on"></label>
+                    </fieldset>
+                    <fieldset id="shared-lines"><legend>Allocate by line price. Leave all unchecked for unallocated costs.</legend></fieldset>
+                    <label>Reason<input name="note" required maxlength="1000"></label>
+                    <button>Record expense or correction</button>
+                </form>
+                <script type="module" src="/admin/commerce/financial-activity/shared.js"></script>
+            </section>
             <section><h2>Order expenses</h2>
                 <form id="expense-order"><label>Order ID<input name="order" type="text" required></label><button>Open expenses</button></form>
                 <div id="expense-ledger"></div>

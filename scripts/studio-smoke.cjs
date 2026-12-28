@@ -868,7 +868,7 @@ async function documentSmoke(customer, stranger, staff, order) {
     assert.deepEqual(after.entries.map(row=>row.amount_cents).sort((a,b)=>a-b),[-125,125]);
     filters.set('kind','order_expense');
     const expenseReport = (await call('/api/admin/commerce/financial-activity?' + filters, { cookie: staff.cookie })).result;
-    assert.deepEqual(expenseReport.summary.map(row => [row.stream,row.amount_micros,row.entries]), [['packaging','0',2]]);
+    assert.deepEqual(expenseReport.summary.map(row => [row.stream,row.amount_micros,row.entries]), [['design','2005000',1],['packaging','0',2]]);
     const line_id = before.lines[0].id;
     const earmarked = { ...expense, id: randomUUID(), source_reference: 'Fixture earmarked ' + randomUUID(), amount_cents: 27, line_id };
     await call(expenses,{cookie:staff.cookie,method:'POST',body:{...earmarked,line_id:randomUUID()},status:404});
@@ -1600,6 +1600,45 @@ async function studioServiceSales(customer,stranger,staff,request,project,versio
         key:randomUUID(),amount_cents:1131,reason:'Fixture blocked deposit refund',manual_returned:true
     }});
     await call('/api/admin/orders/'+payment,{cookie:admin,method:'POST',status:204,body:'confirm_payment'});
+    const shared = '/api/admin/commerce/shared-expenses';
+    const source = shared + '?project=' + project;
+    const usage = randomUUID();
+    sql(`WITH key AS (INSERT INTO studio_credentials(provider,nonce,sealed)
+        VALUES('tripo',decode(repeat('00',12),'hex'),'fixture') RETURNING version)
+        INSERT INTO studio_usage(id,user_id,project_id,provider,operation,model,credential_version,
+            quote_micros,input_rate,output_rate,status,provider_cost,provider_currency,settled_at)
+        SELECT '${usage}','${customer.id}','${project}','tripo','text','fixture',version,
+            1,0,0,'released','0.105','USD',now() FROM key`);
+    await call(source, {cookie,status:401});
+    const data = (await call(source,{cookie:admin})).result;
+    const lines = data.lines.filter(l => [deposit,payment].includes(l.order_id)).map(l => l.line_id);
+    assert.equal(lines.length,2);
+    const expense = {id:randomUUID(),usage_id:usage,lines,note:'Released fixture charge'};
+    const post = (body,status=204,session=admin) => call(shared,{method:'POST',cookie:session,status,body});
+    await post(expense,401,cookie);
+    await post(expense,409);
+    const exchange = {rate:'1.00',source:'Test fixture',effective_on:'2025-01-01'};
+    const converted = {...expense,exchange};
+    await post({...converted,lines:[lines[0],randomUUID()]},409);
+    await Promise.all([post(converted),post(converted)]);
+    await post({...converted,id:randomUUID()},409);
+    const expenseHistory = async () => (await call(source,{cookie:admin})).result.history;
+    const initial = (await expenseHistory())[0];
+    assert.equal(initial.cad_cents,11);
+    assert.deepEqual(initial.allocations.map(a=>a.cents).sort(),[3,8]);
+    const correction = {id:randomUUID(),previous:expense.id,lines,note:'Correct fixture rate',
+        exchange:{...exchange,rate:'2.00'}};
+    await post(correction);
+    await post({...correction,id:randomUUID()},409);
+    await post({id:randomUUID(),design:{request,reference:randomUUID(),amount:'2.005',currency:'CAD'},
+        lines,note:'Professional design invoice'});
+    assert.equal((await expenseHistory()).length,3);
+    assert.equal(sql("SELECT sum(cents) FROM commerce_shared_allocations WHERE kind='ai' AND order_id IN ('"+deposit+"','"+payment+"')"),'21');
+    assert.equal(sql("SELECT sum(cents) FROM commerce_shared_allocations WHERE kind='design' AND order_id IN ('"+deposit+"','"+payment+"')"),'201');
+    const contribution = (await call('/api/admin/commerce/orders/'+deposit+'/contribution',{cookie:admin})).result;
+    assert.equal(contribution.categories.find(c=>c.cost.kind==='ai').cost.observed_cents,5);
+    assert.equal(contribution.categories.find(c=>c.cost.kind==='design').cost.observed_cents,46);
+    console.log('Shared expenses passed for permissions, released charges, rate corrections and exact splits.');
     console.log('Professional design smoke passed for itemized fees, deposits, discounted balances and frozen accepted quotes.');
 
     const op='/api/admin/studio/versions/'+version;

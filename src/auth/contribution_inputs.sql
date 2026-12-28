@@ -11,6 +11,7 @@ manual AS (
     WHERE r.order_id=$1 AND i.state IN ('approved','submitted','disputed')
 ), known AS (
     SELECT kind,id,amount_cents FROM manual
+    UNION ALL SELECT kind,expense_id,sum(cents)::bigint FROM commerce_shared_allocations WHERE order_id=$1 GROUP BY kind,expense_id
     UNION ALL SELECT 'manufacturing',id,total_cents FROM supplier WHERE state='approved'
     UNION ALL SELECT 'manufacturing',e.id,-e.amount_cents FROM manufacturing_invoice_settlements e
     JOIN supplier i ON i.id=e.invoice_id WHERE e.kind='credit' AND i.state='approved'
@@ -22,11 +23,9 @@ SELECT c.kind,t.observed_cents,coalesce(t.source_ids,'{}') AS source_ids,
        CASE WHEN c.kind='manufacturing' THEN EXISTS (SELECT 1 FROM supplier WHERE state<>'approved')
            OR EXISTS (SELECT 1 FROM work WHERE NOT EXISTS (
                SELECT 1 FROM manufacturing_partner_invoices i WHERE i.assignment_id=work.id AND i.state='approved'))
-            WHEN c.kind='ai' THEN EXISTS (
-               SELECT 1 FROM studio_usage u WHERE (u.status<>'released' OR u.provider_cost IS NOT NULL) AND u.project_id IN (
-                   SELECT v.project_id FROM commerce_order_lines l JOIN studio_versions v ON v.id=l.studio_version_id WHERE l.order_id=$1
-                   UNION SELECT r.project_id FROM commerce_orders o JOIN studio_quotes q ON q.id=o.studio_quote_id
-                   JOIN studio_service_requests r ON r.id=q.request_id WHERE o.id=$1))
+            WHEN c.kind IN ('ai','design') THEN EXISTS (
+               SELECT 1 FROM commerce_unresolved_project_costs u JOIN commerce_project_lines l ON l.project_id=u.project_id
+               WHERE l.order_id=$1 AND u.kind=c.kind AND (c.kind='ai' OR l.origin='studio_design'))
             ELSE false END AS unresolved_source,
        last.state AS review_state,last.observed_cents AS reviewed_cents,last.source_ids AS reviewed_ids
 FROM categories c LEFT JOIN totals t ON t.kind=c.kind

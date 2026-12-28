@@ -77,6 +77,17 @@ async fn list(
     Ok(delivery::private(rows))
 }
 
+pub(super) fn expense_error(error: sqlx::Error) -> Error {
+    if error
+        .as_database_error()
+        .is_some_and(|e| e.is_unique_violation())
+    {
+        CONFLICT
+    } else {
+        error.into()
+    }
+}
+
 async fn record(
     State(db): State<PgPool>,
     h: HeaderMap,
@@ -118,7 +129,7 @@ async fn record(
     let row = sqlx::query("INSERT INTO commerce_order_expenses(id,order_id,kind,source_reference,amount_cents,effective_on,note,actor,line_id)
         VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9) ON CONFLICT DO NOTHING")
         .bind(input.id).bind(order).bind(&input.kind).bind(reference).bind(input.amount_cents).bind(input.effective_on)
-        .bind(note).bind(actor).bind(input.line_id).execute(&mut *tx).await?;
+        .bind(note).bind(actor).bind(input.line_id).execute(&mut *tx).await.map_err(expense_error)?;
     if row.rows_affected() == 0 {
         let matches: Option<bool> = sqlx::query_scalar("SELECT order_id=$2 AND kind=$3 AND source_reference=$4 AND amount_cents=$5 AND effective_on=$6 AND note=$7
             AND line_id IS NOT DISTINCT FROM $8 FROM commerce_order_expenses WHERE id=$1 AND reverses IS NULL")

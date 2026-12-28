@@ -21,6 +21,7 @@ mod previews;
 mod promotions;
 pub(crate) use orders::worker as commerce_worker;
 mod recovery;
+mod shared_expenses;
 mod staff;
 mod studio;
 pub(crate) use studio::worker as studio_worker;
@@ -311,6 +312,7 @@ pub fn routes(db: PgPool) -> Router {
         .merge(studio::routes(db.clone()))
         .merge(orders::routes())
         .merge(order_expenses::routes())
+        .merge(shared_expenses::routes())
         .merge(order_contribution::routes())
         .merge(financial_activity::routes())
         .merge(commercial_documents::routes())
