@@ -3,7 +3,7 @@ use axum::extract::Path;
 use chrono::{DateTime, Utc};
 use serde::Serialize;
 use serde_json::Value;
-use sqlx::FromRow;
+use sqlx::{FromRow, Postgres, Transaction};
 
 const CONFIGURE: &str = "documents.configure";
 
@@ -19,6 +19,7 @@ struct Identity {
     receipt_prefix: String,
     refund_prefix: String,
     credit_prefix: String,
+    quotation_prefix: String,
 }
 
 #[derive(Clone, Copy, Deserialize, Serialize)]
@@ -120,41 +121,20 @@ fn render(
     order: Uuid,
     snapshot: &Snapshot,
 ) -> Result<Vec<u8>> {
-    use krilla::{
-        Document,
-        color::rgb,
-        geom::Point,
-        num::NormalizedF32,
-        page::PageSettings,
-        paint::Fill,
-        text::{Font, TextDirection},
-    };
-    use std::sync::LazyLock;
-
-    static FONT: LazyLock<Font> =
-        LazyLock::new(|| Font::new(FONT_DATA.into(), 0).expect("bundled Noto Sans"));
     let identity = &snapshot.identity;
     let sale = &snapshot.sale;
     let address = sale.billing.as_ref();
     let recipient = address
         .and_then(|value| value["recipient"].as_str())
         .unwrap_or(&sale.display_name);
-    let mut rows = vec![identity.business_name.clone()];
-    rows.extend(identity.address.lines().map(str::to_owned));
-    if !identity.registration.is_empty() {
-        rows.push(format!("Business registration {}", identity.registration));
-    }
-    if !identity.tax_number.is_empty() {
-        rows.push(format!("Tax registration {}", identity.tax_number));
-    }
-    rows.extend([
+    let mut rows = vec![
         String::new(),
         format!("Issued {} UTC", created.format("%Y-%m-%d")),
         format!("Order {order}"),
         format!("Order date {} UTC", sale.created_at.format("%Y-%m-%d")),
         format!("Customer {recipient}"),
         sale.email.clone(),
-    ]);
+    ];
     if let Some(address) = address {
         rows.extend(
             ["line1", "line2", "city", "province", "postal_code"]
@@ -208,6 +188,37 @@ fn render(
         ]);
         rows.push(format!("Total {}", cad(sale.total_cents)));
     }
+    render_pdf(kind.title(), number, identity, rows)
+}
+
+fn render_pdf(
+    title: &str,
+    number: &str,
+    identity: &Identity,
+    body: Vec<String>,
+) -> Result<Vec<u8>> {
+    use krilla::{
+        Document,
+        color::rgb,
+        geom::Point,
+        num::NormalizedF32,
+        page::PageSettings,
+        paint::Fill,
+        text::{Font, TextDirection},
+    };
+    use std::sync::LazyLock;
+
+    static FONT: LazyLock<Font> =
+        LazyLock::new(|| Font::new(FONT_DATA.into(), 0).expect("bundled Noto Sans"));
+    let mut rows = vec![identity.business_name.clone()];
+    rows.extend(identity.address.lines().map(str::to_owned));
+    if !identity.registration.is_empty() {
+        rows.push(format!("Business registration {}", identity.registration));
+    }
+    if !identity.tax_number.is_empty() {
+        rows.push(format!("Tax registration {}", identity.tax_number));
+    }
+    rows.extend(body);
     let rows: Vec<_> = rows.iter().flat_map(|row| wrap(row)).collect();
     let accent =
         u32::from_str_radix(identity.accent.trim_start_matches('#'), 16).unwrap_or(0x2a584c);
@@ -224,7 +235,7 @@ fn render(
             Point::from_xy(48.0, 55.0),
             FONT.clone(),
             24.0,
-            kind.title(),
+            title,
             false,
             TextDirection::Auto,
         );
@@ -340,9 +351,7 @@ async fn issue(
     let identity: Identity = sqlx::query_as("SELECT * FROM commerce_document_identity")
         .fetch_one(&mut *tx)
         .await?;
-    let sequence:i64=sqlx::query_scalar("UPDATE commerce_document_numbering SET next_number=next_number+1 WHERE kind=$1 RETURNING next_number-1")
-        .bind(key).fetch_one(&mut *tx).await?;
-    let number = format!("{}-{sequence:06}", input.kind.prefix(&identity));
+    let number = next_number(&mut tx, key, input.kind.prefix(&identity)).await?;
     let items: Vec<Lines> = sqlx::query_as(
         "SELECT coalesce(specification->>'name',origin) AS name,quantity,unit_cents
          FROM commerce_order_lines WHERE order_id=$1 ORDER BY id",
@@ -381,6 +390,16 @@ fn unavailable() -> Error {
     Error(StatusCode::NOT_FOUND, "Financial document unavailable")
 }
 
+async fn next_number(
+    tx: &mut Transaction<'_, Postgres>,
+    kind: &str,
+    prefix: &str,
+) -> Result<String> {
+    let sequence:i64=sqlx::query_scalar("UPDATE commerce_document_numbering SET next_number=next_number+1 WHERE kind=$1 RETURNING next_number-1")
+        .bind(kind).fetch_one(&mut **tx).await?;
+    Ok(format!("{prefix}-{sequence:06}"))
+}
+
 async fn download(
     State(db): State<PgPool>,
     h: HeaderMap,
@@ -392,7 +411,11 @@ async fn download(
          WHERE d.id=$1 AND d.order_id=$2 AND o.user_id=$3",
     )
     .bind(id).bind(order).bind(user).fetch_optional(&db).await?.ok_or_else(unavailable)?;
-    Ok((
+    Ok(pdf_attachment(&number, pdf))
+}
+
+fn pdf_attachment(number: &str, pdf: Vec<u8>) -> Response {
+    (
         [
             ("content-type", "application/pdf".to_owned()),
             (
@@ -404,7 +427,146 @@ async fn download(
         ],
         pdf,
     )
-        .into_response())
+        .into_response()
+}
+
+#[derive(FromRow, Serialize)]
+struct Quotation {
+    title: String,
+    kind: String,
+    display_name: String,
+    email: String,
+    note: String,
+    amount_cents: i64,
+    deposit_cents: i64,
+    quantity: Option<i64>,
+    fees: Option<Value>,
+    quoted_at: DateTime<Utc>,
+    expires_at: DateTime<Utc>,
+}
+
+async fn issue_quotation(
+    State(db): State<PgPool>,
+    h: HeaderMap,
+    Path(quote): Path<Uuid>,
+) -> Result<Response> {
+    origin(&h)?;
+    let user = customer(&db, &h).await?.0;
+    let mut tx = db.begin().await?;
+    let quotation: Quotation = sqlx::query_as(
+        "SELECT coalesce(q.snapshot->>'title',p.title) AS title,r.kind,u.display_name,u.email,
+                q.note,q.amount_cents,q.deposit_cents,(q.snapshot->>'quantity')::bigint AS quantity,
+                q.snapshot->'fees' AS fees,q.created_at AS quoted_at,q.expires_at
+         FROM studio_quotes q JOIN studio_service_requests r ON r.id=q.request_id
+         JOIN studio_projects p ON p.id=r.project_id JOIN users u ON u.id=p.user_id
+         WHERE q.id=$1 AND p.user_id=$2 AND p.state<>'deleted' FOR UPDATE OF q",
+    )
+    .bind(quote)
+    .bind(user)
+    .fetch_optional(&mut *tx)
+    .await?
+    .ok_or_else(unavailable)?;
+    let previous: Option<Uuid> =
+        sqlx::query_scalar("SELECT id FROM commerce_documents WHERE quote_id=$1")
+            .bind(quote)
+            .fetch_optional(&mut *tx)
+            .await?;
+    if let Some(id) = previous {
+        return Ok(delivery::private(json!({"id":id})));
+    }
+    let identity: Identity = sqlx::query_as("SELECT * FROM commerce_document_identity")
+        .fetch_one(&mut *tx)
+        .await?;
+    let number = next_number(&mut tx, "quotation", &identity.quotation_prefix).await?;
+    let service = match quotation.kind.as_str() {
+        "professional" => "Professional design",
+        "manufacturing" => "Manufacturing",
+        _ => return Err(unavailable()),
+    };
+    let mut rows = vec![
+        String::new(),
+        format!("Quote {quote}"),
+        format!(
+            "Quoted {} UTC",
+            quotation.quoted_at.format("%Y-%m-%d %H:%M")
+        ),
+        format!(
+            "Expires {} UTC",
+            quotation.expires_at.format("%Y-%m-%d %H:%M")
+        ),
+        format!("Customer {}", quotation.display_name),
+        quotation.email.clone(),
+        String::new(),
+        format!("{service} · {}", quotation.title),
+    ];
+    if let Some(quantity) = quotation
+        .quantity
+        .filter(|_| quotation.kind == "manufacturing")
+    {
+        rows.push(format!("Quantity {quantity}"));
+    }
+    rows.extend(quotation.note.lines().map(str::to_owned));
+    if let Some(fees) = &quotation.fees {
+        for (key, label) in [
+            ("consultation_cents", "Consultation"),
+            ("fixed_cents", "Fixed design fee"),
+            ("hourly_total_cents", "Design hours"),
+            ("revision_total_cents", "Revisions"),
+            ("minimum_adjustment_cents", "Minimum fee adjustment"),
+        ] {
+            if let Some(amount) = fees[key].as_i64().filter(|amount| *amount > 0) {
+                rows.push(format!("{label} {}", cad(amount)));
+            }
+        }
+    }
+    rows.push(format!("Quoted subtotal {}", cad(quotation.amount_cents)));
+    if quotation.deposit_cents > 0 {
+        rows.push(format!(
+            "Deposit before tax {}",
+            cad(quotation.deposit_cents)
+        ));
+    }
+    rows.push("Applicable tax is calculated during checkout.".into());
+    let pdf = render_pdf("Quotation", &number, &identity, rows)?;
+    let id = Uuid::new_v4();
+    let snapshot = json!({"identity":identity,"quotation":quotation});
+    sqlx::query(
+        "INSERT INTO commerce_documents(id,quote_id,kind,number,created_at,snapshot,contents)
+        VALUES($1,$2,'quotation',$3,now(),$4,$5)",
+    )
+    .bind(id)
+    .bind(quote)
+    .bind(number)
+    .bind(snapshot)
+    .bind(pdf)
+    .execute(&mut *tx)
+    .await?;
+    sqlx::query(
+        "INSERT INTO auth_audit_logs(user_id,event,details) VALUES($1,'commerce.documents.issued',
+        jsonb_build_object('document',$2::uuid,'quote',$3::uuid,'kind','quotation'))",
+    )
+    .bind(user)
+    .bind(id)
+    .bind(quote)
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(delivery::private(json!({"id":id})))
+}
+
+async fn download_quotation(
+    State(db): State<PgPool>,
+    h: HeaderMap,
+    Path((quote, id)): Path<(Uuid, Uuid)>,
+) -> Result<Response> {
+    let user = customer(&db, &h).await?.0;
+    let (number, pdf): (String,Vec<u8>) = sqlx::query_as(
+        "SELECT d.number,d.contents FROM commerce_documents d JOIN studio_quotes q ON q.id=d.quote_id
+         JOIN studio_service_requests r ON r.id=q.request_id JOIN studio_projects p ON p.id=r.project_id
+         WHERE d.id=$1 AND d.quote_id=$2 AND p.user_id=$3 AND p.state<>'deleted'",
+    )
+    .bind(id).bind(quote).bind(user).fetch_optional(&db).await?.ok_or_else(unavailable)?;
+    Ok(pdf_attachment(&number, pdf))
 }
 
 async fn settings(State(db): State<PgPool>, h: HeaderMap) -> Result<Response> {
@@ -438,6 +600,7 @@ async fn save(
         &input.receipt_prefix,
         &input.refund_prefix,
         &input.credit_prefix,
+        &input.quotation_prefix,
     ] {
         if !(1..=12).contains(&prefix.len())
             || !prefix
@@ -449,10 +612,11 @@ async fn save(
     }
     let mut tx = db.begin().await?;
     let changed=sqlx::query("UPDATE commerce_document_identity SET revision=revision+1,business_name=$2,address=$3,
-        registration=$4,tax_number=$5,accent=$6,invoice_prefix=$7,receipt_prefix=$8,refund_prefix=$9,credit_prefix=$10
+        registration=$4,tax_number=$5,accent=$6,invoice_prefix=$7,receipt_prefix=$8,refund_prefix=$9,credit_prefix=$10,quotation_prefix=$11
         WHERE revision=$1")
         .bind(input.revision).bind(input.business_name).bind(input.address).bind(input.registration).bind(input.tax_number)
         .bind(input.accent).bind(input.invoice_prefix).bind(input.receipt_prefix).bind(input.refund_prefix).bind(input.credit_prefix)
+        .bind(input.quotation_prefix)
         .execute(&mut *tx).await?;
     if changed.rows_affected() != 1 {
         return Err(Error(
@@ -474,6 +638,14 @@ pub(super) fn routes() -> Router<PgPool> {
     Router::new()
         .route("/api/orders/{order}/documents", post(issue))
         .route("/api/orders/{order}/documents/{id}", get(download))
+        .route(
+            "/api/studio/quotes/{quote}/documents",
+            post(issue_quotation),
+        )
+        .route(
+            "/api/studio/quotes/{quote}/documents/{id}",
+            get(download_quotation),
+        )
         .route(
             "/api/admin/commerce/documents/settings",
             get(settings).post(save),

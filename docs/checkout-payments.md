@@ -97,3 +97,5 @@ Customers can download invoices and receipts for paid orders from the order deta
 Staff with `documents.configure` can update the business name, address, registration details, heading colour and number prefixes under Commerce > Financial documents. Supply the actual business and tax registration numbers where applicable. Each document type has its own sequence, and changing a prefix does not reset the sequence. Migration 0045 adds the settings, sequences and immutable document store.
 
 The embedded font covers Latin, Greek and Cyrillic text. Other scripts require additional fonts and layout support. [Noto Sans source and licence](https://github.com/google/fonts/tree/d50d12f162efc7bde4ce60f64b03949c56c9f317/ofl/notosans)
+
+Studio customers can also download their professional design and manufacturing quotations. The PDF records the quote subtotal, expiry and applicable deposit before tax. Checkout calculates the applicable tax. Quotation documents use a separate configurable prefix and sequence. Manufacturing quotations contain the customer price and quantity. Private partner quotes and cost details stay in the manufacturing workspace.

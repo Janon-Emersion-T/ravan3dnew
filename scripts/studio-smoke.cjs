@@ -127,6 +127,7 @@ async function chromium(customer, staff, project, partner, manufacturingOrder, o
         await setSession(customer);
         await cdp('Page.navigate', { url: app.origin + '/studio/?project=' + project });
         await waitFor("document.getElementById('project-title')?.textContent === 'Desk tray smoke'");
+        await waitFor("Array.from(document.querySelectorAll('button')).some(button => button.textContent === 'Download quotation PDF')");
         await evaluate("Array.from(document.querySelectorAll('#versions button')).find(b => b.textContent === 'Preview').click()");
         await waitFor("Boolean(document.querySelector('#viewer canvas')) && document.getElementById('model-status')?.textContent.startsWith('Visual')");
         await evaluate("Array.from(document.querySelectorAll('#version-tools button')).find(b => b.textContent === 'Projection').click()");
@@ -161,6 +162,7 @@ async function chromium(customer, staff, project, partner, manufacturingOrder, o
         await cdp('Emulation.clearDeviceMetricsOverride');
         await cdp('Page.navigate', { url: app.origin + '/admin/commerce/documents/' });
         await waitFor("document.querySelector('input[name=invoice_prefix]')?.value === 'INV'");
+        await waitFor("document.querySelector('input[name=quotation_prefix]')?.value === 'QUO'");
         await cdp('Page.navigate', { url: app.origin + '/admin/commerce/memberships/' });
         await waitFor("document.getElementById('tier')?.textContent.includes('Fixture member')");
         await cdp('Page.navigate', { url: app.origin + '/admin/commerce/promotions/' });
@@ -1394,6 +1396,29 @@ async function paidCredits(customer,stranger,staff){
     console.log('Credit sale smoke passed for verified issuance, duplicate payment and refund revocation.');
 }
 
+async function quotationDocumentSmoke(quote, customer, stranger) {
+    const endpoint = '/api/studio/quotes/' + quote + '/documents';
+    const method = 'POST';
+    await call(endpoint, { method, cookie: stranger.cookie, status: 404 });
+    const issued = await Promise.all([
+        call(endpoint, { method, cookie: customer.cookie }),
+        call(endpoint, { method, cookie: customer.cookie }),
+    ]);
+    const id = issued[0].result.id;
+    assert.ok(id);
+    assert.equal(issued[1].result.id, id);
+    await call(endpoint + '/' + id, { cookie: stranger.cookie, status: 404 });
+    const response = await fetch(new URL(endpoint + '/' + id, app), { headers: { Cookie: customer.cookie } });
+    assert.equal(response.status, 200);
+    assert.equal(response.headers.get('content-type'), 'application/pdf');
+    assert.match(response.headers.get('content-disposition'), /^attachment; filename=QUO-[0-9]+\.pdf$/);
+    assert.equal(Buffer.from(await response.arrayBuffer()).subarray(0, 5).toString(), '%PDF-');
+    const snapshot = JSON.parse(sql("SELECT snapshot FROM commerce_documents WHERE id='" + id + "'"));
+    assert.deepEqual(Object.keys(snapshot).sort(), ['identity', 'quotation']);
+    assert.equal(Object.hasOwn(snapshot.quotation, 'partner_price'), false);
+    return snapshot.quotation;
+}
+
 async function studioServiceSales(customer,stranger,staff,request,project,version,file){
     const cookie=customer.cookie;
     const admin=staff.cookie;
@@ -1410,6 +1435,8 @@ async function studioServiceSales(customer,stranger,staff,request,project,versio
         fees:{consultation:true,fixed:false,hours:2,revisions:1,deposit_cents:1001}
     }})).result;
     const quotePath='/api/studio/quotes/'+quoted.id;
+    const quoteDocument = await quotationDocumentSmoke(quoted.id, customer, stranger);
+    assert.deepEqual([quoteDocument.amount_cents, quoteDocument.deposit_cents], [4500, 1001]);
     await call(quotePath+'/decision',{cookie,method:'POST',status:204,body:{decision:'accepted'}});
     const review=(await call(quotePath+'/design?billing='+billing,{cookie})).result;
     assert.equal(review.terms.subtotal_cents,1001);
@@ -1610,6 +1637,9 @@ async function main() {
     const {partner,offer,otherPartner}=await partnerSmoke(customer,staff);
     const approval=await partnerQuoteSmoke(customer,staff,partner,otherPartner,offer,request.id,dimensioned.version);
     const quote=await partnerRetailSmoke(staff,request.id,approval,offer);
+    const manufacturingDocument = await quotationDocumentSmoke(quote.id, customer, stranger);
+    assert.equal(manufacturingDocument.amount_cents, 3520);
+    console.log('Quotation PDF smoke passed for concurrent issuance, owner isolation and private cost exclusion.');
     await call('/api/studio/quotes/' + quote.id + '/decision', { cookie, method: 'POST', status: 204, body: { decision: 'accepted' } });
     await call('/api/admin/commerce/collection', { cookie: admin, method: 'POST', status: 204, body: {
         enabled: true, tax_basis_points: 500, location: 'Test collection location', instructions: 'Test only', hold_hours: 24,

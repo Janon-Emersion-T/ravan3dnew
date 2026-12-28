@@ -506,6 +506,11 @@ function services(project){
         record.append(node('p',requestTypes[request.kind]+' · '+request.state));
         const quote=request.quote;
         if(!quote)return record;
+        record.append(button('Download quotation PDF', async () => {
+            const endpoint = root + '/quotes/' + quote.id + '/documents';
+            const { id } = await api(endpoint, { method: 'POST' });
+            location.assign(endpoint + '/' + id);
+        }));
         record.append(node('p',money(quote.amount_cents)+' · Expires '+new Date(quote.expires_at).toLocaleDateString()),node('p',quote.note));
         if(request.kind==='manufacturing'&&quote.quantity>1)record.append(node('p',quote.quantity+' items'));
         if(request.kind==='manufacturing'&&quote.approved_weight_g)record.append(node('p',quote.approved_weight_g+' g approved per item'));
