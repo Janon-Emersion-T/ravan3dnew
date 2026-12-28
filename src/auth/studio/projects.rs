@@ -197,6 +197,7 @@ pub(super) async fn detail(
             'requests',coalesce((SELECT jsonb_agg(r ORDER BY r.created_at DESC) FROM (
                 SELECT s.id,s.kind,s.state,s.version_id,s.created_at,
                        s.specification->>'professional_instructions' AS professional_instructions,
+                       s.specification->>'professional_reference_id' AS professional_reference_id,
                        CASE WHEN $2::uuid IS NULL THEN s.assigned_to END AS assigned_to,
                        CASE WHEN $2::uuid IS NULL THEN s.private_note END AS private_note,
                        (SELECT jsonb_build_object(

@@ -1,8 +1,14 @@
 use super::*;
+use base64::{Engine, engine::general_purpose::STANDARD};
+use std::io::Cursor;
 
 const UNSUPPORTED: Error = Error(
     StatusCode::UNPROCESSABLE_ENTITY,
-    "Printable text requires an approved millimetre rectangular solid with room for the text. Use Professional design for other shapes.",
+    "Printable relief requires an approved millimetre rectangular solid with room for the design. Use Professional design for other shapes.",
+);
+const INVALID_LOGO: Error = Error(
+    StatusCode::UNPROCESSABLE_ENTITY,
+    "Use a PNG up to 24 by 24 pixels with opaque black artwork and a white or transparent background.",
 );
 
 #[derive(Deserialize)]
@@ -15,11 +21,26 @@ pub(in crate::auth::studio) enum Relief {
 #[derive(Deserialize)]
 pub(in crate::auth::studio) struct Text {
     pub text: String,
-    pub relief: Relief,
-    pub pixel_pitch_mm: f64,
-    pub depth_mm: f64,
-    pub offset_x_mm: f64,
-    pub offset_z_mm: f64,
+    #[serde(flatten)]
+    placement: Placement,
+}
+
+#[derive(Deserialize)]
+pub(in crate::auth::studio) struct Logo {
+    png_base64: String,
+    rights_confirmed: bool,
+    quarter_turns: u8,
+    #[serde(flatten)]
+    placement: Placement,
+}
+
+#[derive(Deserialize)]
+struct Placement {
+    relief: Relief,
+    pixel_pitch_mm: f64,
+    depth_mm: f64,
+    offset_x_mm: f64,
+    offset_z_mm: f64,
 }
 
 fn glyph(c: u8) -> Option<[u8; 7]> {
@@ -175,21 +196,81 @@ pub(in crate::auth::studio) fn apply(
     options: &Text,
 ) -> Result<(Vec<u8>, Geometry)> {
     let text = options.text.trim();
-    let pitch = options.pixel_pitch_mm;
-    let depth = options.depth_mm;
-    if text.is_empty()
-        || text.len() > 16
-        || !(2. ..=15.).contains(&pitch)
-        || !(0.6..=5.).contains(&depth)
-        || !options.offset_x_mm.is_finite()
-        || !options.offset_z_mm.is_finite()
-    {
+    if text.is_empty() || text.len() > 16 {
         return Err(bad());
     }
     let letters: Vec<_> = text
         .bytes()
         .map(|c| glyph(c.to_ascii_uppercase()).ok_or_else(bad))
         .collect::<Result<_>>()?;
+    let mask: Vec<Vec<bool>> = (0..7)
+        .map(|row| {
+            (0..letters.len() * 6 - 1)
+                .map(|column| {
+                    let bit = column % 6;
+                    bit < 5 && letters[column / 6][row] & (1 << (4 - bit)) != 0
+                })
+                .collect()
+        })
+        .collect();
+    apply_mask(bytes, units, &options.placement, &mask)
+}
+
+pub(in crate::auth::studio) fn apply_logo(
+    bytes: &[u8],
+    units: &str,
+    options: &Logo,
+) -> Result<(Vec<u8>, Geometry)> {
+    if !options.rights_confirmed || options.quarter_turns > 3 || options.png_base64.len() > 24_000 {
+        return Err(bad());
+    }
+    let png = STANDARD
+        .decode(&options.png_base64)
+        .map_err(|_| INVALID_LOGO)?;
+    if image::guess_format(&png).ok() != Some(image::ImageFormat::Png) {
+        return Err(INVALID_LOGO);
+    }
+    let mut reader = image::ImageReader::with_format(Cursor::new(png), image::ImageFormat::Png);
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(24);
+    limits.max_image_height = Some(24);
+    limits.max_alloc = Some(64 * 1024);
+    reader.limits(limits);
+    let image = reader.decode().map_err(|_| INVALID_LOGO)?.to_rgba8();
+    let mut mask = (0..image.height())
+        .map(|y| {
+            (0..image.width())
+                .map(|x| match image.get_pixel(x, y).0 {
+                    [0, 0, 0, 255] => Ok(true),
+                    [255, 255, 255, 255] | [_, _, _, 0] => Ok(false),
+                    _ => Err(INVALID_LOGO),
+                })
+                .collect::<Result<Vec<_>>>()
+        })
+        .collect::<Result<Vec<_>>>()?;
+    for _ in 0..options.quarter_turns {
+        mask = (0..mask[0].len())
+            .map(|x| mask.iter().rev().map(|row| row[x]).collect())
+            .collect();
+    }
+    apply_mask(bytes, units, &options.placement, &mask)
+}
+
+fn apply_mask(
+    bytes: &[u8],
+    units: &str,
+    options: &Placement,
+    mask: &[Vec<bool>],
+) -> Result<(Vec<u8>, Geometry)> {
+    let pitch = options.pixel_pitch_mm;
+    let depth = options.depth_mm;
+    if !(2. ..=15.).contains(&pitch)
+        || !(0.6..=5.).contains(&depth)
+        || !options.offset_x_mm.is_finite()
+        || !options.offset_z_mm.is_finite()
+    {
+        return Err(bad());
+    }
     if units != "mm" {
         return Err(UNSUPPORTED);
     }
@@ -198,7 +279,8 @@ pub(in crate::auth::studio) fn apply(
     if !raised && high[1] - low[1] - depth < 1.5 {
         return Err(UNSUPPORTED);
     }
-    let columns = letters.len() * 6 - 1;
+    let columns = mask[0].len();
+    let rows = mask.len();
     let start = |axis: usize, cells: usize, offset: f64| {
         let span = (cells as f64 - 0.25) * pitch;
         let start = (low[axis] + high[axis] - span) * 0.5 + offset;
@@ -213,25 +295,20 @@ pub(in crate::auth::studio) fn apply(
         columns,
         pitch,
     );
-    let z = grid(low[2], high[2], start(2, 7, options.offset_z_mm)?, 7, pitch);
+    let z = grid(
+        low[2],
+        high[2],
+        start(2, rows, options.offset_z_mm)?,
+        rows,
+        pitch,
+    );
     let y = if raised {
         [low[1], high[1], high[1] + depth]
     } else {
         [low[1], high[1] - depth, high[1]]
     };
-    let marked = |x: usize, z: usize| {
-        if x % 2 != 1 || z % 2 != 1 {
-            return false;
-        }
-        let column = x / 2;
-        let bit = column % 6;
-        bit < 5 && letters[column / 6][z / 2] & (1 << (4 - bit)) != 0
-    };
-    let pixels = letters
-        .iter()
-        .flatten()
-        .map(|row| row.count_ones())
-        .sum::<u32>();
+    let marked = |x: usize, z: usize| x % 2 == 1 && z % 2 == 1 && mask[z / 2][x / 2];
+    let pixels = mask.iter().flatten().filter(|&&marked| marked).count() as u32;
     if pixels == 0 {
         return Err(bad());
     }
@@ -258,6 +335,47 @@ mod tests {
     use super::*;
 
     #[test]
+    fn bounded_logo_rotates_and_forms_a_closed_relief() {
+        let base = encode_glb(&surface(
+            &[0., 12.],
+            &[0., 4., 8.],
+            &[0., 35.],
+            |_, _| true,
+            true,
+        ))
+        .unwrap();
+        let mut image = image::RgbaImage::from_pixel(6, 3, image::Rgba([255, 255, 255, 255]));
+        image.put_pixel(0, 0, image::Rgba([0, 0, 0, 255]));
+        image.put_pixel(5, 2, image::Rgba([0, 0, 0, 255]));
+        let mut png = Cursor::new(Vec::new());
+        image.write_to(&mut png, image::ImageFormat::Png).unwrap();
+        let mut logo = Logo {
+            png_base64: STANDARD.encode(png.into_inner()),
+            rights_confirmed: true,
+            quarter_turns: 0,
+            placement: Placement {
+                relief: Relief::Recessed,
+                pixel_pitch_mm: 2.,
+                depth_mm: 1.,
+                offset_x_mm: 0.,
+                offset_z_mm: 0.,
+            },
+        };
+        assert!(apply_logo(&base, "mm", &logo).is_err());
+        logo.quarter_turns = 1;
+        let (bytes, shape) = apply_logo(&base, "mm", &logo).unwrap();
+        assert!(shape.closed_edges);
+        assert_eq!(shape.dimensions, [12., 8., 35.]);
+        assert!((shape.solid_volume.unwrap() - (12. * 8. * 35. - 4.5)).abs() < 1e-6);
+        assert!(binary_stl_in_mm(&bytes).is_ok());
+        logo.rights_confirmed = false;
+        assert!(apply_logo(&base, "mm", &logo).is_err());
+        logo.rights_confirmed = true;
+        logo.png_base64 = STANDARD.encode(b"<svg/>");
+        assert!(apply_logo(&base, "mm", &logo).is_err());
+    }
+
+    #[test]
     fn raised_and_recessed_text_modify_the_exported_closed_solid() {
         let base = encode_glb(&surface(
             &[0., 60.],
@@ -270,11 +388,13 @@ mod tests {
         for (relief, height, sign) in [(Relief::Raised, 9., 1.), (Relief::Recessed, 8., -1.)] {
             let input = Text {
                 text: "A1".into(),
-                relief,
-                pixel_pitch_mm: 2.,
-                depth_mm: 1.,
-                offset_x_mm: 0.,
-                offset_z_mm: 0.,
+                placement: Placement {
+                    relief,
+                    pixel_pitch_mm: 2.,
+                    depth_mm: 1.,
+                    offset_x_mm: 0.,
+                    offset_z_mm: 0.,
+                },
             };
             let (file, model) = apply(&base, "mm", &input).unwrap();
             assert_eq!(model.dimensions, [60., height, 35.]);
@@ -302,8 +422,11 @@ mod tests {
                     &base,
                     "mm",
                     &Text {
-                        offset_x_mm: 25.,
-                        ..input
+                        placement: Placement {
+                            offset_x_mm: 25.,
+                            ..input.placement
+                        },
+                        text: input.text,
                     }
                 )
                 .is_err()

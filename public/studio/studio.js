@@ -326,48 +326,75 @@ function orientationForm(project,version){
     return panel;
 }
 
-function printableTextForm(project, version){
+function printableReliefForm(project, version, logo=false){
     const panel=node('details');
-    panel.dataset.printableVersion=version.id;
-    panel.append(node('summary','Printable text'));
+    if(logo)panel.dataset.printableLogoVersion=version.id;
+    else panel.dataset.printableVersion=version.id;
+    const subject=logo?'logo':'text';
+    panel.append(node('summary','Printable '+subject));
     const form=node('form');
     const [textLabel,text]=input('Text (A–Z, 0–9, spaces and hyphens)','text',{required:true,maxLength:16});
+    const [fileLabel,file]=input('Logo image','file',{required:true,accept:'image/png,image/jpeg'});
+    const [rightsLabel,rights]=input('I have permission to use this artwork','checkbox',{required:true});
+    const [rotationLabel,rotation]=input('Logo rotation','select');
+    rotation.replaceChildren(...[0,90,180,270].map((n,i)=>new Option(n+'°',i)));
     const [reliefLabel,relief]=input('Relief','select');
     relief.replaceChildren(new Option('Raised dots','raised'),new Option('Engraved dots','recessed'));
     const [sizeLabel,size]=input('Dot pitch (mm)','number',{min:2,max:15,step:0.1,value:2,required:true});
     const [depthLabel,depth]=input('Relief depth (mm)','number',{min:0.6,max:5,step:0.1,value:1,required:true});
     const [xLabel,x]=input('Width offset from centre (mm)','number',{step:0.1,value:0,required:true});
     const [zLabel,z]=input('Depth offset from centre (mm)','number',{step:0.1,value:0,required:true});
-    const endpoint=path(project.id,'/versions/'+version.id+'/personalize');
-    const values=()=>({revision:project.revision,text:text.value,relief:relief.value,
-        pixel_pitch_mm:Number(size.value),depth_mm:Number(depth.value),offset_x_mm:Number(x.value),offset_z_mm:Number(z.value)});
+    const endpoint=path(project.id,'/versions/'+version.id+(logo?'/personalize-logo':'/personalize'));
+    const values=()=>({revision:project.revision,relief:relief.value,pixel_pitch_mm:Number(size.value),
+        depth_mm:Number(depth.value),offset_x_mm:Number(x.value),offset_z_mm:Number(z.value),
+        ...(logo?{quarter_turns:Number(rotation.value),rights_confirmed:rights.checked}:{text:text.value})});
+    let reviewed;
     const save=button('Save printable version',async()=>{
         if(editDirty)throw new Error('Save the project specification before editing geometry.');
-        await api(endpoint,{method:'POST',body:values()});
+        if(!reviewed)throw new Error('Preview the current placement before saving.');
+        await api(endpoint,{method:'POST',body:reviewed});
         await refresh();
-        show('Printable text version created for review.');
+        show('Printable '+subject+' version created for review.');
     });
     save.disabled=true;
-    form.oninput=()=>{save.disabled=true;};
+    form.oninput=()=>{save.disabled=true;reviewed=undefined;};
     formAction(form,async()=>{
         if(editDirty)throw new Error('Save the project specification before editing geometry.');
         save.disabled=true;
         const placement=values();
+        const artwork=file.files[0];
+        let png_base64;
+        if(logo){
+            if(!artwork || artwork.size>18_000)throw new Error('Use a monochrome PNG under 18 KB for automatic relief.');
+            png_base64=btoa(String.fromCharCode(...new Uint8Array(await artwork.arrayBuffer())));
+        }
+        const body={...placement,...(logo?{png_base64}:{})};
         const response=await fetch(endpoint,{method:'POST',cache:'no-store',headers:{'Content-Type':'application/json'},
-            body:JSON.stringify({...placement,preview_only:true})});
+            body:JSON.stringify({...body,preview_only:true})});
         if(!response.ok)throw new Error((await response.json()).error);
         const url=URL.createObjectURL(await response.blob());
-        try {await preview(url,'Printable text geometry preview. Save to create a version.');}
+        try {await preview(url,'Printable '+subject+' geometry preview. Save to create a version.');}
         finally {URL.revokeObjectURL(url);}
-        save.disabled=JSON.stringify(placement)!==JSON.stringify(values());
+        if(JSON.stringify(placement)===JSON.stringify(values()) && artwork===file.files[0]){
+            reviewed=body;
+            save.disabled=false;
+        }
     });
-    form.append(textLabel,reliefLabel,sizeLabel,depthLabel,xLabel,zLabel,node('button','Preview printable text'),save);
-    panel.append(node('p','Dot-matrix text is supported on the top of an approved rectangular solid measured in millimetres.'),form);
+    form.append(...(logo?[fileLabel,rightsLabel,rotationLabel]:[textLabel]),reliefLabel,sizeLabel,depthLabel,xLabel,zLabel,
+        node('button','Preview printable '+subject),save);
+    panel.append(node('p',logo?'Use black artwork on a white or transparent PNG up to 24 × 24 pixels.':'Dot-matrix text is supported on the top of an approved rectangular solid measured in millimetres.'),form);
     if(config.professional)panel.append(button('Request professional design for this placement',async()=>{
         if(!form.reportValidity())return;
         if(editDirty)throw new Error('Save the project specification before requesting professional design.');
-        await api(path(project.id,'/services'),{method:'POST',body:{kind:'professional',source_version:version.id,
-            instructions:`Printable ${relief.value} text: ${text.value}. Dot pitch ${size.value} mm, depth ${depth.value} mm. Width offset ${x.value} mm, depth offset ${z.value} mm.`}});
+        let reference_id;
+        if(logo){
+            const artwork=file.files[0];
+            const extension=artwork.type==='image/png'?'png':'jpg';
+            const reference=await api(path(project.id,'/files'),{method:'PUT',file:new File([artwork],'Logo reference.'+extension,{type:artwork.type})});
+            reference_id=reference.id;
+        }
+        await api(path(project.id,'/services'),{method:'POST',body:{kind:'professional',source_version:version.id,reference_id,
+            instructions:`Printable ${relief.value} ${logo?'logo with '+rotation.value+' quarter turns':'text: '+text.value}. Dot pitch ${size.value} mm, depth ${depth.value} mm. Width offset ${x.value} mm, depth offset ${z.value} mm.`}});
         await refresh();
         show('Professional design request submitted.');
     }));
@@ -493,7 +520,7 @@ function versions(project){
             const panel=processingForm(project,version);
             if(panel)entry.append(panel);
             entry.append(orientationForm(project,version));
-            entry.append(printableTextForm(project,version));
+            entry.append(printableReliefForm(project,version),printableReliefForm(project,version,true));
         }
         if(version.can_preview) entry.append(button('Preview',async()=>{
             await preview(path(project.id,'/files/'+version.file_id),

@@ -340,7 +340,9 @@ async fn remove(
     let removed=sqlx::query(
         "DELETE FROM studio_files f WHERE project_id=$1 AND id=$2 AND kind='reference' AND NOT EXISTS(
          SELECT 1 FROM studio_jobs j WHERE j.project_id=f.project_id AND
-          j.snapshot->'references' @> jsonb_build_array(jsonb_build_object('id',f.id::text)))",
+          j.snapshot->'references' @> jsonb_build_array(jsonb_build_object('id',f.id::text)))
+         AND NOT EXISTS(SELECT 1 FROM studio_service_requests r WHERE r.project_id=f.project_id
+          AND r.specification->>'professional_reference_id'=f.id::text)",
     ).bind(project).bind(id).execute(&mut *tx).await?;
     if removed.rows_affected() != 1 {
         return Err(CHANGED);
@@ -599,6 +601,33 @@ async fn derive_geometry(
 }
 
 #[derive(Deserialize)]
+struct LogoPersonalization {
+    revision: i64,
+    #[serde(default)]
+    preview_only: bool,
+    #[serde(flatten)]
+    logo: geometry::personalization::Logo,
+}
+
+async fn personalize_logo(
+    State(db): State<PgPool>,
+    h: HeaderMap,
+    Path(source): Path<(Uuid, Uuid)>,
+    Json(input): Json<LogoPersonalization>,
+) -> Result<Response> {
+    derive_geometry(
+        db,
+        h,
+        source,
+        input.revision,
+        "Printable logo.glb",
+        input.preview_only,
+        move |contents, units| geometry::personalization::apply_logo(contents, units, &input.logo),
+    )
+    .await
+}
+
+#[derive(Deserialize)]
 struct Scale {
     width_mm: i32,
     height_mm: i32,
@@ -745,6 +774,10 @@ pub(super) fn routes() -> Router<PgPool> {
         .route(
             "/api/studio/projects/{project}/versions/{id}/personalize",
             post(personalize),
+        )
+        .route(
+            "/api/studio/projects/{project}/versions/{id}/personalize-logo",
+            post(personalize_logo).layer(DefaultBodyLimit::max(25_000)),
         )
         .route(
             "/api/studio/projects/{project}/versions/{id}/resize",

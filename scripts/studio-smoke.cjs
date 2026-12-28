@@ -10,6 +10,7 @@ assert.equal(app.hostname, '127.0.0.1');
 assert.equal(db.hostname, '127.0.0.1');
 assert.equal(db.pathname, '/studio_smoke');
 const psql = process.env.STUDIO_SMOKE_PSQL ?? 'psql';
+const logoPng='iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAAAAABX3VL4AAAADklEQVR4nGNg+M/wnwEABgAB/4/x/JoAAAAASUVORK5CYII=';
 
 function sql(statement) {
     return execFileSync(psql, [db.href, '-X', '-t', '-A', '-q', '-v', 'ON_ERROR_STOP=1', '-c', statement], {
@@ -186,6 +187,16 @@ async function chromium(customer, staff, project, partner, manufacturingOrder, o
             panel.querySelector('form').requestSubmit();
         })()`);
         await waitFor("document.getElementById('model-status')?.textContent.startsWith('Printable text geometry preview') && document.querySelector('#viewer canvas')");
+        await evaluate(`(()=>{
+            const panel=document.querySelector('[data-printable-logo-version="${reliefProject.version}"]');
+            panel.open=true;
+            const transfer=new DataTransfer();
+            transfer.items.add(new File([Uint8Array.from(atob('${logoPng}'),c=>c.charCodeAt(0))],'logo.png',{type:'image/png'}));
+            panel.querySelector('input[type=file]').files=transfer.files;
+            panel.querySelector('input[type=checkbox]').click();
+            panel.querySelector('form').requestSubmit();
+        })()`);
+        await waitFor("document.getElementById('model-status')?.textContent.startsWith('Printable logo geometry preview') && document.querySelector('#viewer canvas')");
         await waitFor('document.documentElement.scrollWidth <= 390');
         await cdp('Emulation.clearDeviceMetricsOverride');
         await cdp('Page.navigate', { url: app.origin + '/studio/?project=' + project });
@@ -1905,10 +1916,26 @@ async function printablePersonalization(customer,stranger,staff){
     await call(path+'/files/'+shaped.file_id,{cookie,status:404});
     await approve(saved);
     await call(path+'/files/'+shaped.file_id,{cookie});
-    await call(path+'/services',{cookie,method:'POST',body:{kind:'professional',source_version:scaled,instructions:'Place a logo on the curved attachment.'}});
+    const beforeLogo=(await call(path,{cookie})).result;
+    const logoEndpoint=path+'/versions/'+scaled+'/personalize-logo';
+    const {text,...placement}=body;
+    const logoBody={...placement,revision:beforeLogo.revision,relief:'recessed',quarter_turns:1,rights_confirmed:true,png_base64:logoPng};
+    await call(logoEndpoint,{cookie:stranger.cookie,method:'POST',body:logoBody,status:404});
+    await call(logoEndpoint,{cookie,method:'POST',body:{...logoBody,rights_confirmed:false},status:400});
+    await call(logoEndpoint,{cookie,method:'POST',body:{...logoBody,png_base64:'PHN2Zy8+'},status:422});
+    assert.ok((await call(logoEndpoint,{cookie,method:'POST',body:{...logoBody,preview_only:true}})).result.startsWith('glTF'));
+    const logoVersion=(await call(logoEndpoint,{cookie,method:'POST',body:logoBody})).result.version;
+    const engraved=(await call(path,{cookie})).result.versions.find(version=>version.id===logoVersion);
+    assert.equal(engraved.parent_id,scaled);
+    assert.deepEqual(engraved.geometry.dimensions,[60,8,35]);
+    assert.ok(Math.abs(engraved.geometry.solid_volume-(60*8*35-4.5))<0.00001);
+    assert.equal(engraved.review,null);
+    const reference_id=(await call(path+'/files',{cookie,method:'PUT',file:{name:'logo.png',bytes:Buffer.from(logoPng,'base64')}})).result.id;
+    await call(path+'/services',{cookie,method:'POST',body:{kind:'professional',source_version:scaled,reference_id,instructions:'Place a logo on the curved attachment.'}});
+    await call(path+'/files/'+reference_id,{cookie,method:'DELETE',status:409});
     const requests=(await call(path,{cookie})).result.requests;
-    assert.ok(requests.some(request=>request.version_id===scaled && request.professional_instructions==='Place a logo on the curved attachment.'));
-    console.log('Printable text passed for private geometry previews, physical dimensions, revision conflicts and review gating.');
+    assert.ok(requests.some(request=>request.version_id===scaled && request.professional_reference_id===reference_id && request.professional_instructions==='Place a logo on the curved attachment.'));
+    console.log('Printable text and logos passed for private geometry previews, physical dimensions, revision conflicts and review gating.');
     return {project,version:scaled};
 }
 

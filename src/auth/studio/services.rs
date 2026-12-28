@@ -6,6 +6,7 @@ struct Service {
     kind: String,
     source_version: Option<Uuid>,
     instructions: Option<String>,
+    reference_id: Option<Uuid>,
 }
 async fn request(
     State(db): State<PgPool>,
@@ -21,17 +22,29 @@ async fn request(
     let mut tx = db.begin().await?;
     let p = projects::lock(&mut tx, project, user).await?;
     if input.kind != "professional"
-        && (input.source_version.is_some() || input.instructions.is_some())
+        && (input.source_version.is_some()
+            || input.instructions.is_some()
+            || input.reference_id.is_some())
     {
         return Err(bad());
     }
-    let explicit_revision = input.source_version.is_some() || input.instructions.is_some();
+    let explicit_revision = input.source_version.is_some()
+        || input.instructions.is_some()
+        || input.reference_id.is_some();
     let mut snapshot = parse(&p.specification)?;
     if let Some(instructions) = input.instructions {
         snapshot["professional_instructions"] =
             json!(addresses::clean(&instructions, 1000, false)?);
     }
     let source = input.source_version.or(p.active_version);
+    if let Some(reference_id) = input.reference_id {
+        let owned: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM studio_files WHERE id=$1 AND project_id=$2 AND kind='reference')")
+            .bind(reference_id).bind(project).fetch_one(&mut *tx).await?;
+        if !owned {
+            return Err(MISSING);
+        }
+        snapshot["professional_reference_id"] = json!(reference_id);
+    }
     if let Some(version) = input.source_version {
         let owned: bool = sqlx::query_scalar(
             "SELECT EXISTS(SELECT 1 FROM studio_versions WHERE id=$1 AND project_id=$2)",
