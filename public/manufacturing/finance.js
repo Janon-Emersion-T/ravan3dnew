@@ -6,10 +6,26 @@ const chargeLabels={
 };
 const states={submitted:'Awaiting approval',approved:'Approved',disputed:'Disputed',rejected:'Rejected'};
 
+async function downloadPdf(path, body) {
+    const response = await fetch(path, { method: 'POST', cache: 'no-store',
+        headers: body && { 'Content-Type': 'application/json' }, body: body && JSON.stringify(body) });
+    if (!response.ok) {
+        const error = await response.json().catch(() => ({}));
+        throw new Error(error.error ?? 'Unable to download this document.');
+    }
+    const blobUrl = URL.createObjectURL(await response.blob());
+    const link = document.createElement('a');
+    link.href = blobUrl;
+    link.download = response.headers.get('content-disposition')?.match(/filename=([A-Z0-9-]+\.pdf)/)?.[1] ?? 'document.pdf';
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(blobUrl), 1000);
+}
+
 export function invoiceLedger(base, staff) {
     const details=node('details');
     const body=node('div');
-    details.append(node('summary','Partner invoices'),body);
+    details.append(node('summary','Partner invoices'),
+        button('Download purchase order PDF', () => downloadPdf(base.replace(/\/invoices$/, '/purchase-order'))), body);
 
     function submitForm(){
         const form=node('form');
@@ -149,7 +165,13 @@ export function invoiceLedger(base, staff) {
 export function financeHistory(base){
     const details=node('details');
     const body=node('div');
-    details.append(node('summary','Partner financial history'),body);
+    const today = new Date().toISOString().slice(0, 10);
+    const form = node('form');
+    const [startLabel, start] = input('Statement start date (UTC)', 'date', { required: true, value: today.slice(0, 8) + '01', max: today });
+    const [endLabel, end] = input('Statement end date (UTC)', 'date', { required: true, value: today, max: today });
+    form.append(startLabel, endLabel, node('button', 'Download partner statement PDF'));
+    formAction(form, () => downloadPdf(base + '/statement', { start: start.value, end: end.value }));
+    details.append(node('summary','Partner financial history'),form,body);
     async function load(){
         const data=await api(base);
         body.replaceChildren(

@@ -12,6 +12,8 @@ const fields = [
     ['refund_prefix', 'Refund confirmation prefix', 'text'],
     ['credit_prefix', 'Credit note prefix', 'text'],
     ['quotation_prefix', 'Quotation prefix', 'text'],
+    ['purchase_order_prefix', 'Purchase order prefix', 'text'],
+    ['partner_statement_prefix', 'Partner statement prefix', 'text'],
 ];
 
 async function load() {

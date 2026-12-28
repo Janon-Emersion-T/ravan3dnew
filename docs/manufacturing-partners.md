@@ -72,7 +72,13 @@ Open Partner invoices on an assignment to submit a CAD invoice. Include the supp
 
 Staff with `manufacturing.finance.manage` review invoices, record disputes and approve eligible charges. For an approved invoice, staff record external payments and partner credit notes by date, amount and reference. Partial payments reduce the outstanding balance. A credit note against a paid invoice records a partner credit balance when appropriate. Record a payment only after it has been made through the existing business process. Staff can apply available credit from an approved invoice to the outstanding balance of another approved invoice for the same partner. The transfer changes the two invoice balances. Payments and approved expenses still reflect the original settlement records.
 
-The assignment shows estimated versus approved manufacturing expense. Printing partners and authorized staff can open Partner financial history to review balances and recent invoices. Partners see their own invoices and settlement records. Consolidated reporting and downloadable partner statements are tracked separately in the completion matrix.
+The assignment shows estimated versus approved manufacturing expense. Printing partners and authorized staff can open Partner financial history to review balances and recent invoices. Partners see their own invoices and settlement records.
+
+Open Partner invoices on an issued assignment to download its purchase order PDF. Staff need the assignment permission. Portal users can download documents for their company's portal assignments. The PDF uses the assigned quantity and the supplier cost snapshot, including setup and shipping. It shows the completion estimate or the offer's lead time, payment terms and manufacturing instructions. The purchase order excludes customer prices and retail margins. Assignments created before migration 0065 use the partner's configured terms at first document issuance if their assignment lacks payment terms.
+
+In Partner financial history, select the inclusive UTC date range and download a partner statement PDF. Statements show opening and closing net balances, outstanding invoices and available credits. Invoice approval and withdrawal use the date of the recorded decision. Settlements and credit notes use their effective dates, and transfers use their recorded UTC date. A transfer appears on both affected invoices and nets to zero for the partner. A statement is a snapshot at first issuance for its period. Repeated downloads return that PDF, including when ledger entries are subsequently posted. Staff can use the partner financial history for the latest balances.
+
+Configure the purchase order and statement prefixes under Commerce > Financial documents. Existing document numbers and files remain fixed when these settings change.
 
 
 ## Reassign partner-priced work

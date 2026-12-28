@@ -3,6 +3,7 @@ use axum::extract::Path;
 use serde::Serialize;
 
 mod correspondence;
+mod documents;
 mod finance;
 mod manual;
 mod portal;
@@ -299,5 +300,6 @@ pub(super) fn routes() -> Router<PgPool> {
         .merge(quality::routes())
         .merge(shipments::routes())
         .merge(finance::routes())
+        .merge(documents::routes())
         .merge(correspondence::routes())
 }

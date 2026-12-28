@@ -70,6 +70,7 @@ struct OfferSnapshot {
     setup_cents: i64,
     shipping_cents: i64,
     turnaround_days: i32,
+    payment_terms_days: i32,
 }
 
 #[derive(Deserialize)]
@@ -367,7 +368,7 @@ async fn issue(
             "The remaining order quantity is too small for this allocation",
         ));
     }
-    let offer:OfferSnapshot=sqlx::query_as("SELECT p.company AS partner,l.label AS location,l.regions::text[] AS regions,o.technology,o.material,o.finish,o.color,
+    let offer:OfferSnapshot=sqlx::query_as("SELECT p.company AS partner,p.payment_terms_days,l.label AS location,l.regions::text[] AS regions,o.technology,o.material,o.finish,o.color,
         o.width_mm,o.depth_mm,o.height_mm,o.unit_cents,o.setup_cents,o.shipping_cents,o.turnaround_days
         FROM manufacturing_partner_offers o JOIN manufacturing_partners p ON p.id=o.partner_id
         JOIN manufacturing_partner_locations l ON l.id=o.location_id
@@ -457,6 +458,7 @@ async fn issue(
           "shipping_cents":approved["terms"]["shipping_cents"],"completes_at":approved["terms"]["completes_at"],
           "quote_revision":approved["revision"]});
     }
+    cost["payment_terms_days"] = json!(offer.payment_terms_days);
     let inserted = sqlx::query(
         "INSERT INTO manufacturing_assignments(id,request_id,offer_id,channel,destination,state,
         cost_snapshot,instruction,issued_by,share_approved_file,estimated_completion,replaces_assignment_id,reassignment_reason,quantity,cost_approval_id)

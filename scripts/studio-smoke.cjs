@@ -34,6 +34,20 @@ async function call(path, { method = 'GET', body, cookie, status = 200, origin =
     };
 }
 
+async function partnerPdf(path, account, prefix, body) {
+    const headers = { Origin: app.origin, Cookie: account.cookie };
+    if (body) headers['Content-Type'] = 'application/json';
+    const response = await fetch(new URL(path, app), { method: 'POST', headers, body: body && JSON.stringify(body) });
+    assert.equal(response.status, 200, path + ' ' + (response.ok ? '' : await response.text()));
+    assert.equal(response.headers.get('content-type'), 'application/pdf');
+    assert.match(response.headers.get('cache-control'), /no-store/);
+    const filename = response.headers.get('content-disposition');
+    assert.match(filename, new RegExp('filename=' + prefix + '-[0-9]+\\.pdf$'));
+    const bytes = Buffer.from(await response.arrayBuffer());
+    assert.equal(bytes.subarray(0, 5).toString(), '%PDF-');
+    return { filename, bytes };
+}
+
 async function account() {
     const email = randomUUID() + '@example.test';
     const password = 'Isolated Studio test phrase only 123';
@@ -423,6 +437,16 @@ async function portalSmoke(customer,operator,staff,partner,other,order,project,f
     const issued=(await call(route+'/lines/'+line,{cookie:staff.cookie,method:'POST',body:{...issueBody,offer_id:approvedOffer}})).result.id;
     const frozen=(await call(route,{cookie:staff.cookie})).result.items[0].assignments[0].cost;
     assert.equal(frozen.total_cents,1841);
+    const po = portal+'/'+issued+'/purchase-order';
+    await call(po,{cookie:outsider.cookie,method:'POST',status:404});
+    await call(po,{cookie:customer.cookie,method:'POST',status:403});
+    const poDocuments = await Promise.all([partnerPdf(po,operator,'PO'),
+        partnerPdf(admin+'/assignments/'+issued+'/purchase-order',staff,'PO')]);
+    assert.deepEqual(poDocuments[0],poDocuments[1]);
+    const poSnapshot = JSON.parse(sql("SELECT snapshot FROM commerce_documents WHERE assignment_id='"+issued+"'"));
+    assert.equal(poSnapshot.terms.cost.total_cents,1841);
+    assert.equal(poSnapshot.terms.instruction,'Portal fixture instruction');
+    assert.equal(sql("SELECT count(*) FROM commerce_documents WHERE assignment_id='"+issued+"'"),'1');
     assert.equal((await call(portal,{cookie:outsider.cookie})).result.length,0);
     const assigned=(await call(portal,{cookie:operator.cookie})).result.find(job=>job.id===issued);
     assert.ok(assigned);
@@ -592,6 +616,24 @@ async function portalSmoke(customer,operator,staff,partner,other,order,project,f
     const combined=(await call('/api/manufacturing/partner/finance',{cookie:operator.cookie})).result;
     assert.deepEqual([combined.approved_expense_cents,combined.payments_cents,combined.outstanding_cents,combined.credit_balance_cents],
         [155,110,45,0]);
+    const date = new Date().toISOString().slice(0,10);
+    const period = { start: date, end: date };
+    const statement = '/api/manufacturing/partner/finance/statement';
+    const staffStatement = admin+'/partners/'+partner+'/finance/statement';
+    await call(staffStatement,{cookie:outsider.cookie,method:'POST',status:401,body:period});
+    await call(statement,{cookie:customer.cookie,method:'POST',status:403,body:period});
+    const statements = await Promise.all([partnerPdf(statement,operator,'STM',period),partnerPdf(staffStatement,staff,'STM',period)]);
+    assert.deepEqual(statements[0],statements[1]);
+    const statementLedger = company => JSON.parse(sql("SELECT snapshot->'ledger' FROM commerce_documents WHERE kind='partner_statement' AND partner_id='"+company+"'"));
+    const statementSnapshot = statementLedger(partner);
+    assert.deepEqual([statementSnapshot.opening,statementSnapshot.outstanding,statementSnapshot.credits,statementSnapshot.closing],[0,45,0,45]);
+    assert.equal(statementSnapshot.entries.filter(row=>row.description.startsWith('Credit transferred')).reduce((sum,row)=>sum+row.amount,0),25);
+    assert.equal(statementSnapshot.entries.filter(row=>row.description.startsWith('Credit applied')).reduce((sum,row)=>sum+row.amount,0),-25);
+    assert.equal(statementSnapshot.entries.reduce((sum,row)=>sum+row.amount,0),45);
+    await partnerPdf(statement,outsider,'STM',period);
+    assert.deepEqual(statementLedger(other).entries,[]);
+    assert.deepEqual(await partnerPdf(po,operator,'PO'),poDocuments[0]);
+    console.log('Manufacturing PDF smoke passed for concurrent issuance, partner isolation, frozen purchase costs and statement reconciliation.');
     console.log('Partner credit transfer smoke passed for cross-assignment balances, concurrent caps, replay and exact expense accounting.');
     const partnerThread=portal+'/'+issued+'/messages';
     const staffThread=admin+'/assignments/'+issued+'/messages';

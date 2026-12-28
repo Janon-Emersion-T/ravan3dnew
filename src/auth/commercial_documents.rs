@@ -8,7 +8,7 @@ use sqlx::{FromRow, Postgres, Transaction};
 const CONFIGURE: &str = "documents.configure";
 
 #[derive(Clone, Deserialize, FromRow, Serialize)]
-struct Identity {
+pub(super) struct Identity {
     revision: i64,
     business_name: String,
     address: String,
@@ -20,6 +20,8 @@ struct Identity {
     refund_prefix: String,
     credit_prefix: String,
     quotation_prefix: String,
+    pub(super) purchase_order_prefix: String,
+    pub(super) partner_statement_prefix: String,
 }
 
 #[derive(Clone, Copy, Deserialize, Serialize)]
@@ -97,7 +99,7 @@ struct Refund {
     updated_at: DateTime<Utc>,
 }
 
-fn cad(cents: i64) -> String {
+pub(super) fn cad(cents: i64) -> String {
     let magnitude = cents.unsigned_abs();
     let sign = if cents < 0 { "-" } else { "" };
     format!("CAD {sign}{}.{:02}", magnitude / 100, magnitude % 100)
@@ -191,7 +193,7 @@ fn render(
     render_pdf(kind.title(), number, identity, rows)
 }
 
-fn render_pdf(
+pub(super) fn render_pdf(
     title: &str,
     number: &str,
     identity: &Identity,
@@ -390,7 +392,7 @@ fn unavailable() -> Error {
     Error(StatusCode::NOT_FOUND, "Financial document unavailable")
 }
 
-async fn next_number(
+pub(super) async fn next_number(
     tx: &mut Transaction<'_, Postgres>,
     kind: &str,
     prefix: &str,
@@ -414,7 +416,7 @@ async fn download(
     Ok(pdf_attachment(&number, pdf))
 }
 
-fn pdf_attachment(number: &str, pdf: Vec<u8>) -> Response {
+pub(super) fn pdf_attachment(number: &str, pdf: Vec<u8>) -> Response {
     (
         [
             ("content-type", "application/pdf".to_owned()),
@@ -601,6 +603,8 @@ async fn save(
         &input.refund_prefix,
         &input.credit_prefix,
         &input.quotation_prefix,
+        &input.purchase_order_prefix,
+        &input.partner_statement_prefix,
     ] {
         if !(1..=12).contains(&prefix.len())
             || !prefix
@@ -612,11 +616,13 @@ async fn save(
     }
     let mut tx = db.begin().await?;
     let changed=sqlx::query("UPDATE commerce_document_identity SET revision=revision+1,business_name=$2,address=$3,
-        registration=$4,tax_number=$5,accent=$6,invoice_prefix=$7,receipt_prefix=$8,refund_prefix=$9,credit_prefix=$10,quotation_prefix=$11
+        registration=$4,tax_number=$5,accent=$6,invoice_prefix=$7,receipt_prefix=$8,refund_prefix=$9,credit_prefix=$10,quotation_prefix=$11,
+        purchase_order_prefix=$12,partner_statement_prefix=$13
         WHERE revision=$1")
         .bind(input.revision).bind(input.business_name).bind(input.address).bind(input.registration).bind(input.tax_number)
         .bind(input.accent).bind(input.invoice_prefix).bind(input.receipt_prefix).bind(input.refund_prefix).bind(input.credit_prefix)
         .bind(input.quotation_prefix)
+        .bind(input.purchase_order_prefix).bind(input.partner_statement_prefix)
         .execute(&mut *tx).await?;
     if changed.rows_affected() != 1 {
         return Err(Error(
