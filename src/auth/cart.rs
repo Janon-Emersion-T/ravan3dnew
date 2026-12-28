@@ -29,7 +29,8 @@ struct CartLine {
 async fn lines(db: &PgPool, user: Uuid) -> Result<Vec<CartLine>> {
     Ok(sqlx::query_as(
         "SELECT l.id, l.product_id, l.variant_id, p.name, v.name AS variant_name,
-                o.slug,l.quantity,membership_unit_cents(o.unit_cents,coalesce(m.discount_basis_points,0)) AS unit_cents,
+                o.slug,l.quantity,CASE WHEN o.unit_cents IS NOT NULL THEN greatest(o.floor_cents,membership_unit_cents(o.unit_cents,
+                    CASE WHEN o.membership_discount THEN coalesce(m.discount_basis_points,0) ELSE 0 END)) END AS unit_cents,
                 o.unit_cents AS original_unit_cents,
                 coalesce(o.made_to_order OR o.stock >= l.quantity, false) AS available
          FROM cart_lines l JOIN catalog_products p ON p.id = l.product_id

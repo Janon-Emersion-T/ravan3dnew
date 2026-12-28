@@ -24,6 +24,29 @@
     <div class="catalog-actions"><button type="submit">Save customization rules</button></div>
   </form>
 </section>
+<section id="retail-policy" hidden>
+  <h2>Cost-based pricing</h2>
+  <p id="retail-status" role="status"></p>
+  <form id="retail-target">
+    <label>Product or variant<select name="variant"></select></label>
+    <button>Load pricing</button>
+  </form>
+  <form id="retail-settings" hidden>
+    <label>Base cost (CAD cents)<input name="base_cents" type="number" min="0" required></label>
+    <label>Packaging (CAD cents)<input name="packaging_cents" type="number" min="0" value="0" required></label>
+    <label>Overhead (CAD cents)<input name="overhead_cents" type="number" min="0" value="0" required></label>
+    <label>Method<select name="method"><option value="markup">Markup</option><option value="margin">Target margin</option></select></label>
+    <label>Rate (basis points)<input name="rate_basis_points" type="number" min="0" max="9000" required></label>
+    <label>Processing fee (basis points)<input name="payment_basis_points" type="number" min="0" max="2000" value="0" required></label>
+    <label>Fixed fee (CAD cents)<input name="payment_fixed_cents" type="number" min="0" value="0" required></label>
+    <label>Minimum price (CAD cents)<input name="minimum_cents" type="number" min="0" value="0" required></label>
+    <label><input type="checkbox" name="membership_discount"> Allow membership discount</label>
+    <label>Override price (CAD cents, optional)<input name="override_cents" type="number" min="0"></label>
+    <label>Reason<input name="reason" required maxlength="1000"></label>
+    <button>Save pricing</button>
+  </form>
+  <script src="/admin/catalog/pricing.js" defer></script>
+</section>
 <section id="variant-section" hidden>
   <h2>Variants for <span id="variant-product"></span></h2>
   <p>Leave overrides blank to inherit the product values.</p>

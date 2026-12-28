@@ -59,3 +59,9 @@ The local HTTP smoke used isolated fixtures for customer and staff sessions. It 
 ## Remaining scope
 
 See the [platform completion matrix](platform-completion-matrix.md) for active gaps, the [Canadian delivery guide](canadian-delivery.md) for rates and tax rules, and the [payment operator guide](checkout-payments.md) for Stripe sandbox and refund configuration. Collection checkout and catalog customization can be enabled independently.
+
+## Catalog retail policies
+
+Staff with catalog.pricing.manage can edit a product and load cost-based pricing for it or a variant. Use CAD cents for base cost, overhead, packaging, fixed fees, minimum price and optional override. Enter markup or target margin and processing fees in basis points. A save requires a reason and the current revision. The audit log records the inputs and result. Only staff with this permission can read the policy.
+
+The policy takes precedence over fixed sale prices. A variant with its own policy uses its own price and floor. Otherwise it inherits the product floor and membership setting, with any fixed variant price raised to that floor. Membership and promotion discounts cannot reduce a line below its minimum. The customization estimate uses the current offer. A staff quote freezes the applicable floor times quantity at review. Existing quotes and orders keep their original terms.

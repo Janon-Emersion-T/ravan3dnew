@@ -51,13 +51,14 @@ async fn browse(State(db): State<PgPool>, Query(input): Query<Browse>) -> Result
 
     let statement =
         "SELECT row_to_json(item)::text FROM (
-            SELECT p.id, p.slug, p.name, p.description, p.price_cents, p.sale_cents,
+            SELECT p.id, p.slug, p.name, p.description, price.price_cents, price.sale_cents,
                    p.image_url, p.made_to_order, p.stock > 0 AS in_stock,
-                   c.name AS category, coalesce(p.sale_cents, p.price_cents) AS actual_price,
+                   c.name AS category, coalesce(price.sale_cents, price.price_cents) AS actual_price,
                    p.updated_at, EXISTS (SELECT 1 FROM catalog_resolved_variants v
                        WHERE v.product_id = p.id AND v.active AND (v.stock > 0 OR v.made_to_order))
                        AS variant_available
             FROM catalog_products p JOIN catalog_categories c ON c.id = p.category_id
+            JOIN catalog_live_base price ON price.product_id=p.id
             WHERE p.published AND c.active AND ($1::uuid IS NULL OR c.id = $1)
               AND ($2 = '' OR strpos(lower(concat_ws(' ', p.name, p.description, p.sku, c.name)), lower($2)) > 0
                   OR EXISTS (SELECT 1 FROM catalog_product_variants v
@@ -102,7 +103,7 @@ async fn browse(State(db): State<PgPool>, Query(input): Query<Browse>) -> Result
 async fn detail(State(db): State<PgPool>, Path(slug): Path<String>) -> Result<Json<Value>> {
     let row: Option<String> = sqlx::query_scalar(
         "SELECT row_to_json(item)::text FROM (
-            SELECT p.id, p.slug, p.name, p.description, p.sku, p.price_cents, p.sale_cents,
+            SELECT p.id, p.slug, p.name, p.description, p.sku, price.price_cents, price.sale_cents,
                    p.image_url, p.made_to_order, p.stock > 0 AS in_stock,
                    p.height_mm, p.width_mm, p.depth_mm, p.weight_g, p.material, p.color,
                    c.name AS category, EXISTS (
@@ -113,14 +114,15 @@ async fn detail(State(db): State<PgPool>, Path(slug): Path<String>) -> Result<Js
                    ) AS studio_enabled, (
                        SELECT coalesce(json_agg(item ORDER BY lower(item.name), item.id), '[]')
                        FROM (
-                           SELECT v.id, v.name, v.sku, v.price_cents, v.sale_cents, v.image_url,
+                           SELECT v.id, v.name, v.sku, vp.price_cents, vp.sale_cents, v.image_url,
                                   v.made_to_order, v.stock > 0 AS in_stock, v.material, v.color,
                                   v.finish, v.strength, v.height_mm, v.width_mm, v.depth_mm, v.weight_g
-                           FROM catalog_resolved_variants v
+                           FROM catalog_resolved_variants v JOIN catalog_live_prices vp ON vp.variant_id=v.id
                            WHERE v.product_id = p.id AND v.active
                        ) item
                    ) AS variants
             FROM catalog_products p JOIN catalog_categories c ON c.id = p.category_id
+            JOIN catalog_live_base price ON price.product_id=p.id
             WHERE p.slug = $1 AND p.published AND c.active
         ) item",
     )

@@ -168,6 +168,24 @@ fn amounts(policy: &Policy, direct: i64, membership_bps: i32) -> Result<Amounts>
     })
 }
 
+pub(in crate::auth) fn retail_price(
+    settings: Value,
+    base: i64,
+    override_cents: Option<i64>,
+) -> Result<(i64, i64, bool)> {
+    let policy: Policy = serde_json::from_value(settings).map_err(|_| bad())?;
+    let direct = base
+        .checked_add(i64::from(policy.overhead_cents) + i64::from(policy.packaging_cents))
+        .ok_or_else(bad)?;
+    let calculated = amounts(&policy, direct, 0)?;
+    let floor = discount_floor(&policy, direct);
+    let retail = override_cents.unwrap_or(calculated.amount_cents);
+    if !(floor..=100_000_000).contains(&retail) {
+        return Err(bad());
+    }
+    Ok((retail, floor, policy.membership_discount))
+}
+
 async fn policy(tx: &mut Tx<'_>) -> Result<Policy> {
     Ok(
         sqlx::query_as("SELECT * FROM manufacturing_retail_policy FOR SHARE")

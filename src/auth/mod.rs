@@ -1,6 +1,7 @@
 mod addresses;
 mod cart;
 mod catalog;
+mod catalog_pricing;
 mod checkout;
 mod customize;
 mod delivery;
@@ -301,6 +302,7 @@ async fn logout(State(db): State<PgPool>, h: HeaderMap) -> Result<Response> {
 pub fn routes(db: PgPool) -> Router {
     Router::new()
         .merge(catalog::routes())
+        .merge(catalog_pricing::routes())
         .merge(discovery::routes())
         .merge(variants::routes())
         .merge(cart::routes())

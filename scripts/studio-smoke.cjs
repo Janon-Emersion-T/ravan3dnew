@@ -1985,6 +1985,29 @@ async function main() {
     const portalRun=process.env.RAVAN_STRIPE_WEBHOOK_SECRET
         ? await portalSmoke(customer,stranger,staff,partner,otherPartner,order.id,created.id,upload.id,offer)
         : null;
+    {
+        const retail = '/api/admin/catalog/products/'+product+'/pricing';
+        const settings = { revision:0,base_cents:1000,reason:'Fixture pricing',
+            policy:{method:'margin',rate_basis_points:2000,payment_basis_points:0,payment_fixed_cents:0,
+                packaging_cents:50,overhead_cents:50,minimum_cents:1200,membership_discount:false} };
+        const savePrice = (path,body,status=200,session=admin) => call(path,{method:'POST',cookie:session,body,status});
+        await savePrice(retail,settings,401,cookie);
+        await savePrice(retail,{...settings,override_cents:1199},400);
+        const savedPrice = (await savePrice(retail,settings)).result;
+        assert.deepEqual(savedPrice,{revision:1,retail_cents:1375,floor_cents:1200});
+        await savePrice(retail,settings,409);
+        const variant = randomUUID();
+        sql("INSERT INTO catalog_product_variants(id,product_id,name,sku,stock) VALUES('"+variant+"','"+product+"','Fixture','"+variant+"',0)");
+        await savePrice(retail+'?variant='+variant,{...settings,override_cents:1500});
+        const priced = (await call('/api/catalog/products/'+product)).result;
+        assert.equal(priced.price_cents,1375);
+        assert.equal(priced.variants.find(v=>v.id===variant).price_cents,1500);
+        assert.equal(JSON.stringify(priced).includes('floor_cents'),false);
+        await call('/api/cart/items/'+product,{cookie,method:'PUT',status:204,body:{quantity:1,variant_id:variant}});
+        const pricedCart = (await call('/api/cart',{cookie})).result;
+        assert.equal(pricedCart.items.find(l=>l.variant_id===variant).unit_cents,1500);
+        console.log('Catalog pricing smoke passed for calculated prices, variant overrides, confidentiality and stale revisions.');
+    }
     await additionalModelFormats(customer);
     await notificationSmoke(customer,stranger,staff,customOrder.id);
     await documentSmoke(customer,stranger,staff,customOrder.id);

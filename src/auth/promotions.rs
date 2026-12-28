@@ -321,7 +321,10 @@ pub(super) async fn review(
     apply_rules(
         rules,
         prices,
-        0,
+        items
+            .iter()
+            .map(|item| item.floor_cents * i64::from(item.quantity))
+            .collect(),
         |rule, index| {
             rule.product_id
                 .is_none_or(|id| id == items[index].product_id)
@@ -464,13 +467,13 @@ fn apply(rule: ActiveRule, eligible: impl IntoIterator<Item = i64>) -> Applied {
 fn apply_rules(
     rules: Vec<ActiveRule>,
     mut remaining: Vec<i64>,
-    floor: i64,
+    floors: Vec<i64>,
     can_apply: impl Fn(&ActiveRule, usize) -> bool,
     shipping: bool,
 ) -> Result<Option<Applied>> {
     let stacked = rules.len() > 1;
     let mut entries = Vec::with_capacity(rules.len());
-    let mut limit = (remaining.iter().sum::<i64>() - floor).max(0);
+    let has_floor = floors.iter().any(|v| *v > 0);
     let mut free_shipping = false;
     for rule in rules {
         if (rule.kind == "free_shipping" && (!shipping || free_shipping))
@@ -481,22 +484,25 @@ fn apply_rules(
         let eligible: Vec<i64> = remaining
             .iter()
             .enumerate()
-            .map(
-                |(index, amount)| {
-                    if can_apply(&rule, index) { *amount } else { 0 }
-                },
-            )
+            .map(|(index, amount)| {
+                if can_apply(&rule, index) {
+                    let available = (*amount - floors[index]).max(0);
+                    if rule.kind == "fixed" {
+                        available
+                    } else {
+                        *amount
+                    }
+                } else {
+                    0
+                }
+            })
             .collect();
         let mut applied = apply(rule, eligible);
-        if applied.discount_cents > limit {
-            let mut left = limit;
-            for discount in &mut applied.line_discounts {
-                *discount = (*discount).min(left);
-                left -= *discount;
-            }
-            applied.discount_cents = limit;
+        for (index, discount) in applied.line_discounts.iter_mut().enumerate() {
+            *discount = (*discount).min((remaining[index] - floors[index]).max(0));
         }
-        if (stacked || floor > 0)
+        applied.discount_cents = applied.line_discounts.iter().sum();
+        if (stacked || has_floor)
             && applied.discount_cents == 0
             && applied.credits == 0
             && !applied.free_shipping
@@ -504,7 +510,6 @@ fn apply_rules(
             return Err(INVALID);
         }
         free_shipping |= applied.free_shipping;
-        limit -= applied.discount_cents;
         for (amount, discount) in remaining.iter_mut().zip(&applied.line_discounts) {
             *amount -= *discount;
         }
@@ -586,7 +591,13 @@ pub(super) async fn review_service_price(
     }) {
         return Err(INVALID);
     }
-    apply_rules(rules, vec![price.subtotal], price.floor, |_, _| true, false)
+    apply_rules(
+        rules,
+        vec![price.subtotal],
+        vec![price.floor],
+        |_, _| true,
+        false,
+    )
 }
 
 pub(super) fn version(applied: Option<&Applied>) -> Result<Option<String>> {

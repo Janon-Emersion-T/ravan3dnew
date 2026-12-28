@@ -314,15 +314,24 @@ async fn review(
         StatusCode::NOT_FOUND,
         "Customization request unavailable",
     ))?;
+    let floor:i64=sqlx::query_scalar("SELECT coalesce(p.floor_cents,0)*(r.snapshot->>'quantity')::bigint
+        FROM catalog_customization_requests r LEFT JOIN catalog_live_prices p ON p.product_id=r.product_id AND p.variant_id IS NOT DISTINCT FROM r.variant_id
+        WHERE r.id=$1").bind(id).fetch_one(&mut *tx).await?;
+    if input.quoted_cents.is_some_and(|v| v < floor) {
+        return Err(Error(
+            StatusCode::CONFLICT,
+            "The quotation is below the configured minimum price",
+        ));
+    }
     let changed = sqlx::query(
-        "UPDATE catalog_customization_requests r SET status=$3,quoted_cents=$4,review_note=$5,
+        "UPDATE catalog_customization_requests r SET quote_floor_cents=$8,status=$3,quoted_cents=$4,review_note=$5,
                 reviewed_by=$6,reviewed_at=now(),
                 quote_expires_at=CASE WHEN $3='quoted' THEN now()+make_interval(days=>$7) END
          WHERE user_id=$1 AND id=$2 AND (status='requested' OR (status='quoted'
             AND (quote_expires_at IS NULL OR quote_expires_at<=now())
             AND NOT EXISTS(SELECT 1 FROM commerce_orders o WHERE o.user_id=r.user_id AND o.catalog_request_id=r.id)))",
     )
-    .bind(user).bind(id).bind(status).bind(input.quoted_cents).bind(note).bind(actor).bind(days)
+    .bind(user).bind(id).bind(status).bind(input.quoted_cents).bind(note).bind(actor).bind(days).bind(floor)
     .execute(&mut *tx).await?;
     if changed.rows_affected() != 1 {
         return Err(Error(

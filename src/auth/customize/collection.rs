@@ -19,12 +19,13 @@ struct Quote {
     reviewed_at: DateTime<Utc>,
     quote_expires_at: DateTime<Utc>,
     quoted_cents: i64,
+    quote_floor_cents: i64,
     snapshot: String,
 }
 
 async fn terms(tx: &mut Transaction<'_, Postgres>, user: Uuid, id: Uuid) -> Result<Quote> {
     sqlx::query_as(
-        "SELECT product_id,variant_id,reviewed_at,quote_expires_at,quoted_cents,snapshot::text
+        "SELECT product_id,variant_id,reviewed_at,quote_expires_at,quoted_cents,quote_floor_cents,snapshot::text
          FROM catalog_customization_requests WHERE user_id=$1 AND id=$2 AND status='quoted'
          AND quote_expires_at>clock_timestamp() FOR SHARE",
     )
@@ -59,12 +60,16 @@ async fn preview(
     let mut tx = db.begin().await?;
     let quote = terms(&mut tx, user, id).await?;
     let policy = checkout::collection_policy(&mut tx).await?;
-    let promotion = promotions::review_service(
+    let promotion = promotions::review_service_price(
         &mut tx,
         user,
         promotions::Service::Customized,
         selection.promo_code.as_deref(),
-        quote.quoted_cents,
+        promotions::ServicePrice {
+            subtotal: quote.quoted_cents,
+            floor: quote.quote_floor_cents,
+            membership_discount: false,
+        },
         false,
     )
     .await?;
@@ -96,12 +101,16 @@ async fn place(db: &PgPool, user: Uuid, id: Uuid, request: Confirm) -> Result<Uu
     }
     let quote = terms(&mut tx, user, id).await?;
     let policy = checkout::collection_policy(&mut tx).await?;
-    let promotion = promotions::review_service(
+    let promotion = promotions::review_service_price(
         &mut tx,
         user,
         promotions::Service::Customized,
         request.promo_code.as_deref(),
-        quote.quoted_cents,
+        promotions::ServicePrice {
+            subtotal: quote.quoted_cents,
+            floor: quote.quote_floor_cents,
+            membership_discount: false,
+        },
         true,
     )
     .await?;
