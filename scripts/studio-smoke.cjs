@@ -224,6 +224,17 @@ async function chromium(customer, staff, project, partner, manufacturingOrder, o
                     .some(button=>button.textContent==='Save solid edit as new version' && !button.disabled) &&
                 document.documentElement.scrollWidth <= ${width}`);
         }
+        await evaluate(`(()=>{
+            const panel=document.querySelector('[data-affine-version="${reliefProject.version}"]');
+            panel.open=true;
+            const form=panel.querySelector('form');
+            form.querySelector('select').value='duplicate';
+            form.querySelector('select').dispatchEvent(new Event('change',{bubbles:true}));
+            form.requestSubmit();
+        })()`);
+        await waitFor("document.getElementById('model-status')?.textContent.startsWith('Model transform preview') && document.documentElement.scrollWidth <= 390");
+        await evaluate("Array.from(document.querySelectorAll('#version-tools button')).find(b=>b.textContent==='Wireframe').click()");
+        await waitFor("document.querySelector('#version-tools button[aria-pressed=true]')?.textContent==='Wireframe'");
         await cdp('Emulation.clearDeviceMetricsOverride');
         await evaluate(`(()=>{
             const panel=document.querySelector('[data-printable-version="${reliefProject.version}"]');
@@ -2114,7 +2125,37 @@ async function printablePersonalization(customer,stranger,staff){
     assert.equal(traced.review,null);
     assert.equal(traced.geometry.closed_edges,true);
     assert.ok(Math.abs(traced.geometry.solid_volume-(60*8*35-300))<0.0001);
-    console.log('Printable text and logos passed for private geometry previews, contour extraction, physical dimensions, revision conflicts and review gating.');
+    await approve(position);
+    const afterLogo=(await call(path,{cookie})).result;
+    const transformEndpoint=id=>path+'/versions/'+id+'/transform';
+    const compose={revision:afterLogo.revision,edit:{operation:'union',tool:{shape:'version',version:position},
+        center_mm:[0,0,0],rotation_deg:[0,0,0]}};
+    await call(solidEndpoint,{cookie,method:'POST',body:{...compose,edit:{...compose.edit,
+        tool:{shape:'version',version:randomUUID()}}},status:404});
+    const combined=(await call(solidEndpoint,{cookie,method:'POST',body:compose})).result.version;
+    const combinedVersion=(await call(path,{cookie})).result.versions.find(version=>version.id===combined);
+    assert.deepEqual(combinedVersion.geometry.dimensions,[65,10,45]);
+    assert.ok(Math.abs(combinedVersion.geometry.solid_volume-25350)<0.0001);
+    assert.equal(combinedVersion.parent_id,scaled);
+    const convert={revision:compose.revision+1,edit:{operation:'convert_units',from:'centimetre'}};
+    const converted=(await call(transformEndpoint(source),{cookie,method:'POST',body:convert})).result.version;
+    const convertedVersion=(await call(path,{cookie})).result.versions.find(version=>version.id===converted);
+    assert.deepEqual(convertedVersion.geometry.dimensions,[600,80,350]);
+    const mirror={revision:convert.revision+1,edit:{operation:'mirror',axis:'x'}};
+    assert.ok((await call(transformEndpoint(scaled),{cookie,method:'POST',body:{...mirror,preview_only:true}})).result.startsWith('glTF'));
+    const duplicate={revision:mirror.revision,edit:{operation:'duplicate',axis:'x',gap_mm:5}};
+    const copied=(await call(transformEndpoint(scaled),{cookie,method:'POST',body:duplicate})).result.version;
+    const copy=(await call(path,{cookie})).result.versions.find(version=>version.id===copied);
+    assert.deepEqual(copy.geometry.dimensions,[125,8,35]);
+    assert.ok(Math.abs(copy.geometry.solid_volume-33600)<0.0001);
+    await approve(copied);
+    const extracted=(await call(transformEndpoint(copied),{cookie,method:'POST',body:{
+        revision:duplicate.revision+1,edit:{operation:'extract_component',index:2}}})).result.version;
+    const piece=(await call(path,{cookie})).result.versions.find(version=>version.id===extracted);
+    assert.equal(piece.parent_id,copied);
+    assert.deepEqual(piece.geometry.dimensions,[60,8,35]);
+    assert.ok(Math.abs(piece.geometry.solid_volume-16800)<0.0001);
+    console.log('Printable text, logos and local model editing passed for private geometry, contour extraction, measured output and review gating.');
     return {project,version:scaled,font:fixtureFont};
 }
 

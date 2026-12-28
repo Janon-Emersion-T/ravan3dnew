@@ -19,8 +19,10 @@ pub(in crate::auth::studio) use surface::Placement as SurfacePlacement;
 #[serde(rename_all = "snake_case")]
 enum Work {
     Primitive(Edit),
+    Combine { edit: Edit, primary_bytes: usize },
     Surface(surface::SurfaceEdit),
     Contours(surface::ContourEdit),
+    ExtractComponent(u8),
 }
 
 pub(crate) const WORKER_ARG: &str = "studio-solid-worker";
@@ -47,6 +49,7 @@ enum Operation {
 enum Tool {
     Box { size_mm: Point },
     Cylinder { diameter_mm: f64, height_mm: f64 },
+    Version { version: Uuid },
 }
 
 #[derive(Clone, Copy, Deserialize, Serialize)]
@@ -59,7 +62,14 @@ pub(in crate::auth::studio) struct Edit {
 }
 
 impl Edit {
-    fn tool(self) -> Result<Manifold> {
+    pub(in crate::auth::studio) fn operand(self) -> Option<Uuid> {
+        match self.tool {
+            Tool::Version { version } => Some(version),
+            _ => None,
+        }
+    }
+
+    fn tool(self, secondary: Option<&[u8]>) -> Result<Manifold> {
         if self
             .center_mm
             .iter()
@@ -81,6 +91,14 @@ impl Edit {
                 height_mm,
             } if [diameter_mm, height_mm].iter().all(valid_size) => {
                 Manifold::cylinder_centered(height_mm, diameter_mm / 2., diameter_mm / 2., 64, true)
+            }
+            Tool::Version { .. } => {
+                let (triangles, _) = checked(secondary.ok_or(REJECTED)?, MAX_SOURCE_FACES)?;
+                let operand = mesh(&triangles);
+                if !positive(&operand) || operand.decompose().len() != 1 {
+                    return Err(REJECTED);
+                }
+                operand
             }
             _ => return Err(REJECTED),
         };
@@ -132,8 +150,12 @@ fn positive(solid: &Manifold) -> bool {
     solid.status() == KernelError::NoError && solid.volume().is_finite() && solid.volume() > 0.
 }
 
-fn primitive(source: &Manifold, edit: Edit, tolerance: f64) -> Result<(Manifold, f64)> {
-    let tool = edit.tool()?;
+fn primitive(
+    source: &Manifold,
+    edit: Edit,
+    tool: Manifold,
+    tolerance: f64,
+) -> Result<(Manifold, f64)> {
     let overlap = source.intersection(&tool);
     if !positive(&overlap) || overlap.volume() <= tolerance {
         return Err(REJECTED);
@@ -153,16 +175,66 @@ fn primitive(source: &Manifold, edit: Edit, tolerance: f64) -> Result<(Manifold,
 }
 
 fn calculate(bytes: &[u8], work: impl Into<Work>) -> Result<Vec<u8>> {
-    let (triangles, _) = checked(bytes, MAX_SOURCE_FACES)?;
+    let work = work.into();
+    let (primary, secondary) = match work {
+        Work::Combine { primary_bytes, .. } => {
+            let (a, b) = bytes.split_at_checked(primary_bytes).ok_or(REJECTED)?;
+            if a.len() > MAX_INPUT || b.len() > MAX_INPUT {
+                return Err(REJECTED);
+            }
+            (a, Some(b))
+        }
+        _ if bytes.len() <= MAX_INPUT => (bytes, None),
+        _ => return Err(REJECTED),
+    };
+    let (triangles, _) = checked(primary, MAX_SOURCE_FACES)?;
     let source = mesh(&triangles);
-    if !positive(&source) || source.decompose().len() != 1 {
+    if !positive(&source)
+        || (!matches!(work, Work::ExtractComponent(_)) && source.decompose().len() != 1)
+    {
         return Err(REJECTED);
     }
     let tolerance = (source.volume() * 1e-8).max(1e-6);
-    let (result, expected) = match work.into() {
-        Work::Primitive(edit) => primitive(&source, edit, tolerance)?,
+    let (result, expected) = match work {
+        Work::Primitive(edit) | Work::Combine { edit, .. } => {
+            primitive(&source, edit, edit.tool(secondary)?, tolerance)?
+        }
         Work::Surface(edit) => edit.modify(&source, &triangles)?,
         Work::Contours(edit) => edit.modify(&source, &triangles)?,
+        Work::ExtractComponent(index) => {
+            let mut components = source.decompose();
+            if !(2..=16).contains(&components.len())
+                || index == 0
+                || components.iter().any(|part| !positive(part))
+            {
+                return Err(REJECTED);
+            }
+            let order = |solid: &Manifold| {
+                let bounds = solid.bounding_box();
+                [
+                    bounds.min.x,
+                    bounds.min.y,
+                    bounds.min.z,
+                    bounds.max.x,
+                    bounds.max.y,
+                    bounds.max.z,
+                ]
+            };
+            components.sort_by(|a, b| {
+                order(a)
+                    .into_iter()
+                    .zip(order(b))
+                    .map(|(a, b)| a.total_cmp(&b))
+                    .find(|order| order.is_ne())
+                    .unwrap_or(std::cmp::Ordering::Equal)
+            });
+            let part = components
+                .into_iter()
+                .nth(usize::from(index - 1))
+                .ok_or(REJECTED)?;
+            let volume = part.volume();
+            (part, volume)
+        }
     };
     if !positive(&result)
         || (result.volume() - expected).abs() > tolerance
@@ -213,8 +285,10 @@ pub(crate) fn worker() -> io::Result<()> {
     input.read_exact(&mut header)?;
     let edit: Work = serde_json::from_slice(&header)?;
     let mut source = Vec::new();
-    input.take(MAX_INPUT as u64 + 1).read_to_end(&mut source)?;
-    if source.len() > MAX_INPUT {
+    input
+        .take(2 * MAX_INPUT as u64 + 1)
+        .read_to_end(&mut source)?;
+    if source.len() > 2 * MAX_INPUT {
         return Err(io::Error::other("solid edit input exceeds byte limit"));
     }
     match calculate(&source, edit) {
@@ -226,7 +300,7 @@ pub(crate) fn worker() -> io::Result<()> {
 async fn run_child(
     mut command: tokio::process::Command,
     header: &[u8],
-    source: &[u8],
+    meshes: [&[u8]; 2],
     deadline: Duration,
 ) -> Result<Vec<u8>> {
     let mut child = command
@@ -247,7 +321,9 @@ async fn run_child(
                 .write_all(&(header.len() as u32).to_le_bytes())
                 .await?;
             input.write_all(header).await?;
-            input.write_all(source).await?;
+            for mesh in meshes {
+                input.write_all(mesh).await?;
+            }
             input.shutdown().await
         };
         let receive = async {
@@ -288,8 +364,17 @@ pub(in crate::auth::studio) fn apply(
     source: &[u8],
     units: &str,
     edit: Edit,
+    secondary: Option<&[u8]>,
 ) -> Result<(Vec<u8>, Geometry)> {
-    run(source, units, Work::Primitive(edit))
+    let work = if secondary.is_some() {
+        Work::Combine {
+            edit,
+            primary_bytes: source.len(),
+        }
+    } else {
+        Work::Primitive(edit)
+    };
+    run_meshes(source, secondary.unwrap_or_default(), units, work)
 }
 
 pub(in crate::auth::studio) fn apply_surface(
@@ -334,16 +419,37 @@ pub(in crate::auth::studio) fn apply_contours(
     )
 }
 
+pub(in crate::auth::studio) fn extract_component(
+    source: &[u8],
+    units: &str,
+    index: u8,
+) -> Result<(Vec<u8>, Geometry)> {
+    run(source, units, Work::ExtractComponent(index))
+}
+
 fn run(source: &[u8], units: &str, edit: Work) -> Result<(Vec<u8>, Geometry)> {
-    if units != "mm" || source.len() > MAX_INPUT {
+    run_meshes(source, &[], units, edit)
+}
+
+fn run_meshes(
+    source: &[u8],
+    secondary: &[u8],
+    units: &str,
+    edit: Work,
+) -> Result<(Vec<u8>, Geometry)> {
+    if units != "mm" || source.len() > MAX_INPUT || secondary.len() > MAX_INPUT {
         return Err(REJECTED);
     }
     let executable = std::env::current_exe().map_err(|_| UNAVAILABLE)?;
     let header = serde_json::to_vec(&edit).map_err(|_| REJECTED)?;
     let mut command = tokio::process::Command::new(executable);
     command.arg(WORKER_ARG).env_clear();
-    let bytes = tokio::runtime::Handle::current()
-        .block_on(run_child(command, &header, source, DEADLINE))?;
+    let bytes = tokio::runtime::Handle::current().block_on(run_child(
+        command,
+        &header,
+        [source, secondary],
+        DEADLINE,
+    ))?;
     let (_, geometry) = checked(&bytes, MAX_RESULT_FACES)?;
     Ok((bytes, geometry))
 }
@@ -388,18 +494,23 @@ mod tests {
         };
         let start = std::time::Instant::now();
         assert!(
-            run_child(probe("stall"), b"{}", b"", Duration::from_millis(500))
-                .await
-                .is_err()
+            run_child(
+                probe("stall"),
+                b"{}",
+                [b"", b""],
+                Duration::from_millis(500)
+            )
+            .await
+            .is_err()
         );
         assert!(start.elapsed() < Duration::from_secs(5));
         assert!(
-            run_child(probe("output"), b"{}", b"", DEADLINE)
+            run_child(probe("output"), b"{}", [b"", b""], DEADLINE)
                 .await
                 .is_err()
         );
         assert!(
-            run_child(probe("memory"), b"{}", b"", DEADLINE)
+            run_child(probe("memory"), b"{}", [b"", b""], DEADLINE)
                 .await
                 .is_ok()
         );
@@ -514,6 +625,48 @@ mod tests {
             assert!(report.closed_edges);
             assert!((report.solid_volume.unwrap() - volume).abs() < 1e-6);
         }
+    }
+
+    #[test]
+    fn combines_a_second_closed_mesh_in_model_coordinates() {
+        let primary = source();
+        let secondary = glb_fixture(&Manifold::cube(Vec3::new(8., 8., 8.), true));
+        let joined = [primary.as_slice(), secondary.as_slice()].concat();
+        let union = calculate(
+            &joined,
+            Work::Combine {
+                edit: Edit {
+                    operation: Operation::Union,
+                    tool: Tool::Version {
+                        version: Uuid::nil(),
+                    },
+                    center_mm: [6., 0., 0.],
+                    rotation_deg: [0.; 3],
+                },
+                primary_bytes: primary.len(),
+            },
+        )
+        .ok()
+        .unwrap();
+        let (_, report) = checked(&union, MAX_RESULT_FACES).ok().unwrap();
+        assert_eq!(report.dimensions, [15., 10., 10.]);
+        assert!((report.solid_volume.unwrap() - 1320.).abs() < 1e-6);
+    }
+
+    #[test]
+    fn separates_disconnected_components_in_geometric_order() {
+        let large = Manifold::cube(Vec3::new(10., 10., 10.), true);
+        let small = Manifold::cube(Vec3::new(2., 2., 2.), true).translate(Vec3::new(-8., 0., 0.));
+        let source = glb_fixture(&large.union(&small));
+        for (index, dims, volume) in [(1, [2.; 3], 8.), (2, [10.; 3], 1000.)] {
+            let output = calculate(&source, Work::ExtractComponent(index))
+                .ok()
+                .unwrap();
+            let (_, report) = checked(&output, MAX_RESULT_FACES).ok().unwrap();
+            assert_eq!(report.dimensions, dims);
+            assert!((report.solid_volume.unwrap() - volume).abs() < 1e-8);
+        }
+        assert!(calculate(&source, Work::ExtractComponent(3)).is_err());
     }
 
     #[test]

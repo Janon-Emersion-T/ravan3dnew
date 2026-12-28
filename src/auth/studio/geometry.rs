@@ -2,6 +2,7 @@ use super::*;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
+pub(super) mod affine;
 pub(super) mod artwork;
 mod crossings;
 pub(super) mod font_outline;
@@ -76,6 +77,8 @@ fn node_triangles(
         node.transform().matrix().map(|col| col.map(f64::from)),
     );
     if let Some(mesh) = node.mesh() {
+        let linear = |axis: usize| [matrix[axis][0], matrix[axis][1], matrix[axis][2]];
+        let reflected = dot(cross(linear(0), linear(1)), linear(2)) < 0.;
         for primitive in mesh.primitives() {
             if primitive.mode() != gltf::mesh::Mode::Triangles {
                 return Err(INVALID);
@@ -111,7 +114,11 @@ fn node_triangles(
             }
             for tri in indices.as_chunks::<3>().0 {
                 let get = |i: usize| positions.get(tri[i] as usize).copied().ok_or(INVALID);
-                output.push([get(0)?, get(1)?, get(2)?]);
+                let mut triangle = [get(0)?, get(1)?, get(2)?];
+                if reflected {
+                    triangle.swap(1, 2);
+                }
+                output.push(triangle);
             }
         }
     }

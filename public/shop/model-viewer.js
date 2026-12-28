@@ -87,10 +87,11 @@ export async function mount(container, url, signal) {
         controls.addEventListener('change', draw);
 
         const originalMaterials = new Map();
+        let wireframe = false;
         model.traverse(object => {
             for (const mat of [object.material].flat().filter(Boolean)) {
                 if (mat.color && !originalMaterials.has(mat)) {
-                    originalMaterials.set(mat, [mat.color.clone(), mat.roughness, mat.metalness]);
+                    originalMaterials.set(mat, [mat.color.clone(), mat.roughness, mat.metalness, mat.wireframe]);
                 }
             }
         });
@@ -161,6 +162,17 @@ export async function mount(container, url, signal) {
             },
             grid() { grid.visible = !grid.visible; draw(); },
             measurements() { bounds.visible = !bounds.visible; draw(); },
+            wireframe() {
+                wireframe = !wireframe;
+                for (const [material, initial] of originalMaterials) {
+                    if (typeof initial[3] === 'boolean') {
+                        material.wireframe = wireframe || initial[3];
+                        material.needsUpdate = true;
+                    }
+                }
+                draw();
+                return wireframe;
+            },
             appearance(color, finish) {
                 const valid = color && CSS.supports('color', color);
                 for (const [mat,[initialColor,roughness,metalness]] of originalMaterials) {

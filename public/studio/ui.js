@@ -107,8 +107,12 @@ export async function modelViewer(container, url, controls, signal) {
         for (const view of ['Front','Back','Left','Right','Top','Bottom']) {
             tools.push(button(view, () => viewer.direction(view.toLowerCase())));
         }
+        const wire=button('Wireframe',()=>{
+            wire.setAttribute('aria-pressed',String(viewer.wireframe()));
+        });
+        wire.setAttribute('aria-pressed','false');
         tools.push(button('Grid', () => viewer.grid()),button('Projection', () => viewer.projection()),
-            button('Model bounds', () => viewer.measurements()));
+            button('Model bounds', () => viewer.measurements()),wire);
         const [colorLabel, color] = input('Preview colour','color',{value:'#e2e8f0'});
         const [finishLabel, finish] = input('Visual finish','select');
         for(const [label,value] of [['Model finish',''],['Matte','matte'],['Gloss','gloss'],['Metallic','metal']]){

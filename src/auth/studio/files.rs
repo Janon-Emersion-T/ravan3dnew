@@ -545,6 +545,29 @@ async fn derive_geometry(
     preview_only: bool,
     operation: impl FnOnce(&[u8], &str) -> Result<(Vec<u8>, geometry::Geometry)> + Send + 'static,
 ) -> Result<Response> {
+    derive_geometry_from(
+        db,
+        h,
+        (project, id, None),
+        revision,
+        name,
+        preview_only,
+        move |contents, units, _| operation(contents, units),
+    )
+    .await
+}
+
+async fn derive_geometry_from(
+    db: PgPool,
+    h: HeaderMap,
+    (project, id, operand): (Uuid, Uuid, Option<Uuid>),
+    revision: i64,
+    name: &'static str,
+    preview_only: bool,
+    operation: impl FnOnce(&[u8], &str, Option<&[u8]>) -> Result<(Vec<u8>, geometry::Geometry)>
+    + Send
+    + 'static,
+) -> Result<Response> {
     origin(&h)?;
     let user = owner(&db, &h).await?;
     static GEOMETRY_EDITS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
@@ -567,9 +590,24 @@ async fn derive_geometry(
     if current_revision != revision {
         return Err(CHANGED);
     }
+    let secondary = if let Some(operand) = operand {
+        if operand == id {
+            return Err(bad());
+        }
+        let contents = sqlx::query_scalar::<_,Vec<u8>>(
+            "SELECT f.contents FROM studio_versions v JOIN studio_files f
+                  ON f.project_id=v.project_id AND f.id=v.file_id
+             WHERE v.project_id=$1 AND v.id=$2 AND v.geometry->>'coordinate_units'='mm'
+               AND f.mime='model/gltf-binary' AND octet_length(f.contents)<=8388608
+               AND (SELECT decision FROM studio_reviews WHERE version_id=v.id ORDER BY id DESC LIMIT 1)='approved'",
+        ).bind(project).bind(operand).fetch_optional(&db).await?.ok_or(MISSING)?;
+        Some(contents)
+    } else {
+        None
+    };
     let (contents, geometry) = tokio::task::spawn_blocking(move || {
         let _permit = permit;
-        operation(&contents, &units)
+        operation(&contents, &units, secondary.as_deref())
     })
     .await
     .map_err(|_| UNAVAILABLE)??;
@@ -590,6 +628,9 @@ async fn derive_geometry(
         return Err(CHANGED);
     }
     processing::approved_version(&mut tx, project, id).await?;
+    if let Some(operand) = operand {
+        processing::approved_version(&mut tx, project, operand).await?;
+    }
     let file = Uuid::new_v4();
     store(
         &mut tx,
@@ -618,7 +659,12 @@ async fn derive_geometry(
         }
     }
     p.active_version = Some(id);
-    let oriented = version(&mut tx, &p, file, None, spec.clone(), &geometry).await?;
+    let snapshot = if let Some(operand) = operand {
+        json!({"specification":spec,"geometry_operand":operand})
+    } else {
+        spec.clone()
+    };
+    let oriented = version(&mut tx, &p, file, None, snapshot, &geometry).await?;
     sqlx::query(
         "UPDATE studio_projects SET specification=$2::jsonb,revision=revision+1 WHERE id=$1",
     )
@@ -645,14 +691,16 @@ async fn edit_solid(
     Path(source): Path<(Uuid, Uuid)>,
     Json(input): Json<SolidEdit>,
 ) -> Result<Response> {
-    derive_geometry(
+    derive_geometry_from(
         db,
         h,
-        source,
+        (source.0, source.1, input.edit.operand()),
         input.revision,
         "Solid edit.glb",
         input.preview_only,
-        move |contents, units| geometry::solid::apply(contents, units, input.edit),
+        move |contents, units, secondary| {
+            geometry::solid::apply(contents, units, input.edit, secondary)
+        },
     )
     .await
 }
@@ -732,6 +780,33 @@ async fn personalize_logo(
         "Printable logo.glb",
         input.preview_only,
         move |contents, units| geometry::personalization::apply_logo(contents, units, &input.logo),
+    )
+    .await
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AffineEdit {
+    revision: i64,
+    #[serde(default)]
+    preview_only: bool,
+    edit: geometry::affine::Edit,
+}
+
+async fn edit_transform(
+    State(db): State<PgPool>,
+    h: HeaderMap,
+    Path(source): Path<(Uuid, Uuid)>,
+    Json(input): Json<AffineEdit>,
+) -> Result<Response> {
+    derive_geometry(
+        db,
+        h,
+        source,
+        input.revision,
+        "Transformed model.glb",
+        input.preview_only,
+        move |contents, units| geometry::affine::apply(contents, units, input.edit),
     )
     .await
 }
@@ -904,6 +979,10 @@ pub(super) fn routes() -> Router<PgPool> {
         .route(
             "/api/studio/projects/{project}/versions/{id}/orient",
             post(orient),
+        )
+        .route(
+            "/api/studio/projects/{project}/versions/{id}/transform",
+            post(edit_transform).layer(DefaultBodyLimit::max(4096)),
         )
         .route(
             "/api/studio/projects/{project}/versions/{id}/position",

@@ -360,6 +360,71 @@ function positioningForm(project, version){
     return panel;
 }
 
+function affineEditForm(project,version){
+    const panel=node('details');
+    panel.dataset.affineVersion=version.id;
+    panel.append(node('summary','Mirror, duplicate or set units'));
+    const form=node('form');
+    const [operationLabel,operation]=input('Operation','select');
+    operation.add(new Option('Mirror across a coordinate plane','mirror'));
+    if(version.geometry?.coordinate_units==='mm'){
+        if(version.geometry.solid_volume&&version.geometry.triangles<=4000){
+            operation.add(new Option('Duplicate with a gap','duplicate'));
+            operation.add(new Option('Extract a disconnected component','extract_component'));
+        }
+    }else{
+        operation.add(new Option('Convert the source units to millimetres','convert_units'));
+    }
+    const [axisLabel,axis]=input('Axis','select');
+    for(const name of ['X','Y','Z'])axis.add(new Option(name,name.toLowerCase()));
+    const [gapLabel,gap]=input('Gap between models (mm)','number',{min:1,max:1000,step:0.1,value:5,required:true});
+    const [componentLabel,component]=input('Component number, ordered by position','number',
+        {min:1,max:16,value:1,step:1,required:true});
+    const [unitLabel,unit]=input('Source unit','select');
+    for(const name of ['Millimetre','Centimetre','Metre','Inch','Foot'])unit.add(new Option(name,name.toLowerCase()));
+    const sync=()=>{
+        gapLabel.hidden=gap.disabled=operation.value!=='duplicate';
+        axisLabel.hidden=!['mirror','duplicate'].includes(operation.value);
+        unitLabel.hidden=operation.value!=='convert_units';
+        componentLabel.hidden=component.disabled=operation.value!=='extract_component';
+    };
+    operation.onchange=sync;
+    sync();
+    const endpoint=path(project.id,'/versions/'+version.id+'/transform');
+    const values=()=>({revision:project.revision,edit:{operation:operation.value,
+        ...(operation.value==='convert_units'?{from:unit.value}:operation.value==='extract_component'?
+            {index:Number(component.value)}:{axis:axis.value,
+            ...(operation.value==='duplicate'?{gap_mm:Number(gap.value)}:{})})}});
+    let reviewed;
+    const save=button('Save transformed version',async()=>{
+        if(editDirty||!reviewed)throw new Error('Save the specification and preview this edit first.');
+        await api(endpoint,{method:'POST',body:reviewed});
+        await refresh();
+        show('Transformed version awaiting review.');
+    });
+    const invalidate=()=>{reviewed=undefined;save.disabled=true;};
+    invalidate();
+    form.oninput=invalidate;
+    formAction(form,async()=>{
+        if(editDirty)throw new Error('Save the project specification before editing geometry.');
+        invalidate();
+        const body=values();
+        const response=await fetch(endpoint,{method:'POST',cache:'no-store',headers:{'Content-Type':'application/json'},
+            body:JSON.stringify({...body,preview_only:true})});
+        if(!response.ok)throw new Error((await response.json()).error);
+        const url=URL.createObjectURL(await response.blob());
+        try {await preview(url,'Model transform preview. Save to create a version.');}
+        finally {URL.revokeObjectURL(url);}
+        if(JSON.stringify(body)===JSON.stringify(values())){
+            reviewed=body;
+            save.disabled=false;
+        }
+    });
+    form.append(operationLabel,axisLabel,gapLabel,unitLabel,componentLabel,node('button','Preview transformation'),save);
+    panel.append(form);
+    return panel;
+}
+
 function solidEditForm(project, version){
     const panel=node('details');
     panel.dataset.solidEditVersion=version.id;
@@ -370,6 +435,13 @@ function solidEditForm(project, version){
         new Option('Keep intersection','intersect'));
     const [shapeLabel,shape]=input('Tool','select');
     shape.replaceChildren(new Option('Box','box'),new Option('Cylinder (local Z axis)','cylinder'));
+    const candidates=project.versions.filter(item=>item.id!==version.id&&item.review?.decision==='approved'
+        &&item.geometry?.coordinate_units==='mm'&&item.geometry?.solid_volume&&item.geometry?.triangles<=4000);
+    const [operandLabel,operand]=input('Second model version','select');
+    if(candidates.length){
+        shape.add(new Option('Another approved model version','version'));
+        operand.replaceChildren(...candidates.map(item=>new Option(versionLabel(project,item),item.id)));
+    }
     const vector=(title, labels, value, min, max)=>{
         const group=node('fieldset');
         group.append(node('legend',title));
@@ -387,6 +459,8 @@ function solidEditForm(project, version){
     const syncShape=()=>{
         box.hidden=box.disabled=shape.value!=='box';
         cylinder.hidden=cylinder.disabled=shape.value!=='cylinder';
+        operandLabel.hidden=shape.value!=='version';
+        position.querySelector('legend').textContent=shape.value==='version'?'Second model offset (mm)':'Tool centre (mm)';
     };
     shape.onchange=syncShape;
     syncShape();
@@ -395,7 +469,8 @@ function solidEditForm(project, version){
         const [diameter_mm,height_mm]=cylinderSize();
         return {revision:project.revision,edit:{operation:operation.value,center_mm:center(),
             rotation_deg:angles(),tool:shape.value==='box'?{shape:'box',size_mm:size()}:
-                {shape:'cylinder',diameter_mm,height_mm}}};
+                shape.value==='version'?{shape:'version',version:operand.value}:
+                    {shape:'cylinder',diameter_mm,height_mm}}};
     };
     let reviewed;
     const save=button('Save solid edit as new version',async()=>{
@@ -422,7 +497,7 @@ function solidEditForm(project, version){
             save.disabled=false;
         }
     });
-    form.append(operationLabel,shapeLabel,box,cylinder,position,rotation,node('button','Preview solid edit'),save);
+    form.append(operationLabel,shapeLabel,box,cylinder,operandLabel,position,rotation,node('button','Preview solid edit'),save);
     panel.append(form);
     return panel;
 }
@@ -757,7 +832,7 @@ function versions(project){
         if(version.review?.decision==='approved'&&project.state==='draft'){
             const panel=processingForm(project,version);
             if(panel)entry.append(panel);
-            entry.append(orientationForm(project,version));
+            entry.append(orientationForm(project,version),affineEditForm(project,version));
             if(version.geometry?.coordinate_units==='mm' && version.geometry?.solid_volume
                 && version.geometry?.triangles<=4000)entry.append(solidEditForm(project,version));
             if(version.geometry?.coordinate_units==='mm')entry.append(positioningForm(project,version));
