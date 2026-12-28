@@ -68,7 +68,7 @@ const mesh = Buffer.from([
 ].join('\n'));
 
 
-async function chromium(customer, staff, project, partner, manufacturingOrder, operator, service) {
+async function chromium(customer, staff, project, partner, manufacturingOrder, operator, service, paidOrder) {
     const debug = new URL(process.env.STUDIO_SMOKE_BROWSER);
     assert.equal(debug.hostname, '127.0.0.1');
     const opened=await fetch(new URL('/json/new?about:blank',debug),{method:'PUT'});
@@ -154,8 +154,13 @@ async function chromium(customer, staff, project, partner, manufacturingOrder, o
         await cdp('Page.navigate', { url:app.origin+'/account/notifications/' });
         await waitFor("document.getElementById('notification-list')?.textContent.includes('Fixture payment notice.')");
         await waitFor("document.documentElement.scrollWidth <= 390");
+        await cdp('Page.navigate', { url: app.origin + '/shop/?order=' + paidOrder });
+        await waitFor("document.getElementById('orders')?.textContent.includes('Download invoice PDF')");
+        await waitFor("document.getElementById('orders')?.textContent.includes('Download refund PDF') && document.documentElement.scrollWidth <= 390");
         await setSession(staff);
         await cdp('Emulation.clearDeviceMetricsOverride');
+        await cdp('Page.navigate', { url: app.origin + '/admin/commerce/documents/' });
+        await waitFor("document.querySelector('input[name=invoice_prefix]')?.value === 'INV'");
         await cdp('Page.navigate', { url: app.origin + '/admin/commerce/memberships/' });
         await waitFor("document.getElementById('tier')?.textContent.includes('Fixture member')");
         await cdp('Page.navigate', { url: app.origin + '/admin/commerce/promotions/' });
@@ -692,6 +697,60 @@ async function notificationSmoke(customer,stranger,staff,order){
         await configure(template);
     }
     console.log('Commerce notification smoke passed for payment replay, email opt-in and private read state.');
+}
+
+async function documentSmoke(customer, stranger, staff, order) {
+    const settings = '/api/admin/commerce/documents/settings';
+    const documents = '/api/orders/' + order + '/documents';
+    const issue = { method: 'POST', body: { kind: 'invoice' } };
+    await call(settings, { cookie: customer.cookie, status: 401 });
+    await call(documents, { ...issue, cookie: stranger.cookie, status: 404 });
+    const invoices = await Promise.all([
+        call(documents, { ...issue, cookie: customer.cookie }),
+        call(documents, { ...issue, cookie: customer.cookie }),
+    ]);
+    const id = invoices[0].result.id;
+    assert.ok(id);
+    assert.equal(invoices[1].result.id, id);
+    const url = documents + '/' + id;
+    await call(url, { cookie: stranger.cookie, status: 404 });
+    const download = async (path, prefix) => {
+        const response = await fetch(new URL(path, app), { headers: { Cookie: customer.cookie } });
+        assert.equal(response.status, 200);
+        assert.equal(response.headers.get('content-type'), 'application/pdf');
+        assert.match(response.headers.get('content-disposition'),
+            new RegExp('^attachment; filename=' + prefix + '-[0-9]+\\.pdf$'));
+        assert.match(response.headers.get('cache-control'), /no-store/);
+        const pdf = Buffer.from(await response.arrayBuffer());
+        assert.equal(pdf.subarray(0, 5).toString(), '%PDF-');
+        return pdf;
+    };
+    const { result: identity } = await call(settings, { cookie: staff.cookie });
+    const original = await download(url, identity.invoice_prefix);
+    const changed = { ...identity, business_name: 'Changed fixture identity' };
+    await call(settings, { cookie: staff.cookie, method: 'POST', status: 204, body: changed });
+    try {
+        assert.deepEqual(await download(url, identity.invoice_prefix), original);
+        assert.equal((await call(documents, { ...issue, cookie: customer.cookie })).result.id, id);
+    } finally {
+        const current = await call(settings, { cookie: staff.cookie });
+        await call(settings, { cookie: staff.cookie, method: 'POST', status: 204,
+            body: { ...identity, revision: current.result.revision } });
+    }
+    const refundId = randomUUID();
+    await call(documents, { cookie: customer.cookie, method: 'POST', status: 404,
+        body: { kind: 'credit_note', refund_id: refundId } });
+    await call('/api/admin/orders/' + order + '/refunds', { cookie: staff.cookie, method: 'POST', status: 204,
+        body: { key: refundId, amount_cents: 50, reason: 'Isolated document fixture', manual_returned: true } });
+    for (const [kind, prefix, refund_id] of [
+        ['receipt', identity.receipt_prefix],
+        ['credit_note', identity.credit_prefix, refundId],
+        ['refund_confirmation', identity.refund_prefix, refundId],
+    ]) {
+        const issued = await call(documents, { cookie: customer.cookie, method: 'POST', body: { kind, refund_id } });
+        await download(documents + '/' + issued.result.id, prefix);
+    }
+    console.log('Commercial PDF smoke passed for order and refund documents, issuance races, ownership and immutable downloads.');
 }
 
 async function additionalModelFormats(customer){
@@ -1672,11 +1731,12 @@ async function main() {
         : null;
     await additionalModelFormats(customer);
     await notificationSmoke(customer,stranger,staff,customOrder.id);
+    await documentSmoke(customer,stranger,staff,customOrder.id);
     const { result: disposable } = await call('/api/studio/projects', { cookie, method: 'POST', body: { title: 'Disposable', method: 'text' } });
     await call('/api/studio/projects/' + disposable.id + '/state', { cookie, method: 'PATCH', status: 204, body: { state: 'deleted' } });
     await call('/api/studio/projects/' + disposable.id, { cookie, status: 404 });
     await call('/api/studio/notifications', { cookie });
-    if (process.env.STUDIO_SMOKE_BROWSER) await chromium(customer, staff, created.id, partner, manufacturingOrder, portalRun?.operator, request.id);
+    if (process.env.STUDIO_SMOKE_BROWSER) await chromium(customer, staff, created.id, partner, manufacturingOrder, portalRun?.operator, request.id, customOrder.id);
     if(portalRun)await quotedReassignmentSmoke(customer,staff,portalRun,order.id,otherPartner);
     const beforeBranch=(await call(path,{cookie})).result;
     const branchUrl=path+'/versions/'+upload.version+'/branch';

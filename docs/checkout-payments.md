@@ -89,3 +89,11 @@ Payment confirmation, fulfillment, refunds and production events create account 
 Staff with `notifications.manage` can edit template subjects and bodies, and enable website and email delivery under Commerce > Notifications. Production templates can use `{status}`. Customers and printing partners opt into the relevant email category from Account > Notifications. Commerce email is disabled by default at both levels.
 
 Email uses the existing SMTP worker. Configure `SMTP_HOST`, `SMTP_PORT`, `SMTP_USERNAME`, `SMTP_PASSWORD` and `SMTP_FROM_EMAIL` for an authorized relay. The Commerce delivery summary shows pending, sent and exhausted entries. Delivery retries use the existing exponential backoff and stop after eight attempts. Browser push and VAPID configuration remain open.
+
+## Customer order PDFs
+
+Customers can download invoices and receipts for paid orders from the order detail. Successful refunds expose a refund confirmation and credit note. The first issuance saves an immutable snapshot and PDF. Later downloads retrieve the saved file and retain its number, financial amounts and business information.
+
+Staff with `documents.configure` can update the business name, address, registration details, heading colour and number prefixes under Commerce > Financial documents. Supply the actual business and tax registration numbers where applicable. Each document type has its own sequence, and changing a prefix does not reset the sequence. Migration 0045 adds the settings, sequences and immutable document store.
+
+The embedded font covers Latin, Greek and Cyrillic text. Other scripts require additional fonts and layout support. [Noto Sans source and licence](https://github.com/google/fonts/tree/d50d12f162efc7bde4ce60f64b03949c56c9f317/ofl/notosans)

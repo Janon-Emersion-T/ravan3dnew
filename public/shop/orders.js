@@ -46,6 +46,26 @@ import { stages as manufacturingStages } from '/manufacturing/stages.js';
         return response.status === 204 ? true : response.json();
     }
 
+    function documentButton(order, label, kind, refundId) {
+        const button = element('button', label);
+        button.type = 'button';
+        button.addEventListener('click', async () => {
+            const endpoint = '/api/orders/' + order + '/documents';
+            button.disabled = true;
+            status.textContent = 'Preparing PDF…';
+            try {
+                const document = await request(endpoint, { kind, refund_id: refundId });
+                if (document) location.assign(endpoint + '/' + document.id);
+                status.textContent = '';
+            } catch (error) {
+                status.textContent = error.message;
+            } finally {
+                button.disabled = false;
+            }
+        });
+        return button;
+    }
+
     async function review() {
         const button = document.getElementById('review-checkout');
         const details = document.getElementById('checkout-details');
@@ -315,10 +335,25 @@ import { stages as manufacturingStages } from '/manufacturing/stages.js';
                 });
                 orderPane.append(cancel);
             }
+            const paid = order.status === 'paid' || order.status === 'fulfilled';
+            if (paid) {
+                orderPane.append(
+                    element('h3', 'Payment documents'),
+                    documentButton(order.id, 'Download invoice PDF', 'invoice'),
+                    documentButton(order.id, 'Download receipt PDF', 'receipt'),
+                );
+            }
             if (order.refunds?.length) {
                 const refunds = element('ul');
                 for (const refund of order.refunds) {
-                    refunds.append(element('li', money(refund.amount_cents) + ' · ' + refund.status.replaceAll('_', ' ')));
+                    const row = element('li', money(refund.amount_cents) + ' · ' + refund.status.replaceAll('_', ' '));
+                    if (paid && refund.status === 'succeeded') {
+                        row.append(' ',
+                            documentButton(order.id, 'Download refund PDF', 'refund_confirmation', refund.id),
+                            documentButton(order.id, 'Download credit note PDF', 'credit_note', refund.id),
+                        );
+                    }
+                    refunds.append(row);
                 }
                 orderPane.append(element('h3','Refunds'),refunds);
             }
