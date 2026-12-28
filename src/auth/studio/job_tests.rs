@@ -169,6 +169,16 @@ async fn mocked_job_lifecycle_credit_budget_and_recovery(pool: PgPool) {
             );
             let id = one.unwrap();
             assert_eq!(two.unwrap(), id);
+            let unreported_cost: Option<String> = sqlx::query_scalar(
+                "SELECT trunc(f.amount_micros)::text FROM commerce_financial_activity f
+                 JOIN studio_jobs j ON f.reference=j.usage_id::text
+                 WHERE f.kind='provider_expense' AND j.id=$1",
+            )
+            .bind(id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+            assert!(unreported_cost.is_none());
             let initial = claim(&pool).await.unwrap().unwrap();
             assert_eq!(initial.status, "queued");
             process(&pool, &initial).await.unwrap();
@@ -189,6 +199,17 @@ async fn mocked_job_lifecycle_credit_budget_and_recovery(pool: PgPool) {
                     .unwrap();
             assert_eq!(state, "review");
             assert_eq!(credit, "spent");
+
+            let provider_cost: (String, String) = sqlx::query_as(
+                "SELECT f.currency,trunc(f.amount_micros)::text FROM commerce_financial_activity f
+                 JOIN studio_jobs j ON f.reference=j.usage_id::text
+                 WHERE f.kind='provider_expense' AND j.id=$1",
+            )
+            .bind(id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+            assert_eq!(provider_cost, ("USD".into(), "300000".into()));
 
             for (customer, finance) in [(Some(user), false), (None, false), (None, true)] {
                 let detail = projects::detail(&pool, project, customer, finance)

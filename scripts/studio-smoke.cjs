@@ -634,6 +634,16 @@ async function portalSmoke(customer,operator,staff,partner,other,order,project,f
     assert.deepEqual(statementLedger(other).entries,[]);
     assert.deepEqual(await partnerPdf(po,operator,'PO'),poDocuments[0]);
     console.log('Manufacturing PDF smoke passed for concurrent issuance, partner isolation, frozen purchase costs and statement reconciliation.');
+    const activity='/api/admin/commerce/financial-activity';
+    const filters=new URLSearchParams({start:date,end:date,partner,kind:'manufacturing_expense'});
+    await call(activity+'?'+filters,{cookie:operator.cookie,status:401});
+    const partnerReport=(await call(activity+'?'+filters,{cookie:staff.cookie})).result;
+    assert.deepEqual(partnerReport.summary.map(row=>[row.currency,row.amount_micros]),[['CAD','1550000']]);
+    assert.equal(partnerReport.entries.some(row=>row.date_basis.includes('transfer')),false);
+    const exported=await call(activity+'.csv?'+filters,{cookie:staff.cookie});
+    assert.match(exported.headers.get('content-type'),/^text\/csv/);
+    assert.match(exported.result,/approval decision/);
+    assert.equal(exported.result.includes('transferred'),false);
     console.log('Partner credit transfer smoke passed for cross-assignment balances, concurrent caps, replay and exact expense accounting.');
     const partnerThread=portal+'/'+issued+'/messages';
     const staffThread=admin+'/assignments/'+issued+'/messages';
@@ -800,6 +810,13 @@ async function documentSmoke(customer, stranger, staff, order) {
         const issued = await call(documents, { cookie: customer.cookie, method: 'POST', body: { kind, refund_id } });
         await download(documents + '/' + issued.result.id, prefix);
     }
+    const today = new Date().toISOString().slice(0, 10);
+    const filters = new URLSearchParams({ start: today, end: today, customer: customer.id });
+    const report = (await call('/api/admin/commerce/financial-activity?' + filters, { cookie: staff.cookie })).result;
+    const sale = report.entries.filter(row => row.kind === 'sale' && row.reference === order);
+    const refund = report.entries.find(row => row.kind === 'refund' && row.reference === refundId);
+    assert.deepEqual(sale.map(row => [row.stream,row.amount_micros,row.tax_micros]), [['customized','9440000','450000']]);
+    assert.deepEqual([refund.amount_micros,refund.tax_micros], ['500000',null]);
     console.log('Commercial PDF smoke passed for order and refund documents, issuance races, ownership and immutable downloads.');
 }
 

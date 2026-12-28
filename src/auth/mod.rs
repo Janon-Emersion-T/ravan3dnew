@@ -5,6 +5,7 @@ mod checkout;
 mod customize;
 mod delivery;
 mod discovery;
+mod financial_activity;
 mod finish;
 pub use finish::worker;
 mod commercial_documents;
@@ -307,6 +308,7 @@ pub fn routes(db: PgPool) -> Router {
         .merge(previews::routes())
         .merge(studio::routes(db.clone()))
         .merge(orders::routes())
+        .merge(financial_activity::routes())
         .merge(commercial_documents::routes())
         .merge(notifications::routes())
         .merge(membership::routes())

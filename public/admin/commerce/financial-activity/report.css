@@ -1,0 +1,4 @@
+.financial-table { max-width: 100%; overflow-x: auto; }
+.financial-table table { width: 100%; border-collapse: collapse; }
+.financial-table th, .financial-table td { text-align: left; padding: .65rem; border-bottom: 1px solid currentColor; }
+.financial-table td:last-child { overflow-wrap: anywhere; }

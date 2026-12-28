@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Financial activity | Ravan3D</title>
+    <link rel="stylesheet" href="/admin/dashboard.css">
+    <link rel="stylesheet" href="/shop/catalog.css">
+    <link rel="stylesheet" href="/admin/catalog/layout.css">
+    <link rel="stylesheet" href="/admin/commerce/financial-activity/report.css">
+    <script src="/auth/admin.js" defer></script>
+    <script type="module" src="/admin/commerce/financial-activity/report.js"></script>
+</head>
+<body class="rv-catalog-admin">
+    <aside><img src="/images/branding/logo.png" alt="Ravan3D">
+        <nav aria-label="Administration">
+            <a href="/admin/">Dashboard</a><a href="/admin/commerce/">Commerce</a>
+            <a aria-current="page" href="/admin/commerce/financial-activity/">Financial activity</a>
+        </nav>
+    </aside>
+    <div class="workspace"><header><span id="profile">Checking session</span><button id="logout">Sign out</button></header>
+        <main class="catalog">
+            <h1>Financial activity</h1>
+            <form id="filters">
+                <label>From (UTC)<input name="start" type="date" required></label>
+                <label>Through (UTC)<input name="end" type="date" required></label>
+                <label>Activity<select name="kind"><option value="">All activity</option><option value="sale">Sales</option>
+                    <option value="refund">Refunds</option><option value="discount">Promotion discounts</option><option value="manufacturing_expense">Manufacturing expense</option>
+                    <option value="provider_expense">Provider expense</option></select></label>
+                <label>Customer ID<input name="customer" type="text"></label>
+                <label>Partner ID<input name="partner" type="text"></label>
+                <button>Apply filters</button>
+                <button id="download" type="button" disabled>Export CSV</button>
+            </form>
+            <p id="studio-status" role="status" tabindex="-1"></p>
+            <p>Membership payments are grouped by billing-period start. The activity table shows the date basis for each entry.</p>
+            <section id="receipts-panel" hidden><h2>Receipts and refunds</h2><div id="receipts" class="financial-table"></div></section>
+            <section><h2>Totals by type, service and currency</h2><div id="summary" class="financial-table"></div></section>
+            <section><h2>Recorded activity</h2><div id="activity" class="financial-table"></div>
+                <button type="button" id="previous" disabled>Previous page</button>
+                <button type="button" id="next" disabled>Next page</button>
+            </section>
+        </main>
+    </div>
+</body>
+</html>
