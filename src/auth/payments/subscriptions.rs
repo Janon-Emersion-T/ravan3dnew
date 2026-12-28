@@ -3,6 +3,7 @@ use axum::extract::Path;
 use reqwest::{Method, Url};
 
 pub(super) mod billing;
+mod invoice_documents;
 mod plan_changes;
 mod purchase_promotions;
 
@@ -473,9 +474,14 @@ async fn account(State(db): State<PgPool>, h: HeaderMap) -> Result<Response> {
             'billing_interval',s.billing_interval,'payment_failed',s.failed_invoice IS NOT NULL,'paid_through',(SELECT max(ends_at)
                 FROM membership_subscription_invoices WHERE subscription_id=s.id AND replaced_at IS NULL AND (paid_cents=0 OR refunded_cents<paid_cents)))
             FROM membership_subscriptions s JOIN membership_tiers t ON t.id=s.tier_id WHERE s.user_id=$1 AND ended_at IS NULL)
-        )::text").bind(user).fetch_one(&db).await?;
+        ,'invoices',(SELECT coalesce(jsonb_agg(to_jsonb(i) ORDER BY starts_at DESC,invoice_id),'[]') FROM (
+            SELECT i.invoice_id,i.starts_at,i.ends_at,i.paid_cents,i.refunded_cents
+            FROM membership_subscription_invoices i JOIN membership_subscriptions s ON s.id=i.subscription_id
+            WHERE s.user_id=$1 ORDER BY i.starts_at DESC,i.invoice_id LIMIT 100
+        ) i))::text").bind(user).fetch_one(&db).await?;
     let mut payload = delivery::decode(&payload)?;
     payload["checkout_available"] = json!(available(&db).await?);
+    payload["invoice_downloads_available"] = json!(stripe::Stripe::configured().is_some());
     Ok(private(payload))
 }
 
@@ -653,6 +659,7 @@ pub(super) fn routes() -> Router<PgPool> {
         )
         .merge(plan_changes::routes())
         .merge(billing::routes())
+        .merge(invoice_documents::routes())
         .route(
             "/api/admin/membership/subscriptions/{user}/reconcile",
             post(reconcile),
@@ -709,7 +716,8 @@ async fn reconcile_imports_only_the_enrollment_bound_to_stripe(pool: PgPool) {
         .route("/v1/refunds",get(|| async { Json(json!({"has_more":false,"data":[]})) }))
         .route("/v1/invoices/in_Fixture",get(move || async move {
             Json(json!({"id":"in_Fixture","customer":"cus_Fixture","status":"paid","amount_paid":1050,"livemode":false,
-                "currency":"cad","parent":{"subscription_details":{"subscription":"sub_Fixture",
+                "currency":"cad","invoice_pdf":"https://pay.stripe.com/invoice/acct_Fixture/test_Paid/pdf?s=ap",
+                "parent":{"subscription_details":{"subscription":"sub_Fixture",
                 "metadata":{"ravan_membership":attempt}}},
                 "lines":{"has_more":false,"data":[{"quantity":1,"amount":1000,"currency":"cad",
                     "period":{"start":expires-7200,"end":expires+86400*27},
@@ -757,5 +765,6 @@ async fn reconcile_imports_only_the_enrollment_bound_to_stripe(pool: PgPool) {
         "SELECT stripe_payment_intent,paid_cents FROM membership_subscription_payments WHERE invoice_id='in_Fixture'",
     ).fetch_one(&pool).await.unwrap();
     assert_eq!(allocation, ("pi_Recovery".into(), 1050));
+    invoice_documents::verify_fixture(&pool, &stripe, account).await;
     handler.abort();
 }

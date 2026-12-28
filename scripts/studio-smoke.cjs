@@ -68,7 +68,7 @@ const mesh = Buffer.from([
 ].join('\n'));
 
 
-async function chromium(customer, staff, project, partner, manufacturingOrder, operator, service, paidOrder) {
+async function chromium(customer, staff, project, partner, manufacturingOrder, operator, service, paidOrder, subscriber) {
     const debug = new URL(process.env.STUDIO_SMOKE_BROWSER);
     assert.equal(debug.hostname, '127.0.0.1');
     const opened=await fetch(new URL('/json/new?about:blank',debug),{method:'PUT'});
@@ -158,6 +158,12 @@ async function chromium(customer, staff, project, partner, manufacturingOrder, o
         await cdp('Page.navigate', { url: app.origin + '/shop/?order=' + paidOrder });
         await waitFor("document.getElementById('orders')?.textContent.includes('Download invoice PDF')");
         await waitFor("document.getElementById('orders')?.textContent.includes('Download refund PDF') && document.documentElement.scrollWidth <= 390");
+        if (process.env.RAVAN_STRIPE_WEBHOOK_SECRET) {
+            await setSession(subscriber);
+            await cdp('Page.navigate', { url: app.origin + '/account/membership/' });
+            await waitFor("!document.getElementById('billing-history')?.hidden && document.getElementById('membership-invoices')?.textContent.includes('Refunded')");
+            await waitFor("document.documentElement.scrollWidth <= 390");
+        }
         await setSession(staff);
         await cdp('Emulation.clearDeviceMetricsOverride');
         await cdp('Page.navigate', { url: app.origin + '/admin/commerce/documents/' });
@@ -1145,7 +1151,7 @@ async function assistantSettingsSmoke(customer, staff) {
     console.log('Studio assistant settings smoke passed for staff validation and customer question visibility.');
 }
 
-async function subscriptionSmoke(customer, staff) {
+async function subscriptionSmoke(customer, staff, other) {
     const secret=process.env.RAVAN_STRIPE_WEBHOOK_SECRET;
     if(!secret)return;
     const id=randomUUID(), tier=randomUUID(), suffix=id.replaceAll('-',''), price='price_'+suffix;
@@ -1241,6 +1247,16 @@ async function subscriptionSmoke(customer, staff) {
     assert.equal(refunded.paid_cents,1130);
     assert.equal(refunded.refunded_cents,130);
     assert.equal(refunded.refunds.length,1);
+    const ownHistory=(await call(account,{cookie:customer.cookie})).result;
+    const ownInvoice=ownHistory.invoices.find(row=>row.invoice_id===invoice);
+    assert.deepEqual([ownInvoice.paid_cents,ownInvoice.refunded_cents],[1130,130]);
+    const otherHistory=(await call(account,{cookie:other.cookie})).result;
+    assert.equal(otherHistory.invoices.some(row=>row.invoice_id===invoice),false);
+    const pdf='/api/account/membership/invoices/'+invoice+'/pdf';
+    await call(pdf,{method:'POST',cookie:other.cookie,status:404});
+    if(!ownHistory.invoice_downloads_available){
+        await call(pdf,{method:'POST',cookie:customer.cookie,status:503});
+    }
     console.log('Membership subscription smoke passed for signed paid invoices, replay, credits, cancellation and refund history.');
 }
 
@@ -1749,7 +1765,7 @@ async function main() {
     await paidCredits(customer,stranger,staff);
     await studioServiceSales(customer,stranger,staff,professional.id,created.id,upload.version,upload.id);
     await membershipSmoke(customer,stranger,staff,product);
-    await subscriptionSmoke(stranger,staff);
+    await subscriptionSmoke(stranger,staff,customer);
     await assistantSettingsSmoke(customer,staff);
     await promotionSmoke(customer,stranger,staff,product);
     await stackedPromotionSmoke(customer,staff,product);
@@ -1766,7 +1782,7 @@ async function main() {
     await call('/api/studio/projects/' + disposable.id + '/state', { cookie, method: 'PATCH', status: 204, body: { state: 'deleted' } });
     await call('/api/studio/projects/' + disposable.id, { cookie, status: 404 });
     await call('/api/studio/notifications', { cookie });
-    if (process.env.STUDIO_SMOKE_BROWSER) await chromium(customer, staff, created.id, partner, manufacturingOrder, portalRun?.operator, request.id, customOrder.id);
+    if (process.env.STUDIO_SMOKE_BROWSER) await chromium(customer, staff, created.id, partner, manufacturingOrder, portalRun?.operator, request.id, customOrder.id, stranger);
     if(portalRun)await quotedReassignmentSmoke(customer,staff,portalRun,order.id,otherPartner);
     const beforeBranch=(await call(path,{cookie})).result;
     const branchUrl=path+'/versions/'+upload.version+'/branch';

@@ -5,6 +5,7 @@ const sources={manual:'Assigned by Ravan3D',spending:'Qualified by paid orders',
 
 async function load(){
     const [membership,billing]=await Promise.all([api('/api/account/membership'),api(endpoint)]);
+    renderInvoices(billing);
     $('benefits').replaceChildren();
     if(membership){
         $('benefits').append(node('h2',membership.name),node('p',sources[membership.source]),
@@ -60,6 +61,26 @@ async function load(){
             }
         }
     }
+}
+
+function renderInvoices({ invoices, invoice_downloads_available: downloadable }) {
+    const format = new Intl.DateTimeFormat('en-CA', { timeZone: 'UTC', dateStyle: 'medium' });
+    $('billing-history').hidden = invoices.length === 0;
+    $('invoice-availability').textContent = downloadable || !invoices.length ? '' : 'Stripe test invoice downloads are unavailable.';
+    $('membership-invoices').replaceChildren(...invoices.map(invoice => {
+        const period = format.formatRange(new Date(invoice.starts_at), new Date(invoice.ends_at));
+        const row = node('li');
+        row.append(node('p', period + ' · Paid ' + money(invoice.paid_cents)));
+        if (invoice.refunded_cents) row.append(node('p', 'Refunded ' + money(invoice.refunded_cents)));
+        if (downloadable) {
+            row.append(button('Download subscription invoice PDF', async () => {
+                const path = '/api/account/membership/invoices/' + encodeURIComponent(invoice.invoice_id) + '/pdf';
+                const { url } = await api(path, { method: 'POST' });
+                location.assign(url);
+            }));
+        }
+        return row;
+    }));
 }
 async function reviewPurchase(plan,plans,code){
     const path=endpoint+'/'+encodeURIComponent(plan.id);
