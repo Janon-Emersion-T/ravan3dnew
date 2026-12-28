@@ -72,6 +72,57 @@ struct OfferSnapshot {
     turnaround_days: i32,
 }
 
+#[derive(Deserialize)]
+struct QueueFilter {
+    stage: Option<String>,
+    origin: Option<String>,
+    page: Option<i32>,
+}
+
+async fn queue(
+    State(db): State<PgPool>,
+    h: HeaderMap,
+    axum::extract::Query(filter): axum::extract::Query<QueueFilter>,
+) -> Result<Response> {
+    staff::permission(&db, &h, ASSIGN).await?;
+    let stage = filter.stage.as_deref().unwrap_or("open");
+    let origin = filter.origin.as_deref().unwrap_or("all");
+    let page = filter.page.unwrap_or(1);
+    if !(1..=100).contains(&page)
+        || !matches!(
+            stage,
+            "open"
+                | "all"
+                | "allocation"
+                | "production"
+                | "ready"
+                | "transit"
+                | "reconciliation"
+                | "held"
+                | "complete"
+        )
+        || !matches!(
+            origin,
+            "all" | "catalog" | "catalog_customized" | "studio_model"
+        )
+    {
+        return Err(bad());
+    }
+    let raw: String = sqlx::query_scalar(
+        "SELECT coalesce(jsonb_agg(q ORDER BY estimated_completion NULLS LAST,order_created,order_id,line_id),'[]')::text
+         FROM (SELECT * FROM manufacturing_staff_queue
+         WHERE ($1='all' OR ($1='open' AND stage<>'complete') OR stage=$1)
+           AND ($2='all' OR ($2='catalog' AND origin IN ('catalog_product','catalog_variant')) OR origin=$2)
+         ORDER BY estimated_completion NULLS LAST,order_created,order_id,line_id LIMIT 26 OFFSET $3) q",
+    ).bind(stage).bind(origin).bind((page-1)*25).fetch_one(&db).await?;
+    let mut rows: Vec<Value> = serde_json::from_str(&raw).map_err(|_| bad())?;
+    let has_more = rows.len() > 25 && page < 100;
+    rows.truncate(25);
+    Ok(delivery::private(
+        serde_json::json!({"items":rows,"page":page,"has_more":has_more}),
+    ))
+}
+
 async fn lines(
     State(db): State<PgPool>,
     h: HeaderMap,
@@ -79,6 +130,7 @@ async fn lines(
 ) -> Result<Response> {
     let actor = staff::permission(&db, &h, ASSIGN).await?;
     let data:String=sqlx::query_scalar("SELECT jsonb_build_object('status',o.status,
+        'held',EXISTS(SELECT 1 FROM commerce_fulfillment_holds WHERE order_id=o.id),
         'items',(SELECT coalesce(jsonb_agg(jsonb_build_object('id',l.id,'quantity',coalesce((l.specification->>'manufacturing_quantity')::integer,l.quantity),
          'name',coalesce(l.specification->>'name',l.origin),
          'committed_quantity',coalesce(progress.committed_quantity,0),
@@ -471,6 +523,7 @@ pub(super) async fn add_event(
 pub(super) fn routes() -> Router<PgPool> {
     Router::new()
         .route("/api/admin/manufacturing/offers", get(options))
+        .route("/api/admin/manufacturing/queue", get(queue))
         .route("/api/admin/manufacturing/orders/{order}", get(lines))
         .route(
             "/api/admin/manufacturing/orders/{order}/lines/{line}",

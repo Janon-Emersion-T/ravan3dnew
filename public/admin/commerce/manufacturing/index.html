@@ -17,5 +17,18 @@
 <summary>Production workflow settings</summary>
 <form id="workflow-form"></form>
 </details>
+<section aria-labelledby="queue-title">
+<h2 id="queue-title">Fulfillment queue</h2>
+<form id="queue-filters">
+<label>Stage <select name="stage"><option value="open">Open work</option><option value="allocation">Needs allocation</option>
+<option value="production">In production</option><option value="ready">Ready for handoff</option>
+<option value="transit">In transit</option><option value="reconciliation">Needs reconciliation</option>
+<option value="held">Payment hold</option><option value="complete">Complete</option><option value="all">All stages</option></select></label>
+<label>Order type <select name="origin"><option value="all">All types</option><option value="catalog">Made-to-order catalog</option>
+<option value="catalog_customized">Customized catalog</option><option value="studio_model">Studio model</option></select></label>
+<button>Filter queue</button>
+</form>
+<p id="queue-status" role="status"></p><div id="queue-work"></div><div id="queue-pages"></div>
+</section>
 <form id="search"><label>Order UUID <input name="order" maxlength="36" required></label><button>Open order</button></form>
 <div id="work"></div></main></div></body></html>

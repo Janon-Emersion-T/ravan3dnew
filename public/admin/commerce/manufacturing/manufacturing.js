@@ -1,4 +1,4 @@
-import { $, api, formAction, input, money, node, show } from '/studio/ui.js';
+import { $, api, button, formAction, input, link, money, node, show } from '/studio/ui.js';
 import { localDateInput, stages as labels } from '/manufacturing/stages.js';
 import { inspections } from '/manufacturing/inspections.js';
 import { shipments } from '/manufacturing/shipments.js';
@@ -11,6 +11,30 @@ const search=$('search');
 const work=$('work');
 let order=query.get('order')??'';
 search.elements.order.value=order;
+
+const queueForm=$('queue-filters');
+const queueStages={allocation:'Needs allocation',production:'In production',ready:'Ready for handoff',
+    transit:'In transit',reconciliation:'Needs reconciliation',held:'Payment hold',complete:'Complete'};
+let queuePage=1;
+async function loadQueue(){
+    const query=new URLSearchParams(new FormData(queueForm));
+    query.set('page',queuePage);
+    const result=await api(endpoint+'/queue?'+query);
+    $('queue-status').textContent=result.items.length?'':'No manufacturing work matches these filters.';
+    $('queue-work').replaceChildren(...result.items.map(line=>{
+        const entry=node('article');
+        entry.append(node('h3',line.name+' · '+queueStages[line.stage]),
+            node('p',line.quantity+' ordered · '+line.allocated+' allocated · '+line.manufactured+' manufactured · '+line.delivered+' delivered'));
+        if(line.estimated_completion)entry.append(node('p','Next estimated completion '+new Date(line.estimated_completion).toLocaleString()));
+        entry.append(link('Open order '+line.order_id,'?order='+encodeURIComponent(line.order_id)));
+        return entry;
+    }));
+    const pages=[];
+    if(queuePage>1)pages.push(button('Previous orders',()=>{queuePage--;return loadQueue();}));
+    if(result.has_more)pages.push(button('More orders',()=>{queuePage++;return loadQueue();}));
+    $('queue-pages').replaceChildren(...pages);
+}
+formAction(queueForm,async()=>{queuePage=1;await loadQueue();});
 
 
 function assignmentForm(line,offers,previous){
@@ -117,8 +141,10 @@ function assignmentDetail(row){
 async function load(){
     work.replaceChildren();
     if(!order)return;
+    await loadQueue();
     const [record,offers]=await Promise.all([api(endpoint+'/orders/'+order),api(endpoint+'/offers')]);
     if(record.items.length===0){work.append(node('p','This order has no items requiring partner production.'));return;}
+    if(record.held)work.append(node('p','Manufacturing allocation is on payment hold.'));
     for(const line of record.items){
         const section=node('section');
         section.append(node('h2',line.quantity+' × '+line.name));
@@ -126,7 +152,7 @@ async function load(){
             +' manufactured · '+line.shipped_quantity+' shipped · '+line.delivered_quantity+' delivered'));
         section.append(...line.assignments.map(assignmentDetail));
         const remaining=line.quantity-line.committed_quantity;
-        if(record.status==='paid'&&remaining>0){
+        if(record.status==='paid'&&!record.held&&remaining>0){
             const replaceable=line.assignments.filter(row=>row.can_replace&&row.quantity<=remaining);
             if(replaceable.length===0)section.append(assignmentForm(line,offers,null));
             else for(const previous of replaceable){
@@ -181,4 +207,5 @@ async function loadWorkflow(){
     panel.hidden=false;
 }
 loadWorkflow().catch(error=>show(error.message,true));
+loadQueue().catch(error=>{$('queue-status').textContent=error.message;});
 load().catch(error=>show(error.message,true));

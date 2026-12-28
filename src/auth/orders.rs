@@ -300,12 +300,12 @@ pub(super) async fn reconcile_delivery(
 }
 
 pub(super) async fn fulfillment_held(tx: &mut Transaction<'_, Postgres>, id: Uuid) -> Result<bool> {
-    Ok(sqlx::query_scalar("SELECT
-        EXISTS(SELECT 1 FROM commerce_refunds WHERE order_id=$1 AND status IN ('initiating','pending','requires_action'))
-        OR ((SELECT coalesce(sum(amount_cents),0) FROM commerce_refunds WHERE order_id=$1 AND status='succeeded')
-           >= (SELECT total_cents FROM commerce_orders WHERE id=$1)
-           AND EXISTS(SELECT 1 FROM commerce_refunds WHERE order_id=$1 AND status='succeeded'))")
-        .bind(id).fetch_one(&mut **tx).await?)
+    Ok(sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM commerce_fulfillment_holds WHERE order_id=$1)",
+    )
+    .bind(id)
+    .fetch_one(&mut **tx)
+    .await?)
 }
 
 pub(super) async fn set_status(

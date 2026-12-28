@@ -171,6 +171,11 @@ async function chromium(customer, staff, project, partner, manufacturingOrder, o
         await waitFor("!!document.querySelector('#settings input[name=assistant_language]')");
         await cdp('Page.navigate',{url:app.origin+'/admin/commerce/partner-quotes/?service='+service});
         await waitFor("document.getElementById('requests')?.textContent.includes('Approved partner cost')");
+        await cdp('Page.navigate',{url:app.origin+'/admin/commerce/manufacturing/'});
+        await waitFor("document.getElementById('queue-work')?.textContent.includes('Ready for handoff')");
+        await cdp('Emulation.setDeviceMetricsOverride',{width:390,height:844,deviceScaleFactor:1,mobile:true});
+        await waitFor("document.documentElement.scrollWidth<=390");
+        await cdp('Emulation.clearDeviceMetricsOverride');
         if(operator){
             await setSession(operator);
             await cdp('Emulation.setDeviceMetricsOverride',{width:390,height:844,deviceScaleFactor:1,mobile:true});
@@ -685,9 +690,22 @@ async function manufacturingSmoke(customer,staff,product,offer_id){
     const route=base+'/lines/'+line;
     const save=(body,status=200)=>call(route,{cookie:staff.cookie,method:'POST',body,status});
     const manual={key:randomUUID(),offer_id,destination:'ravan',instruction:'Fixture manual order'};
+    const queue=async suffix=>(await call(root+'/queue'+suffix,{cookie:staff.cookie})).result.items;
+    const orderStage=async suffix=>(await queue(suffix)).find(item=>item.line_id===line)?.stage;
     await call(base,{cookie:customer.cookie,status:401});
+    await call(root+'/queue',{cookie:customer.cookie,status:401});
     await save(manual,409);
+    assert.equal(await orderStage('?origin=catalog'),undefined);
     await call('/api/admin/orders/'+order,{cookie:staff.cookie,method:'POST',status:204,body:'confirm_payment'});
+    assert.equal(await orderStage('?origin=catalog&stage=allocation'),'allocation');
+    assert.equal(await orderStage('?origin=studio_model'),undefined);
+    const pending= randomUUID();
+    sql("INSERT INTO commerce_refunds(id,order_id,actor,amount_cents,reason,method,status) VALUES('"+pending+"','"+order+"','"+staff.id+"',10,'Queue fixture payment hold','stripe','pending')");
+    assert.equal(await orderStage('?stage=held'),'held');
+    assert.equal((await read()).held,true);
+    await save(manual,409);
+    sql("UPDATE commerce_refunds SET status='canceled' WHERE id='"+pending+"'");
+    assert.equal(await orderStage('?origin=catalog&stage=allocation'),'allocation');
     await save({...manual,destination:'direct'},409);
     const headers={Cookie:staff.cookie,Origin:app.origin,'Content-Type':'application/json'};
     const submit=body=>fetch(new URL(route,app),{method:'POST',headers,body:JSON.stringify(body)});
@@ -700,6 +718,7 @@ async function manufacturingSmoke(customer,staff,product,offer_id){
     assert.equal(initial.length,1);
     assert.equal(initial[0].events.length,1);
     assert.equal(initial[0].cost.total_cents,4840);
+    assert.equal(await orderStage('?stage=production'),'production');
     const customerOrder=(await call('/api/orders/'+order,{cookie:customer.cookie})).result;
     assert.equal(JSON.stringify(customerOrder).includes('Fixture manual order'),false);
     await progress(issued,'printing','',409);
@@ -709,7 +728,8 @@ async function manufacturingSmoke(customer,staff,product,offer_id){
     for(const state of ['accepted','printing','quality_check','ready','completed'])await progress(reassigned,state);
     assert.equal((await read()).items[0].assignments[0].state,'completed');
     await save({...manual,key:randomUUID()},409);
-    console.log('Manual manufacturing smoke passed for paid-order gating, authorization, assignment races, costing and reassignment.');
+    assert.equal(await orderStage('?stage=ready'),'ready');
+    console.log('Manufacturing queue smoke passed for paid-order gating, payment holds, stage filters and allocations.');
     return order;
 }
 
