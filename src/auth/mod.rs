@@ -26,6 +26,9 @@ mod service_pricing;
 mod shared_expenses;
 mod staff;
 mod studio;
+pub(crate) use studio::geometry::solid::{
+    WORKER_ARG as STUDIO_SOLID_WORKER_ARG, worker as studio_solid_worker,
+};
 pub(crate) use studio::worker as studio_worker;
 mod variants;
 use argon2::{

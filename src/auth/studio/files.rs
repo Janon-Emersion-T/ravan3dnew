@@ -601,6 +601,33 @@ async fn derive_geometry(
 }
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SolidEdit {
+    revision: i64,
+    #[serde(default)]
+    preview_only: bool,
+    edit: geometry::solid::Edit,
+}
+
+async fn edit_solid(
+    State(db): State<PgPool>,
+    h: HeaderMap,
+    Path(source): Path<(Uuid, Uuid)>,
+    Json(input): Json<SolidEdit>,
+) -> Result<Response> {
+    derive_geometry(
+        db,
+        h,
+        source,
+        input.revision,
+        "Solid edit.glb",
+        input.preview_only,
+        move |contents, units| geometry::solid::apply(contents, units, input.edit),
+    )
+    .await
+}
+
+#[derive(Deserialize)]
 struct LogoPersonalization {
     revision: i64,
     #[serde(default)]
@@ -799,6 +826,10 @@ pub(super) fn routes() -> Router<PgPool> {
         .route(
             "/api/studio/projects/{project}/versions/{id}/position",
             post(position_model),
+        )
+        .route(
+            "/api/studio/projects/{project}/versions/{id}/solid-edit",
+            post(edit_solid).layer(DefaultBodyLimit::max(4096)),
         )
         .route(
             "/api/studio/projects/{project}/versions/{id}/personalize",

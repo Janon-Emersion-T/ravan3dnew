@@ -138,6 +138,14 @@ Use PostgreSQL 15 or newer and a disposable PostgreSQL database for tests. Studi
 
 ## Scope boundaries
 
+### Solid geometry edits
+
+Open **Edit solid geometry** on an approved millimetre model. Choose a box or a cylinder and set its centre, dimensions and rotation in model coordinates. A cylinder starts along the local Z axis. Add material, cut or drill, or keep the intersection. The private preview renders the computed geometry. Saving creates an immutable child version for staff review and uses zero AI credits. The generated mesh carries geometry only. Use professional design when a job requires the original textures or material assignments.
+
+The worker uses the Apache-2.0 Manifold Rust port pinned to `0.19.10` and the Cargo lockfile. It runs once per request in the application executable's dedicated worker mode, with a cleared environment and bounded pipes. It creates no temporary files. Windows Job Objects cap process memory at 512 MiB and Linux uses a 512 MiB address-space limit. The parent terminates timed-out jobs after 12 seconds. The shared Studio geometry gate permits two concurrent edits. Input is capped at 8 MiB and 4,000 triangles, and output at 512 KiB and 8,000 triangles. [Manifold documentation](https://manifoldcad.org/docs/html/)
+
+Sources and results must pass closed-edge, winding, volume and bounded crossing diagnostics. The tool must overlap the source in volume. Results must form one solid and pass independent validation after conversion to GLB. Empty intersections, disjoint additions, split results and unchanged geometry are rejected. These operations leave manufacturing approval and printability review in the existing workflow.
+
 ### Printable text on rectangular solids
 
 Open **Printable text** on an approved GLB version with millimetre dimensions. The built-in dot-matrix lettering supports A–Z, digits, spaces and hyphens, up to 16 characters. Set the dot pitch, relief depth and offsets from the centre of the top face. **Preview printable text** generates and displays the actual edited mesh privately. **Save printable version** creates a new version that requires staff review. The source stays available, and neither action uses AI credits.

@@ -8,8 +8,17 @@ async fn health() -> Json<Value> {
     Json(json!({"status": "ok", "application": "Ravan3D"}))
 }
 
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    if std::env::args_os().nth(1).as_deref()
+        == Some(std::ffi::OsStr::new(auth::STUDIO_SOLID_WORKER_ARG))
+    {
+        return Ok(auth::studio_solid_worker()?);
+    }
+    serve()
+}
+
 #[tokio::main]
-async fn main() -> Result<(), Box<dyn std::error::Error>> {
+async fn serve() -> Result<(), Box<dyn std::error::Error>> {
     let pool = database::connect().await?;
     if std::env::args().nth(1).as_deref() == Some("bootstrap-admin") {
         return auth::bootstrap(&pool).await;

@@ -205,6 +205,20 @@ async function chromium(customer, staff, project, partner, manufacturingOrder, o
             panel.querySelector('form').requestSubmit();
         })()`);
         await waitFor("document.getElementById('studio-status')?.textContent==='Positioned version awaiting review.'");
+        for (const [width,height,mobile] of [[1280,900,false],[820,1000,true],[390,844,true]]) {
+            await cdp('Emulation.setDeviceMetricsOverride',{width,height,deviceScaleFactor:1,mobile});
+            await evaluate(`(()=>{
+                const panel=document.querySelector('[data-solid-edit-version="${reliefProject.version}"]');
+                panel.open=true;
+                const form=panel.querySelector('form');
+                form.querySelector('select').value='subtract';
+                const numbers=[...form.querySelectorAll('input[type=number]')];
+                numbers.slice(5,8).forEach((field,index)=>{field.value=[30,4,17.5][index];});
+                form.requestSubmit();
+            })()`);
+            await waitFor(`document.getElementById('model-status')?.textContent.startsWith('Solid edit preview') &&
+                document.querySelector('#viewer canvas') && document.documentElement.scrollWidth <= ${width}`);
+        }
         await cdp('Emulation.clearDeviceMetricsOverride');
         await cdp('Page.navigate', { url: app.origin + '/studio/?project=' + project });
         await waitFor("document.getElementById('project-title')?.textContent === 'Desk tray smoke'");
@@ -1952,6 +1966,31 @@ async function printablePersonalization(customer,stranger,staff){
     assert.equal(moved.parent_id,scaled);
     assert.deepEqual(moved.geometry.dimensions,[60,8,35]);
     assert.equal(moved.review,null);
+    const solidEndpoint=path+'/versions/'+scaled+'/solid-edit';
+    const snapshot=(await call(path,{cookie})).result;
+    const solidBody={revision:snapshot.revision,edit:{operation:'subtract',
+        tool:{shape:'cylinder',diameter_mm:4,height_mm:12},center_mm:[30,4,17.5],rotation_deg:[90,0,0]}};
+    await call(solidEndpoint,{cookie:stranger.cookie,method:'POST',body:solidBody,status:404});
+    const cutPreview=await call(solidEndpoint,{cookie,method:'POST',body:{...solidBody,preview_only:true}});
+    assert.ok(cutPreview.result.startsWith('glTF'));
+    assert.equal(cutPreview.headers.get('cache-control'),'private, no-store');
+    assert.equal((await call(path,{cookie})).result.revision,snapshot.revision);
+    const cut=(await call(solidEndpoint,{cookie,method:'POST',body:solidBody})).result.version;
+    await call(solidEndpoint,{cookie,method:'POST',body:solidBody,status:409});
+    const updated=(await call(path,{cookie})).result;
+    const cutVersion=updated.versions.find(version=>version.id===cut);
+    assert.equal(cutVersion.parent_id,scaled);
+    assert.equal(cutVersion.review,null);
+    assert.equal(cutVersion.geometry.closed_edges,true);
+    assert.deepEqual(cutVersion.geometry.dimensions,[60,8,35]);
+    assert.ok(Math.abs(cutVersion.geometry.solid_volume-(60*8*35-8*128*Math.sin(2*Math.PI/64)))<0.001);
+    assert.deepEqual(updated.versions.find(version=>version.id===scaled).geometry,
+        snapshot.versions.find(version=>version.id===scaled).geometry);
+    await call(path+'/files/'+cutVersion.file_id,{cookie,status:404});
+    await approve(cut);
+    await call(path+'/files/'+cutVersion.file_id,{cookie:stranger.cookie,status:404});
+    await call(path+'/files/'+cutVersion.file_id,{cookie});
+    console.log('Solid drilling passed for closed geometry, exact bounds, private previews, and immutable version lineage.');
     console.log('Printable text and logos passed for private geometry previews, physical dimensions, revision conflicts and review gating.');
     return {project,version:scaled};
 }

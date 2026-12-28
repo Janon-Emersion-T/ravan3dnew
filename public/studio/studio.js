@@ -356,6 +356,73 @@ function positioningForm(project, version){
     return panel;
 }
 
+function solidEditForm(project, version){
+    const panel=node('details');
+    panel.dataset.solidEditVersion=version.id;
+    panel.append(node('summary','Edit solid geometry'));
+    const form=node('form');
+    const [operationLabel,operation]=input('Operation','select');
+    operation.replaceChildren(new Option('Add material','union'),new Option('Cut or drill','subtract'),
+        new Option('Keep intersection','intersect'));
+    const [shapeLabel,shape]=input('Tool','select');
+    shape.replaceChildren(new Option('Box','box'),new Option('Cylinder (local Z axis)','cylinder'));
+    const vector=(title, labels, value, min, max)=>{
+        const group=node('fieldset');
+        group.append(node('legend',title));
+        const fields=labels.map(label=>{
+            const [wrapper,field]=input(label,'number',{min,max,value,step:'any',required:true});
+            group.append(wrapper);
+            return field;
+        });
+        return [group,()=>fields.map(field=>Number(field.value))];
+    };
+    const [box,size]=vector('Box dimensions (mm)',['X','Y','Z'],10,1,1000);
+    const [cylinder,cylinderSize]=vector('Cylinder dimensions (mm)',['Diameter','Height'],10,1,1000);
+    const [position,center]=vector('Tool centre (mm)',['X','Y','Z'],0,-10000,10000);
+    const [rotation,angles]=vector('Tool rotation (degrees)',['X','Y','Z'],0,-360,360);
+    const syncShape=()=>{
+        box.hidden=box.disabled=shape.value!=='box';
+        cylinder.hidden=cylinder.disabled=shape.value!=='cylinder';
+    };
+    shape.onchange=syncShape;
+    syncShape();
+    const endpoint=path(project.id,'/versions/'+version.id+'/solid-edit');
+    const values=()=>{
+        const [diameter_mm,height_mm]=cylinderSize();
+        return {revision:project.revision,edit:{operation:operation.value,center_mm:center(),
+            rotation_deg:angles(),tool:shape.value==='box'?{shape:'box',size_mm:size()}:
+                {shape:'cylinder',diameter_mm,height_mm}}};
+    };
+    let reviewed;
+    const save=button('Save solid edit as new version',async()=>{
+        if(editDirty || !reviewed)throw new Error('Save the project specification and preview this edit first.');
+        await api(endpoint,{method:'POST',body:reviewed});
+        await refresh();
+        show('Solid edit version awaiting review.');
+    });
+    save.disabled=true;
+    form.oninput=()=>{save.disabled=true;reviewed=undefined;};
+    formAction(form,async()=>{
+        if(editDirty)throw new Error('Save the project specification before editing geometry.');
+        save.disabled=true;
+        reviewed=undefined;
+        const body=values();
+        const response=await fetch(endpoint,{method:'POST',cache:'no-store',headers:{'Content-Type':'application/json'},
+            body:JSON.stringify({...body,preview_only:true})});
+        if(!response.ok)throw new Error((await response.json()).error);
+        const url=URL.createObjectURL(await response.blob());
+        try {await preview(url,'Solid edit preview. Save to create a version.');}
+        finally {URL.revokeObjectURL(url);}
+        if(JSON.stringify(body)===JSON.stringify(values())){
+            reviewed=body;
+            save.disabled=false;
+        }
+    });
+    form.append(operationLabel,shapeLabel,box,cylinder,position,rotation,node('button','Preview solid edit'),save);
+    panel.append(form);
+    return panel;
+}
+
 function printableReliefForm(project, version, logo=false){
     const panel=node('details');
     if(logo)panel.dataset.printableLogoVersion=version.id;
@@ -550,6 +617,8 @@ function versions(project){
             const panel=processingForm(project,version);
             if(panel)entry.append(panel);
             entry.append(orientationForm(project,version));
+            if(version.geometry?.coordinate_units==='mm' && version.geometry?.solid_volume
+                && version.geometry?.triangles<=4000)entry.append(solidEditForm(project,version));
             if(version.geometry?.coordinate_units==='mm')entry.append(positioningForm(project,version));
             entry.append(printableReliefForm(project,version),printableReliefForm(project,version,true));
         }

@@ -5,6 +5,7 @@ use std::collections::HashMap;
 mod crossings;
 pub(super) mod gltf_import;
 pub(super) mod personalization;
+pub(crate) mod solid;
 mod three_mf;
 
 type Point = [f64; 3];
