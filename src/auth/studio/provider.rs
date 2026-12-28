@@ -445,7 +445,31 @@ fn generation_payload(
     Ok((endpoint, body))
 }
 
+pub(super) struct Printability {
+    pub watertight: bool,
+    pub non_manifold: i32,
+    pub thinwall_ratio: Option<f64>,
+}
+
+impl Printability {
+    fn decode(value: &Value) -> Option<Self> {
+        let watertight = value["watertight"].as_bool()?;
+        let non_manifold = i32::try_from(value["non_manifold"].as_u64()?).ok()?;
+        let thinwall_ratio = match value["thinwall_ratio"].as_f64()? {
+            ratio if watertight && (0.0..=1.0).contains(&ratio) => Some(ratio),
+            -1.0 if !watertight => None,
+            _ => return None,
+        };
+        Some(Self {
+            watertight,
+            non_manifold,
+            thinwall_ratio,
+        })
+    }
+}
+
 pub(super) struct Task {
+    pub printability: Option<Printability>,
     pub status: String,
     pub progress: i32,
     pub model_url: Option<String>,
@@ -473,6 +497,18 @@ fn decode_task(raw: &Value, id: Uuid) -> Upstream<Task> {
         (number.len() <= 40 && decimal.is_finite() && decimal >= 0.0).then_some(number)
     };
     Ok(Task {
+        printability: value
+            .pointer("/output/printable")
+            .and_then(Printability::decode)
+            .filter(|_| {
+                ["credits_consumed", "cost_amount"]
+                    .into_iter()
+                    .all(|field| {
+                        value[field].is_null()
+                            || numeric_string(field).and_then(|amount| amount.parse::<f64>().ok())
+                                == Some(0.0)
+                    })
+            }),
         status: status.to_owned(),
         progress: value["progress"].as_i64().unwrap_or(0).clamp(0, 100) as i32,
         model_url: value
@@ -487,6 +523,23 @@ fn decode_task(raw: &Value, id: Uuid) -> Upstream<Task> {
             .filter(|s| s.len() == 3 && s.bytes().all(|b| b.is_ascii_uppercase()))
             .map(str::to_owned),
     })
+}
+
+#[cfg(test)]
+#[test]
+fn printability_preserves_unmeasurable_walls_and_rejects_inconsistent_results() {
+    let open =
+        Printability::decode(&json!({"watertight":false,"non_manifold":2,"thinwall_ratio":-1}))
+            .unwrap();
+    assert_eq!(open.non_manifold, 2);
+    assert!(open.thinwall_ratio.is_none());
+    for result in [
+        json!({"watertight":true,"non_manifold":0,"thinwall_ratio":1.1}),
+        json!({"watertight":false,"non_manifold":0,"thinwall_ratio":0.1}),
+        json!({"watertight":true,"non_manifold":-1,"thinwall_ratio":0.1}),
+    ] {
+        assert!(Printability::decode(&result).is_none());
+    }
 }
 
 fn data(raw: &Value) -> Upstream<&Value> {

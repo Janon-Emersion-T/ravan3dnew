@@ -60,6 +60,8 @@ A model version shows its source version. **Start a branch** creates a new curre
 
 **Rotate this model** applies a 90°, 180°, or 270° turn about the selected axis to an approved GLB. Studio saves a new version and updates the saved design dimensions for models measured in millimetres. Rotation preserves the mesh data and materials, uses no provider credits, and requires a new review.
 
+Enable **Print check** in the Tripo settings to check an approved model at an intended longest side of 1 to 10,000 mm. The report records watertightness, non-manifold elements and the share of surface below 1 mm when Tripo can measure it. The result is saved on the source version without spending generation credits or changing manufacturing approval. Studio still runs its usual safety checks before submitting the private model. [Tripo print check](https://developers.tripo3d.ai/en/docs/mesh-print-autofix)
+
 ## Allowances and recovery
 
 Authorized staff can configure paid credit packages and billing tax rules in **AI Control Center → Generation credit sales**. The bank transfer instructions come from the shared delivery policy. Customers choose a package and Canadian billing address, review its price and tax, then place a Studio credit order. An approved tax rule is required for the selected province. There are no default service tax rates. Stripe uses the existing isolated sandbox configuration.

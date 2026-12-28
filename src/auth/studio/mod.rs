@@ -98,7 +98,7 @@ async fn notify(
              WHERE u.id=$2 AND s.customer_email
                AND (CASE WHEN $4='generation_failed' THEN coalesce(preferences.failure_email,true)
                     ELSE coalesce(preferences.completion_email,true) END)
-               AND ($4 IN ('generation_completed','design_approved','quotation','quote_expiring') OR ($4='generation_failed' AND s.failure_email))",
+               AND ($4 IN ('generation_completed','print_check_completed','design_approved','quotation','quote_expiring') OR ($4='generation_failed' AND s.failure_email))",
         ).bind(id).bind(user).bind(body).bind(event).execute(&mut **tx).await?;
     }
     Ok(())

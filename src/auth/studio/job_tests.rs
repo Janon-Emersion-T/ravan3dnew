@@ -609,7 +609,7 @@ async fn assistant_project_budget_reserves_tokens_before_concurrent_responses(po
 #[ignore = "requires disposable PostgreSQL and a test Studio master key"]
 async fn processing_requires_approved_input_and_protects_converted_downloads(pool: PgPool) {
     let (user, project) = provision(&pool).await;
-    sqlx::query("UPDATE studio_providers SET retopology_enabled=true,format_conversion_enabled=true WHERE name='tripo'")
+    sqlx::query("UPDATE studio_providers SET retopology_enabled=true,format_conversion_enabled=true,print_check_enabled=true WHERE name='tripo'")
         .execute(&pool)
         .await
         .unwrap();
@@ -704,6 +704,7 @@ async fn processing_requires_approved_input_and_protects_converted_downloads(poo
         unknown: Arc::new(AtomicBool::new(false)),
     };
     let converted_task = Uuid::new_v4();
+    let print_task = Uuid::new_v4();
     let converted_stl = geometry::binary_stl_in_mm(
         &geometry::encode_glb(
             &mesh
@@ -750,8 +751,16 @@ async fn processing_requires_approved_input_and_protects_converted_downloads(poo
             assert_eq!(body, json!({"input":"file_ApprovedModel","format":"STL","scale_mode":"longest_side","scale_value":0.1}));
             Json(json!({"code":0,"data":{"task_id":converted_task}}))
         }))
+        .route("/mesh/print-autofix", post(move |Json(body): Json<Value>| async move {
+            assert_eq!(body, json!({"input":"file_ApprovedModel","model":"default",
+                "autofix_3d_printer":false,"max_size_3d_printer":75}));
+            Json(json!({"code":0,"data":{"task_id":print_task}}))
+        }))
         .route("/tasks/{id}", get(move |State(f): State<Fixture>, Path(id): Path<Uuid>| async move {
-            if id == converted_task {
+            if id == print_task {
+                Json(json!({"code":0,"data":{"task_id":id,"status":"success","progress":100,
+                    "output":{"printable":{"watertight":true,"non_manifold":0,"thinwall_ratio":0.125}}}}))
+            } else if id == converted_task {
                 Json(json!({"code":0,"data":{"task_id":id,"status":"success","progress":100,
                     "output":{"model_url":format!("{}/asset?format=stl",f.base)}}}))
             } else {
@@ -864,6 +873,35 @@ async fn processing_requires_approved_input_and_protects_converted_downloads(poo
                     assert_eq!(result.status(), StatusCode::NOT_FOUND);
                 }
             }
+            let print: processing::Request = serde_json::from_value(json!({
+                "id":Uuid::new_v4(),"revision":1,"version":version,"operation":"print_check",
+                "longest_side_mm":75,"authorized_units":0,"consent":true,
+            })).unwrap();
+            let active_before: Uuid = sqlx::query_scalar("SELECT active_version FROM studio_projects WHERE id=$1")
+                .bind(project).fetch_one(&pool).await.unwrap();
+            let mut tx = pool.begin().await.unwrap();
+            let credits_before = cost::allowance(&mut tx, user).await.unwrap();
+            tx.commit().await.unwrap();
+            let job = enqueue_processing(&pool, user, project, print).await.unwrap();
+            process(&pool, &claim(&pool).await.unwrap().unwrap()).await.unwrap();
+            sqlx::query("UPDATE studio_jobs SET next_at=now() WHERE id=$1")
+                .bind(job).execute(&pool).await.unwrap();
+            process(&pool, &claim(&pool).await.unwrap().unwrap()).await.unwrap();
+            let (status, active, released): (String,Uuid,bool) = sqlx::query_as(
+                "SELECT j.status,p.active_version,u.status='released' AND j.credit_state='released' FROM studio_jobs j
+                 JOIN studio_projects p ON p.id=j.project_id JOIN studio_usage u ON u.id=j.usage_id WHERE j.id=$1",
+            ).bind(job).fetch_one(&pool).await.unwrap();
+            assert_eq!((status,active,released),("completed".into(),active_before,true));
+            let mut tx = pool.begin().await.unwrap();
+            assert_eq!(cost::allowance(&mut tx, user).await.unwrap(), credits_before);
+            tx.commit().await.unwrap();
+            let response = projects::detail(&pool, project, Some(user), false).await.unwrap();
+            let bytes = axum::body::to_bytes(response.into_body(), 1024*1024).await.unwrap();
+            let result: Value = serde_json::from_slice(&bytes).unwrap();
+            let source = result["versions"].as_array().unwrap().iter()
+                .find(|candidate|candidate["id"]==json!(version)).unwrap();
+            assert_eq!(source["print_checks"][0]["longest_side_mm"],75);
+            assert_eq!(source["print_checks"][0]["thinwall_ratio"],0.125);
         })
         .await;
     server.abort();

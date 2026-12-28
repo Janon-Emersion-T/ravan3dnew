@@ -32,6 +32,9 @@ impl PrintFormat {
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(tag = "operation", rename_all = "snake_case")]
 pub(super) enum Operation {
+    PrintCheck {
+        longest_side_mm: u32,
+    },
     SmartUv {
         bake: bool,
     },
@@ -54,11 +57,16 @@ impl Operation {
             Self::Texturing { .. } => "texturing",
             Self::FormatConversion { .. } => "format_conversion",
             Self::SmartUv { .. } => "smart_uv",
+            Self::PrintCheck { .. } => "print_check",
         }
     }
 
     fn validate(&mut self) -> Result<()> {
         match self {
+            Self::PrintCheck { longest_side_mm } if !(1..=10_000).contains(longest_side_mm) => {
+                Err(bad())
+            }
+            Self::PrintCheck { .. } => Ok(()),
             Self::Retopology { face_limit } if !(500..=20_000).contains(face_limit) => Err(bad()),
             Self::FormatConversion {
                 longest_side_mm, ..
@@ -113,6 +121,10 @@ impl Operation {
 
     pub(super) fn payload(&self, token: &str) -> (&'static str, Value) {
         match self {
+            Self::PrintCheck { longest_side_mm } => (
+                "/mesh/print-autofix",
+                json!({"input":token,"model":"default","autofix_3d_printer":false,"max_size_3d_printer":longest_side_mm}),
+            ),
             Self::SmartUv { bake } => (
                 "/mesh/uv",
                 json!({"input":token,"model":"default","bake":bake}),

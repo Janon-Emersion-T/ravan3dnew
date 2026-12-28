@@ -29,7 +29,7 @@ async fn configuration(State(db): State<PgPool>, h: HeaderMap) -> Result<Respons
     value["assistant_methods"] = json!(assistant_policy::METHODS);
     value["capabilities"] = json!({
         "openai":["design conversation","image understanding","structured output","safety classification"],
-        "tripo":["text-to-3D","image-to-3D","multiview-to-3D","retopology","texturing","format_conversion","smart_uv"],
+        "tripo":["text-to-3D","image-to-3D","multiview-to-3D","retopology","texturing","format_conversion","smart_uv","print_check"],
         "local":["GLB, binary STL and triangular OBJ intake","deterministic scaling after model review"]
     });
     Ok(private(value))
@@ -157,7 +157,8 @@ async fn save_provider(
             retopology_enabled=coalesce(v.retopology_enabled,p.retopology_enabled),
             texturing_enabled=coalesce(v.texturing_enabled,p.texturing_enabled),
             format_conversion_enabled=coalesce(v.format_conversion_enabled,p.format_conversion_enabled),
-            smart_uv_enabled=coalesce(v.smart_uv_enabled,p.smart_uv_enabled)
+            smart_uv_enabled=coalesce(v.smart_uv_enabled,p.smart_uv_enabled),
+            print_check_enabled=coalesce(v.print_check_enabled,p.print_check_enabled)
          FROM jsonb_populate_record(NULL::studio_providers,$2::jsonb) v
            WHERE p.name=$1 AND (NOT v.enabled OR p.credential_version IS NOT NULL)
          RETURNING (to_jsonb(p)-'credential_version')::text",

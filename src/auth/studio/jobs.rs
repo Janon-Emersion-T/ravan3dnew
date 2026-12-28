@@ -476,7 +476,8 @@ async fn submission_allowed(db: &PgPool, work: &Work) -> Result<bool> {
                         WHEN 'retopology' THEN t.retopology_enabled
                         WHEN 'texturing' THEN t.texturing_enabled
                         WHEN 'format_conversion' THEN t.format_conversion_enabled
-                        WHEN 'smart_uv' THEN t.smart_uv_enabled ELSE false END
+                        WHEN 'smart_uv' THEN t.smart_uv_enabled
+                        WHEN 'print_check' THEN t.print_check_enabled ELSE false END
            AND EXISTS(SELECT 1 FROM users WHERE id=$1 AND status='active' AND email_verified_at IS NOT NULL)
            AND NOT EXISTS(SELECT 1 FROM studio_customer_overrides WHERE user_id=$1 AND suspended)
          FROM studio_settings s JOIN studio_providers t ON t.name='tripo'
@@ -839,6 +840,54 @@ async fn complete(
     Ok(())
 }
 
+async fn complete_print_check(
+    db: &PgPool,
+    work: &Work,
+    snapshot: &Snapshot,
+    task: &provider::Task,
+    version: Uuid,
+    size_mm: u32,
+) -> Result<()> {
+    let Some(report) = task
+        .printability
+        .as_ref()
+        .filter(|_| task.model_url.is_none())
+    else {
+        return fail(
+            db,
+            work,
+            snapshot,
+            true,
+            "accounted",
+            "Tripo returned an invalid printability report or unexpected charge",
+        )
+        .await;
+    };
+    let mut tx = db.begin().await?;
+    if !owns_lease(&mut tx, work).await? {
+        return Ok(());
+    }
+    sqlx::query(
+        "INSERT INTO studio_print_checks(job_id,project_id,version_id,longest_side_mm,watertight,non_manifold,thinwall_ratio)
+         VALUES($1,$2,$3,$4,$5,$6,$7)",
+    ).bind(work.id).bind(work.project_id).bind(version).bind(size_mm as i32)
+        .bind(report.watertight).bind(report.non_manifold).bind(report.thinwall_ratio).execute(&mut *tx).await?;
+    cost::settle(&mut tx, work.usage_id, "released", None, Some(task)).await?;
+    cost::credit(&mut tx, work.id, "release", None, None).await?;
+    change(&mut tx, work, "completed", 100, None, 0, true).await?;
+    notify(
+        &mut tx,
+        work.user_id,
+        work.project_id,
+        "print_check_completed",
+        &format!("complete:{}", work.id),
+        "Your Studio printability report is ready.",
+    )
+    .await?;
+    tx.commit().await?;
+    Ok(())
+}
+
 async fn retry_poll(
     db: &PgPool,
     work: &Work,
@@ -907,7 +956,13 @@ async fn poll(db: &PgPool, work: &Work, snapshot: &Snapshot, model: Reserved) ->
             tx.commit().await?;
             Ok(())
         }
-        "success" => complete(db, work, snapshot, &task).await,
+        "success" => match snapshot.processing.as_ref() {
+            Some(processing::Model {
+                version,
+                operation: processing::Operation::PrintCheck { longest_side_mm },
+            }) => complete_print_check(db, work, snapshot, &task, *version, *longest_side_mm).await,
+            _ => complete(db, work, snapshot, &task).await,
+        },
         "failed" | "cancelled" | "banned" | "expired" => {
             let mut tx = db.begin().await?;
             if owns_lease(&mut tx, work).await? {

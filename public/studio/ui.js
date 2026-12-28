@@ -9,7 +9,7 @@ export const methods = {
 export const jobStates = {
     queued:'Queued', submitting:'Checking safety and submitting', submitted:'Accepted by Tripo',
     generating:'Generating', processing:'Processing', review:'Awaiting staff review', approved:'Approved',
-    rejected:'Rejected', failed:'Failed', cancelled:'Cancelled', reconcile:'Staff reconciliation required',
+    completed:'Completed', rejected:'Rejected', failed:'Failed', cancelled:'Cancelled', reconcile:'Staff reconciliation required',
 };
 export const activeJobs = new Set(['queued','submitting','submitted','generating','processing']);
 

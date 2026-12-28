@@ -240,7 +240,7 @@ async function preview(url, description, version){
         if(viewing===controller&&error.name!=='AbortError'){clearViewer();throw error;}
     }
 }
-const processingNames={retopology:'Retopology',texturing:'Apply texture',format_conversion:'Convert print format',smart_uv:'Smart UV unwrap'};
+const processingNames={retopology:'Retopology',texturing:'Apply texture',format_conversion:'Convert print format',smart_uv:'Smart UV unwrap',print_check:'Check printability'};
 
 function processingForm(project,version){
     const available=Object.keys(processingNames).filter(operation=>config[operation]&&
@@ -259,36 +259,41 @@ function processingForm(project,version){
     const [bakeBox,bake]=input('Bake existing textures onto the new UV layout','checkbox',{checked:true});
     const [codeBox,code]=input('Promotion codes, separated by commas (optional)','text',{maxLength:168});
     const [consentBox,consent]=input('Send this approved model to the processing provider','checkbox',{required:true});
+    const submit=node('button');
     const sync=()=>{
         facesBox.hidden=operation.value!=='retopology';
         faces.required=!facesBox.hidden;
         textureBox.hidden=operation.value!=='texturing';
         texture.required=!textureBox.hidden;
-        sizeBox.hidden=formatBox.hidden=operation.value!=='format_conversion';
+        formatBox.hidden=operation.value!=='format_conversion';
+        sizeBox.hidden=!['format_conversion','print_check'].includes(operation.value);
         size.required=!sizeBox.hidden;
+        codeBox.hidden=operation.value==='print_check';
+        submit.textContent=operation.value==='print_check'?'Run printability check':'Review credit price';
         bakeBox.hidden=operation.value!=='smart_uv';
     };
     let key=crypto.randomUUID();
     form.addEventListener('input',()=>{key=crypto.randomUUID();sync();});
     sync();
-    form.append(operationBox,facesBox,textureBox,formatBox,sizeBox,bakeBox,codeBox,consentBox,node('button','Review credit price'));
+    form.append(operationBox,facesBox,textureBox,formatBox,sizeBox,bakeBox,codeBox,consentBox,submit);
     formAction(form,async()=>{
         if(editDirty)throw new Error('Save the specification before processing.');
         const name=operation.value;
-        const promo=code.value.trim();
+        const promo=name==='print_check'?'':code.value.trim();
         const id=key;
         const query=new URLSearchParams({operation:name});
         if(promo)query.set('promo_code',promo);
         const quote=await api(root+'/generation-prices?'+query);
         if(key!==id||current?.id!==project.id||current.revision!==project.revision)return;
         if(quote.authorized_units>quote.granted)throw new Error('You do not have enough generation credits for this operation.');
-        if(!confirm('Use '+quote.authorized_units+' generation credits for '+processingNames[name]+'?'))return;
+        if(name!=='print_check'&&!confirm('Use '+quote.authorized_units+' generation credits for '+processingNames[name]+'?'))return;
         await api(path(project.id,'/processing'),{method:'POST',body:{
             id,revision:project.revision,version:version.id,operation:name,consent:consent.checked,
             ...(name==='retopology'?{face_limit:Number(faces.value)}:{}),
             ...(name==='texturing'?{texture_prompt:texture.value.trim()}:{}),
             ...(name==='format_conversion'?{format:format.value,longest_side_mm:Number(size.value)}:{}),
             ...(name==='smart_uv'?{bake:bake.checked}:{}),
+            ...(name==='print_check'?{longest_side_mm:Number(size.value)}:{}),
             promo_code:promo||null,promotion_version:quote.promotion_version,authorized_units:quote.authorized_units,
         }});
         await refresh();
@@ -411,6 +416,22 @@ function versions(project){
         if(version.digital)entry.append(link('Review digital license · '+money(version.digital.price_cents),
             '/studio/digital/?version='+encodeURIComponent(version.id)));
         if(version.review?.note) entry.append(node('p',version.review.note));
+        if(version.print_checks?.length){
+            const check=node('details');
+            check.append(node('summary','Printability reports'));
+            const percent=new Intl.NumberFormat(undefined,{style:'percent',maximumSignificantDigits:3});
+            for(const report of version.print_checks){
+                const lines=[
+                    report.longest_side_mm+' mm longest side',
+                    report.watertight?'Watertight':'Open mesh',
+                    report.non_manifold.toLocaleString()+' non-manifold elements',
+                    report.thinwall_ratio===null?'Wall thickness unavailable':percent.format(report.thinwall_ratio)+' of surface below 1 mm',
+                ];
+                check.append(node('p',lines.join(' · ')));
+            }
+            check.append(node('p','Staff review is required for manufacturing approval.'));
+            entry.append(check);
+        }
         if(version.conversion_mime)entry.append(link('Download '+(version.conversion_mime==='model/stl'?'STL':'3MF'),
             path(project.id,'/versions/'+version.id+'/conversion')));
         if(version.review?.decision==='approved'&&project.state==='draft'){

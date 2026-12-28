@@ -25,11 +25,20 @@ pub(super) async fn quote(
     code: Option<&str>,
     reserve: bool,
 ) -> Result<JobPrice> {
+    let code = code.filter(|code| !code.trim().is_empty());
+    if operation == "print_check" {
+        if code.is_some() {
+            return Err(bad());
+        }
+        return Ok(JobPrice {
+            charge: 0,
+            promotion: None,
+        });
+    }
     let processing = processing::OPERATIONS.contains(&operation);
     if !processing && !matches!(operation, "text" | "image" | "multiview" | "regeneration") {
         return Err(bad());
     }
-    let code = code.filter(|code| !code.trim().is_empty());
     if free && !processing {
         if code.is_some() {
             return Err(Error(
