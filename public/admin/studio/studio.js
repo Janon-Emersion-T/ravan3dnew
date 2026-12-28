@@ -407,12 +407,104 @@ function setupPrintFonts(){
 }
 setupPrintFonts();
 
+async function loadProductionProfiles(){
+    const {profiles,swatches}=await api(root+'/manufacturing-options');
+    const host=$('production-profiles');
+    const swatchForm=node('form');
+    const [nameBox,name]=input('Swatch name','text',{required:true,maxLength:80});
+    const [hexBox,hex]=input('Swatch color','color',{value:'#0f172a'});
+    const [enabledBox,enabled]=input('Swatch enabled','checkbox',{checked:true});
+    let swatchId=crypto.randomUUID();
+    const setSwatch=swatch=>{
+        swatchId=swatch?.id??crypto.randomUUID();
+        name.value=swatch?.label??'';
+        hex.value=swatch?.hex??'#0f172a';
+        enabled.checked=swatch?.enabled??true;
+        name.focus();
+    };
+    const swatchList=node('div',undefined,'actions');
+    for(const swatch of swatches)swatchList.append(button(swatch.label,()=>setSwatch(swatch)));
+    swatchForm.append(nameBox,hexBox,enabledBox,node('button','Save swatch'),button('New swatch',()=>setSwatch()));
+    formAction(swatchForm,async()=>{
+        await api(root+'/manufacturing-options/swatch',{method:'POST',body:{
+            id:swatchId,label:name.value,hex:hex.value,enabled:enabled.checked
+        }});
+        await loadProductionProfiles();
+        show('Manufacturing swatch saved.');
+    });
+    const profileForm=node('form');
+    const profileList=node('div',undefined,'actions');
+    const setProfile=profile=>{
+        const [materialBox,material]=input('Estimate material','select',{required:true});
+        material.add(new Option('Select a material',''));
+        for(const item of configuration.materials)material.add(new Option(item.name,item.name));
+        material.value=profile?.material??'';
+        const [techBox,technology]=input('Printing technology','text',{required:true,maxLength:80,value:profile?.technology??''});
+        const [descriptionBox,description]=input('Material specifications','textarea',{required:true,maxLength:1200,value:profile?.specification??''});
+        const [premiumBox,premium]=input('Material premium (CAD cents per item)','number',
+            {required:true,min:0,max:1000000,step:1,value:profile?.material_premium_cents??0});
+        const [maximumBox,maximum]=input('Maximum colors per version','number',{required:true,min:1,max:8,step:1,value:profile?.max_colors??1});
+        const [activeBox,active]=input('Profile enabled','checkbox',{checked:profile?.enabled??true});
+        const colors=node('fieldset');
+        colors.append(node('legend','Available colors and per-item premiums'));
+        const colorFields=swatches.map(swatch=>{
+            const existing=profile?.colors.find(color=>color.id===swatch.id);
+            const [colorBox,color]=input(swatch.label+(swatch.enabled?'':' (disabled)'),'checkbox',{checked:Boolean(existing)});
+            const [centsBox,cents]=input('Premium (CAD cents)','number',
+                {required:true,min:0,max:1000000,step:1,value:existing?.premium_cents??0});
+            color.onchange=()=>{centsBox.hidden=cents.disabled=!color.checked;};
+            color.onchange();
+            const row=node('div');
+            row.append(colorBox,centsBox);
+            colors.append(row);
+            return {id:swatch.id,color,cents};
+        });
+        const finishes=node('fieldset');
+        finishes.append(node('legend','Available finishes and per-item premiums'));
+        const finishRows=[];
+        const addFinish=entry=>{
+            const row=node('div');
+            const [labelBox,label]=input('Finish','text',{required:true,maxLength:80,value:entry?.label??''});
+            const [costBox,cost]=input('Premium (CAD cents)','number',{required:true,min:0,max:1000000,step:1,value:entry?.premium_cents??0});
+            row.append(labelBox,costBox,button('Remove finish',()=>row.remove()));
+            finishRows.push({row,label,cost});
+            finishes.append(row);
+        };
+        for(const finish of profile?.finishes??[{label:'Standard',premium_cents:0}])addFinish(finish);
+        profileForm.replaceChildren(materialBox,techBox,descriptionBox,premiumBox,maximumBox,activeBox,colors,
+            finishes,button('Add finish',()=>addFinish()),node('button','Save manufacturing profile'));
+        const id=profile?.id??crypto.randomUUID();
+        profileForm.onsubmit=async event=>{
+            event.preventDefault();
+            const button=event.submitter;
+            if(button)button.disabled=true;
+            try{
+                await api(root+'/manufacturing-options/profile',{method:'POST',body:{
+                    id,revision:profile?.revision??0,material:material.value,technology:technology.value,
+                    specification:description.value,material_premium_cents:Number(premium.value),max_colors:Number(maximum.value),
+                    enabled:active.checked,colors:colorFields.filter(entry=>entry.color.checked)
+                        .map(entry=>({id:entry.id,premium_cents:Number(entry.cents.value)})),
+                    finishes:finishRows.filter(entry=>entry.row.isConnected)
+                        .map(entry=>({label:entry.label.value,premium_cents:Number(entry.cost.value)}))
+                }});
+                await loadProductionProfiles();
+                show('Manufacturing profile saved.');
+            }catch(error){show(error.message,true);}
+            finally{if(button)button.disabled=false;}
+        };
+    };
+    for(const item of profiles)profileList.append(button(item.material+' / '+item.technology,()=>setProfile(item)));
+    profileList.append(button('New profile',()=>setProfile()));
+    if(profiles.length)setProfile(profiles[0]);
+    host.replaceChildren(swatchList,swatchForm,profileList,profileForm);
+}
+
 async function config(){
     const output=$('configuration-status');output.textContent='Loading settings…';
     try{configuration=await api(root+'/configuration');}
     catch(error){output.textContent=error.message;return;}
     output.textContent='Budget values are in millionths of a Canadian dollar.';
-    await Promise.all([loadSlicerProfiles(),loadPrintFonts()]);
+    await Promise.all([loadSlicerProfiles(),loadPrintFonts(),loadProductionProfiles()]);
     const providers=[];
     for(const p of configuration.providers){
         const provider=node('article');provider.append(node('h3',p.name==='openai'?'OpenAI':'Tripo AI'));

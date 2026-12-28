@@ -138,6 +138,14 @@ Use PostgreSQL 15 or newer and a disposable PostgreSQL database for tests. Studi
 
 ## Scope boundaries
 
+### Managed manufacturing profiles
+
+Staff configure an estimate material and its density in Material and printer estimates. A manufacturing profile adds a compatible technology, material specification, available swatches and finishes, per-item premiums and the maximum number of selectable colors. The same swatch can appear in different material profiles. As a separate control, the viewer's preview color and visual finish change only the render.
+
+Customers can save manufacturing choices on a specific staff-approved millimetre version, including an extracted component version. The Studio validates the selected material profile, swatches and finish, and reports the number of active partners listing all the individual options for that technology and finish. A multicolor plan needs staff confirmation of partner production capability. Single-color partner invitations use the saved model and options and still apply existing partner, capacity and destination checks.
+
+Formula estimates use the measured millimetre geometry of the selected version, its configured material density and print assumptions, and the selected per-item premiums. Staff-issued quotes preserve the request's saved manufacturing choices and premiums. Changes to the palette or pricing do not alter an issued quote.
+
 ### Tripo mesh segmentation and completion
 
 Staff can enable **Mesh segmentation** and **Mesh completion** separately and enter an operation-specific credit price. The capability switches are disabled after migration 0080. A price, configured Tripo and safety credentials, and adequate provider budgets are required before customer submission.
@@ -221,6 +229,6 @@ Version geometry shows dimensions, triangle count, surface area and an estimated
 
 Set the server environment variable STUDIO_PRUSA_SLICER_BIN to the absolute path of an approved local PrusaSlicer 2.9.4 executable. On Windows use prusa-slicer-console.exe. Studio configuration can enable and revise typed profiles for bed size, nozzle, layer, filament and infill parameters. Staff with model-review permission can send an approved model to the local queue. A queued estimate pins the selected profile revision.
 
-The worker exports a private STL, applies a fixed FFF command, and bounds worker concurrency, runtime and output size. It stores the reported duration and material mass. The working files are removed after each attempt. Estimates are available in the staff project history. Customer prices, staff approval and manufacturing status use their existing workflows. The process was verified with an isolated executable fixture. The deployment needs a local PrusaSlicer installation for operational verification. [PrusaSlicer CLI parameters](https://github.com/prusa3d/PrusaSlicer/blob/version_2.9.4/src/libslic3r/PrintConfig.cpp)
+The worker exports a private STL, applies a fixed FFF command, and bounds worker concurrency, runtime and output size. It stores the reported duration and material mass. The working files are removed after each attempt. Estimates are available in the staff project history. Customer prices, staff approval and manufacturing status use their existing workflows. The fixed-command fixture and an official PrusaSlicer 2.9.4 Windows console build passed local verification. The approved 60 × 8 × 35 mm box produced a 2,340-second estimate and 8,090 mg of material. PrusaSlicer rejected a point-down tetrahedron that could not extrude its first layer. Deployment needs its own approved local executable and printer profiles. [PrusaSlicer CLI parameters](https://github.com/prusa3d/PrusaSlicer/blob/version_2.9.4/src/libslic3r/PrintConfig.cpp)
 
 An approved model review can record an approved weight per unit in grams. A manufacturing quotation stores the approved weight at issuance. Later reviews update the model review history while existing quotations retain the original value. Customer target weight, formula estimates, approved weight and partner inspection measurements come from separate records.

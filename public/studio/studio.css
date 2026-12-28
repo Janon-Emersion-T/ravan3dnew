@@ -19,6 +19,7 @@ h1 { margin:0 0 14px; font-size:clamp(1.8rem,3vw,2.55rem); letter-spacing:-.035e
 h2,h3 { margin:0; }
 p { line-height:1.55; }
 #studio-status:empty,#model-status:empty { display:none; }
+.production-swatch { display:inline-block; inline-size:1em; block-size:1em; border:1px solid #64748b; vertical-align:middle; margin-inline-end:.4em; }
 #studio-status { border-radius:9px; background:var(--wash); padding:10px 16px; }
 .workspace { display:grid; grid-template-columns:minmax(180px,240px) minmax(0,1fr); gap:18px; align-items:start; }
 .project-panel,.card { background:var(--paper); border:1px solid var(--border); border-radius:14px; padding:16px; }

@@ -16,6 +16,7 @@ mod fonts;
 mod generation_prices;
 pub(crate) mod geometry;
 mod jobs;
+mod materials;
 mod operations;
 mod processing;
 mod projects;
@@ -111,6 +112,7 @@ pub(super) fn routes(db: PgPool) -> Router<PgPool> {
     projects::routes()
         .merge(files::routes())
         .merge(fonts::routes())
+        .merge(materials::routes())
         .merge(talk::routes())
         .merge(assistant_budget::routes())
         .merge(credit_sales::routes())

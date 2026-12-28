@@ -37,6 +37,15 @@ async fn request(
             json!(addresses::clean(&instructions, 1000, false)?);
     }
     let source = input.source_version.or(p.active_version);
+    if input.kind == "manufacturing"
+        && let Some(version) = source
+        && let Some(options) = materials::selection(&mut tx, project, version).await?
+    {
+        snapshot["material"] = options["material"].clone();
+        snapshot["primary_color"] = options["colors"][0]["label"].clone();
+        snapshot["surface_finish"] = options["finish"]["label"].clone();
+        snapshot["manufacturing_options"] = options;
+    }
     if let Some(reference_id) = input.reference_id {
         let owned: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM studio_files WHERE id=$1 AND project_id=$2 AND kind='reference')")
             .bind(reference_id).bind(project).fetch_one(&mut *tx).await?;
@@ -354,7 +363,8 @@ async fn estimated(
         .await?;
     let mut fields = json!({"total_cents":result.total_cents,"currency":"CAD","quantity":result.quantity,
          "width_mm":result.width_mm,"height_mm":result.height_mm,"depth_mm":result.depth_mm,
-         "estimated_weight_g":result.estimated_weight_g,"print_minutes":result.print_minutes});
+         "estimated_weight_g":result.estimated_weight_g,"print_minutes":result.print_minutes,
+         "basis":"formula","option_premium_cents":result.option_premium_cents});
     if scope == "detailed" {
         fields["model_volume_mm3"] = json!(result.model_volume_mm3);
         fields["material_consumption_g"] = json!(result.material_consumption_g);

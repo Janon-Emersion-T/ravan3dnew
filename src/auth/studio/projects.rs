@@ -168,6 +168,8 @@ pub(super) async fn detail(
                 WHERE j.project_id=p.id ORDER BY j.created_at DESC,j.id LIMIT 30) j),'[]'),
             'versions',coalesce((SELECT jsonb_agg(v ORDER BY v.created_at DESC) FROM (
                 SELECT x.id,x.parent_id,x.file_id,x.snapshot,x.geometry,x.created_at,
+                       (SELECT m.snapshot FROM studio_manufacturing_selections m WHERE m.project_id=p.id AND m.version_id=x.id)
+                           AS manufacturing_options,
                        EXISTS(SELECT 1 FROM studio_jobs j JOIN studio_usage u ON u.id=j.usage_id AND u.provider='tripo'
                             JOIN studio_providers t ON t.name='tripo' AND t.credential_version=u.credential_version
                             WHERE j.id=x.job_id AND j.project_id=x.project_id AND j.operation='mesh_segmentation'
@@ -201,6 +203,7 @@ pub(super) async fn detail(
                 FROM studio_versions x JOIN studio_files f ON f.id=x.file_id WHERE x.project_id=p.id) v),'[]'),
             'requests',coalesce((SELECT jsonb_agg(r ORDER BY r.created_at DESC) FROM (
                 SELECT s.id,s.kind,s.state,s.version_id,s.created_at,
+                       s.specification->'manufacturing_options' AS manufacturing_options,
                        s.specification->>'professional_instructions' AS professional_instructions,
                        s.specification->>'professional_reference_id' AS professional_reference_id,
                        CASE WHEN $2::uuid IS NULL THEN s.assigned_to END AS assigned_to,

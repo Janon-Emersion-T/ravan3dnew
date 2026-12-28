@@ -5,6 +5,7 @@ const path = (id,sub='') => root + '/projects/' + id + sub;
 let config, current, page=1, selecting, viewing, poll, search, editDirty=false;
 let displayedVersions=[];
 let printFonts=[];
+let productionProfiles=[];
 let generateKey = crypto.randomUUID();
 let generationAttempt;
 let conversationKey = crypto.randomUUID();
@@ -373,6 +374,71 @@ function positioningForm(project, version){
         show('Positioned version awaiting review.');
     });
     panel.append(form);
+    return panel;
+}
+
+function manufacturingOptionsForm(project,version){
+    const saved=version.manufacturing_options;
+    if(!saved&&!productionProfiles.length)return null;
+    const panel=node('details');
+    panel.dataset.manufacturingOptionsVersion=version.id;
+    panel.append(node('summary','Manufacturing material, colors and finish'));
+    const form=node('form');
+    const [profileBox,profile]=input('Material and technology','select',{required:true});
+    profile.add(new Option('Choose a manufacturing profile',''));
+    for(const item of productionProfiles)profile.add(new Option(item.material+' / '+item.technology,item.id));
+    const description=node('p');
+    const colors=node('fieldset');
+    const [finishBox,finish]=input('Manufacturing finish','select',{required:true});
+    const save=node('button','Save manufacturing options');
+    const sync=()=>{
+        const selected=productionProfiles.find(option=>option.id===profile.value);
+        description.textContent=selected?.specification??'';
+        colors.replaceChildren(node('legend','Available colors'));
+        finish.replaceChildren();
+        if(selected){
+            for(const item of selected.colors){
+                const [label,field]=input(item.label,'checkbox',{name:'color',value:item.id,
+                    checked:Boolean(saved?.profile===selected.id&&saved.colors.some(color=>color.id===item.id))});
+                const swatch=node('span');
+                swatch.setAttribute('aria-hidden','true');
+                swatch.className='production-swatch';
+                swatch.style.backgroundColor=item.hex;
+                label.prepend(swatch);
+                colors.append(label);
+            }
+            for(const item of selected.finishes)finish.add(new Option(item.label,item.label));
+            if(saved?.profile===selected.id&&selected.finishes.some(item=>item.label===saved.finish.label))
+                finish.value=saved.finish.label;
+        }
+        colors.hidden=finishBox.hidden=!selected;
+        save.disabled=!selected;
+    };
+    if(saved)profile.value=saved.profile;
+    profile.onchange=sync;
+    sync();
+    form.append(profileBox,description,colors,finishBox,save);
+    formAction(form,async()=>{
+        if(editDirty)throw new Error('Save the project specification before setting manufacturing options.');
+        const selected=productionProfiles.find(item=>item.id===profile.value);
+        const chosen=new FormData(form).getAll('color');
+        if(!selected||!chosen.length||chosen.length>selected.max_colors)
+            throw new Error('Select up to '+(selected?.max_colors??1)+' available colors.');
+        await api(path(project.id,'/manufacturing-options'),{method:'POST',body:{
+            revision:project.revision,version:version.id,profile:profile.value,colors:chosen,finish:finish.value
+        }});
+        await refresh();
+        show('Manufacturing options saved for this version.');
+    });
+    if(saved){
+        panel.append(node('p',[saved.material,saved.technology,saved.colors.map(color=>color.label).join(', '),saved.finish.label].join(' · ')));
+        panel.append(button('Clear manufacturing options',async()=>{
+            await api(path(project.id,'/versions/'+version.id+'/manufacturing-options'),{method:'DELETE',body:{revision:project.revision}});
+            await refresh();
+            show('Manufacturing options cleared.');
+        }));
+    }
+    if(productionProfiles.length)panel.append(form);
     return panel;
 }
 
@@ -849,6 +915,10 @@ function versions(project){
             const panel=processingForm(project,version);
             if(panel)entry.append(panel);
             entry.append(orientationForm(project,version),affineEditForm(project,version));
+            if(version.geometry?.coordinate_units==='mm'){
+                const options=manufacturingOptionsForm(project,version);
+                if(options)entry.append(options);
+            }
             if(version.geometry?.coordinate_units==='mm' && version.geometry?.solid_volume
                 && version.geometry?.triangles<=4000)entry.append(solidEditForm(project,version));
             if(version.geometry?.coordinate_units==='mm')entry.append(positioningForm(project,version));
@@ -886,6 +956,7 @@ function versions(project){
             if(estimate.print_minutes!==undefined)parts.push(estimate.print_minutes+' minutes per item');
             if(estimate.estimated_weight_g!==undefined)parts.push('about '+estimate.estimated_weight_g+' g per item');
             if(estimate.material_consumption_g!==undefined)parts.push(estimate.material_consumption_g+' g estimated material per item');
+            if(estimate.option_premium_cents>0)parts.push(money(estimate.option_premium_cents)+' manufacturing options');
             $('model-status').textContent=parts.join(' · ');
         }));
         if(active&&version.review?.decision==='approved'&&project.state==='draft')entry.append(button('Create scaled version',async()=>{
@@ -912,6 +983,9 @@ function services(project){
     const rows=project.requests.map(request=>{
         const record=node('div',undefined,'record');
         record.append(node('p',requestTypes[request.kind]+' · '+request.state));
+        const options=request.manufacturing_options;
+        if(options)record.append(node('p',[options.material,options.technology,
+            options.colors.map(color=>color.label).join(', '),options.finish.label].join(' · ')));
         const quote=request.quote;
         if(!quote)return record;
         record.append(button('Download quotation PDF', async () => {
@@ -1101,7 +1175,8 @@ function suggestions(){
 }
 async function init(){
     fields();updateUnits(false);
-    await Promise.all([refreshOptions(),api(root+'/print-fonts').then(fonts=>{printFonts=fonts;})]);
+    await Promise.all([refreshOptions(),api(root+'/print-fonts').then(fonts=>{printFonts=fonts;}),
+        api(root+'/manufacturing-options').then(profiles=>{productionProfiles=profiles;})]);
     $('workspace').hidden=false;
     $('welcome').textContent=config.welcome;
     $('start-guidance').textContent=config.openai?'Start with a description or reference image.':'You can prepare a project and request human design assistance.';

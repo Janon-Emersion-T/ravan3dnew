@@ -645,7 +645,9 @@ async fn quote(
     }
     let mut tx = db.begin().await?;
     let row:Option<(Uuid,Uuid,String,String,String,Option<Uuid>)>=sqlx::query_as(
-        "SELECT p.id,p.user_id,p.title,r.kind,p.specification::text,r.version_id
+        "SELECT p.id,p.user_id,p.title,r.kind,
+             (CASE WHEN r.specification ? 'manufacturing_options' THEN r.specification ELSE p.specification END)::text,
+             r.version_id
          FROM studio_service_requests r JOIN studio_projects p ON p.id=r.project_id
          WHERE r.id=$1 AND r.state IN ('requested','assigned','changes','quoted') AND p.state<>'deleted' FOR UPDATE OF r",
     ).bind(id).fetch_optional(&mut *tx).await?;
@@ -671,6 +673,13 @@ async fn quote(
         .map(|price| price.version)
         .or(input.version)
         .or(prior);
+    let specification = parse(&snapshot)?;
+    if specification.get("manufacturing_options").is_some() && version != prior {
+        return Err(Error(
+            StatusCode::CONFLICT,
+            "The saved manufacturing options apply to the requested model version",
+        ));
+    }
     let (geometry, approved_weight): (Option<String>, Option<i32>) = if let Some(version) = version
     {
         sqlx::query_scalar::<_, Uuid>(
@@ -725,7 +734,7 @@ async fn quote(
         return Err(bad());
     }
     let quantity = supplier.as_ref().map_or(1, |price| price.quantity);
-    let record = json!({"title":title,"project":project,"kind":kind,"version":version,"quantity":quantity,"specification":parse(&snapshot)?,
+    let record = json!({"title":title,"project":project,"kind":kind,"version":version,"quantity":quantity,"specification":specification,
         "geometry":geometry.as_deref().map(parse).transpose()?,"approved_weight_g":approved_weight,
         "amount_cents":amount,"currency":"CAD","fees":fees});
     let quote = Uuid::new_v4();

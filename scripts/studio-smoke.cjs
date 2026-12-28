@@ -126,7 +126,8 @@ async function chromium(customer, staff, project, partner, manufacturingOrder, o
 
     async function evaluate(expression) {
         const response = await cdp('Runtime.evaluate', { expression, returnByValue: true });
-        assert.ok(!response.exceptionDetails, response.exceptionDetails?.text);
+        assert.ok(!response.exceptionDetails,
+            response.exceptionDetails?.exception?.description??response.exceptionDetails?.text);
         return response.result.value;
     }
 
@@ -181,6 +182,8 @@ async function chromium(customer, staff, project, partner, manufacturingOrder, o
         await cdp('Page.navigate',{url:app.origin+'/studio/?project='+reliefProject.project});
         await waitFor("document.getElementById('project-title')?.textContent === 'Fixture printable text'");
         await waitFor("[...document.querySelectorAll('#versions summary')].some(item=>item.textContent==='Printable text')");
+        const manufacturingPanel='[data-manufacturing-options-version="'+reliefProject.manufacturingVersion+'"]';
+        await waitFor(`document.querySelector(${JSON.stringify(manufacturingPanel)})?.textContent.includes('Fixture filament profile')`);
         await cdp('Emulation.setDeviceMetricsOverride',{width:390,height:844,deviceScaleFactor:1,mobile:true});
         await evaluate(`(()=>{
             const panel=document.querySelector('[data-printable-version="${reliefProject.version}"]');
@@ -2174,8 +2177,54 @@ async function printablePersonalization(customer,stranger,staff){
         granularity:'balanced',split_by_connectivity:true,authorized_units:2}});
     await call(adminRoot+'/providers/tripo',{cookie:staff.cookie,method:'POST',status:204,body:provider});
     console.log('Tripo settings and separate credit prices passed authenticated HTTP with provider submission disabled.');
+    const optionRoot=adminRoot+'/manufacturing-options';
+    const material='Fixture materials '+randomUUID();
+    const labels=['Blue '+randomUUID(),'White '+randomUUID()];
+    const swatches=labels.map(()=>randomUUID());
+    await call(optionRoot,{cookie,status:401});
+    await call(adminRoot+'/materials',{cookie:staff.cookie,method:'POST',status:204,body:{
+        name:material,enabled:true,density_mg_per_cm3:1240,cents_per_kg:2500,speed_mm3_per_minute:750,
+        printer_cents_hour:1200,labor_cents:200,setup_cents:300,shell_microns:800,infill_percent:20,
+        support_percent:10,waste_percent:5,margin_basis_points:1000,minimum_cents:0,
+        printer_width_mm:200,printer_height_mm:200,printer_depth_mm:200}});
+    for(const [index,id] of swatches.entries()){
+        await call(optionRoot+'/swatch',{cookie:staff.cookie,method:'POST',status:204,
+            body:{id,label:labels[index],hex:index?'#ffffff':'#2563eb',enabled:true}});
+    }
+    const profile={id:randomUUID(),revision:0,material,technology:'FFF',specification:'Fixture filament profile',
+        material_premium_cents:31,max_colors:2,enabled:true,colors:swatches.map((id,index)=>({id,premium_cents:11+index*6})),
+        finishes:[{label:'Matte',premium_cents:23}]};
+    await call(optionRoot+'/profile',{cookie:staff.cookie,method:'POST',status:204,body:profile});
+    await call(optionRoot+'/profile',{cookie:staff.cookie,method:'POST',status:409,body:profile});
+    assert.ok((await call('/api/studio/manufacturing-options',{cookie})).result.some(item=>item.id===profile.id));
+    const existingOffer=sql('SELECT id FROM manufacturing_partner_offers WHERE enabled LIMIT 1');
+    for(const label of labels){
+        sql("INSERT INTO manufacturing_partner_offers(id,partner_id,location_id,technology,material,color,finish,width_mm,depth_mm,height_mm,unit_cents,setup_cents,shipping_cents,min_quantity,turnaround_days,restrictions,enabled) "+
+            "SELECT gen_random_uuid(),partner_id,location_id,'FFF','"+material+"','"+label+"','Matte',width_mm,depth_mm,height_mm,unit_cents,setup_cents,shipping_cents,min_quantity,turnaround_days,restrictions,true "+
+            "FROM manufacturing_partner_offers WHERE id='"+existingOffer+"'");
+    }
+    await approve(extracted);
+    const optionPath=path+'/manufacturing-options';
+    const selection={revision:(await call(path,{cookie})).result.revision,version:extracted,profile:profile.id,colors:swatches,finish:'Matte'};
+    await call(optionPath,{cookie:stranger.cookie,method:'POST',body:selection,status:404});
+    await call(optionPath,{cookie,method:'POST',body:{...selection,colors:[randomUUID()]},status:422});
+    const selected=(await call(optionPath,{cookie,method:'POST',body:selection})).result;
+    assert.equal(selected.unit_premium_cents,82);
+    assert.ok(selected.partners_listing_options>=1);
+    const quoteEstimate=(await call(path+'/versions/'+extracted+'/estimate',{cookie})).result;
+    assert.equal(quoteEstimate.basis,'formula');
+    assert.equal(quoteEstimate.option_premium_cents,82);
+    assert.deepEqual([quoteEstimate.width_mm,quoteEstimate.height_mm,quoteEstimate.depth_mm],[60,8,35]);
+    const manufacturing=(await call(path+'/services',{cookie,method:'POST',body:{kind:'manufacturing'}})).result.id;
+    await call(optionRoot+'/profile',{cookie:staff.cookie,method:'POST',status:204,
+        body:{...profile,revision:1,material_premium_cents:100}});
+    const quote=(await call(adminRoot+'/services/'+manufacturing+'/quote',{cookie:staff.cookie,method:'POST',
+        body:{cents:4200,days:7,note:'Fixture options',version:extracted}})).result.id;
+    const stored=sql("SELECT snapshot->'specification'->'manufacturing_options'->>'unit_premium_cents' FROM studio_quotes WHERE id='"+quote+"'");
+    assert.equal(stored,'82');
+    console.log('Manufacturing options passed for palette validation, separate premiums, partner listings and frozen quotation choices.');
     console.log('Printable text, logos and local model editing passed for private geometry, contour extraction, measured output and review gating.');
-    return {project,version:scaled,font:fixtureFont};
+    return {project,version:scaled,font:fixtureFont,manufacturingVersion:extracted};
 }
 
 async function recoveryAccount(user) {
@@ -2595,7 +2644,8 @@ async function main() {
     });
     await call(path+'/files/'+oriented.file_id,{cookie});
     console.log('Studio rotation smoke passed for dimension changes, source lineage, stale revisions and review gating.');
-    if(process.env.STUDIO_SMOKE_SLICER_FIXTURE==='true'){
+    if(['true','operational'].includes(process.env.STUDIO_SMOKE_SLICER_FIXTURE)){
+        const operational=process.env.STUDIO_SMOKE_SLICER_FIXTURE==='operational';
         const slicer='/api/admin/studio/slicer';
         const body={id:randomUUID(),revision:0,name:'Approved fixture profile',enabled:true,parameters:{
             bed_width_mm:220,bed_depth_mm:220,bed_height_mm:250,nozzle_microns:400,layer_microns:200,
@@ -2610,23 +2660,30 @@ async function main() {
         const fixtureProfile=configuration.profiles.find(item=>item.id===body.id);
         assert.equal(fixtureProfile.revision,1);
         await call(slicer,{cookie,status:401});
-        const queue='/api/admin/studio/projects/'+created.id+'/versions/'+rotation.version+'/slices';
+        const sliceProject=operational?reliefProject.project:created.id;
+        const sliceVersion=operational?reliefProject.version:rotation.version;
+        const queue='/api/admin/studio/projects/'+sliceProject+'/versions/'+sliceVersion+'/slices';
         const request={id:randomUUID(),profile:body.id,profile_revision:1};
         await call(queue,{cookie:admin,method:'POST',body:{...request,profile_revision:2},status:409});
         await call(queue,{cookie,method:'POST',body:request,status:401});
         await call(queue,{cookie:admin,method:'POST',body:request});
         assert.equal((await call(queue,{cookie:admin,method:'POST',body:request})).result.id,request.id);
-        const history='/api/admin/studio/projects/'+created.id+'/slices';
+        const history='/api/admin/studio/projects/'+sliceProject+'/slices';
         let record;
-        for(let count=0;count<50;count++){
+        for(let count=0;count<150;count++){
             record=(await call(history,{cookie:admin})).result.find(row=>row.id===request.id);
             if(record&&['complete','failed'].includes(record.status))break;
             await new Promise(resolve=>setTimeout(resolve,300));
         }
-        assert.equal(record?.status,'complete');
-        assert.equal(record.seconds,4812);
-        assert.equal(record.material_mg,12346);
-        assert.equal(record.version_id,rotation.version);
+        assert.equal(record?.status,'complete',JSON.stringify(record));
+        if(operational){
+            assert.ok(record.seconds>0&&record.material_mg>0);
+            console.log('PrusaSlicer operational estimate: '+record.seconds+' seconds, '+record.material_mg+' mg.');
+        }else{
+            assert.equal(record.seconds,4812);
+            assert.equal(record.material_mg,12346);
+        }
+        assert.equal(record.version_id,sliceVersion);
         assert.equal(record.profile_revision,1);
         console.log('Studio slicer process fixture passed for private inputs, fixed flags, bounded profile fields and saved estimates.');
     }

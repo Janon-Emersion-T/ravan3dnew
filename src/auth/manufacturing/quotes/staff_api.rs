@@ -78,7 +78,7 @@ async fn create(
         return Err(bad());
     }
     let mut tx = db.begin().await?;
-    let service_exists:Option<Uuid>=sqlx::query_scalar("SELECT r.id FROM studio_service_requests r
+    let service_row:Option<(String,Option<Uuid>)>=sqlx::query_as("SELECT r.specification::text,r.version_id FROM studio_service_requests r
         JOIN studio_projects p ON p.id=r.project_id JOIN studio_versions v ON v.project_id=p.id
         WHERE r.id=$1 AND r.kind='manufacturing' AND r.state IN ('requested','assigned','changes','quoted')
           AND p.state<>'deleted' AND v.id=$2
@@ -87,8 +87,28 @@ async fn create(
             AND f.mime='model/gltf-binary' AND f.kind IN ('uploaded','generated','design')))
         FOR UPDATE OF r,p").bind(service).bind(input.version).bind(input.share_model)
         .fetch_optional(&mut *tx).await?;
-    if service_exists.is_none() {
-        return Err(MISSING);
+    let (saved, requested_version) = service_row.ok_or(MISSING)?;
+    let saved = delivery::decode(&saved)?;
+    if let Some(options) = saved.get("manufacturing_options") {
+        let colors = options["colors"].as_array().ok_or_else(bad)?;
+        if colors.len() != 1
+            || requested_version != Some(input.version)
+            || ![
+                (options["technology"].as_str(), spec.technology.as_str()),
+                (options["material"].as_str(), spec.material.as_str()),
+                (colors[0]["label"].as_str(), spec.color.as_str()),
+                (options["finish"]["label"].as_str(), spec.finish.as_str()),
+            ]
+            .into_iter()
+            .all(|(saved, selected)| {
+                saved.is_some_and(|value| value.eq_ignore_ascii_case(selected))
+            })
+        {
+            return Err(Error(
+                StatusCode::CONFLICT,
+                "Use the saved single-color model and options, or review the request with a partner directly",
+            ));
+        }
     }
     let open: bool = sqlx::query_scalar(
         "SELECT EXISTS (SELECT 1 FROM manufacturing_quote_requests

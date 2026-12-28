@@ -34,28 +34,42 @@ pub(super) struct Estimate {
     pub print_minutes: i64,
     pub quantity: i32,
     pub total_cents: i64,
+    pub option_premium_cents: i64,
 }
 
 fn ceil(n: i128, d: i128) -> i128 {
     n.div_euclid(d) + i128::from(n.rem_euclid(d) > 0)
 }
 
-fn estimate(g: geometry::Geometry, spec: &Value, material: &Material) -> Result<Estimate> {
+fn estimate(
+    g: geometry::Geometry,
+    spec: &Value,
+    material: &Material,
+    options: Option<&Value>,
+) -> Result<Estimate> {
     const INVALID: Error = Error(
         StatusCode::UNPROCESSABLE_ENTITY,
         "A bounded closed mesh and physical dimensions are required for an estimate",
     );
-    let w = spec["width_mm"].as_i64().ok_or({
+    let physical = options.is_some() && g.coordinate_units == "mm";
+    let dimension = |key: &str, axis: usize| {
+        if physical {
+            Some(g.dimensions[axis].ceil() as i64)
+        } else {
+            spec[key].as_i64()
+        }
+    };
+    let w = dimension("width_mm", 0).ok_or({
         Error(
             StatusCode::UNPROCESSABLE_ENTITY,
             "Supply width, height and depth in the project specification",
         )
     })?;
-    let h = spec["height_mm"].as_i64().ok_or(Error(
+    let h = dimension("height_mm", 1).ok_or(Error(
         StatusCode::UNPROCESSABLE_ENTITY,
         "Supply height in the project specification",
     ))?;
-    let d = spec["depth_mm"].as_i64().ok_or(Error(
+    let d = dimension("depth_mm", 2).ok_or(Error(
         StatusCode::UNPROCESSABLE_ENTITY,
         "Supply depth in the project specification",
     ))?;
@@ -75,7 +89,7 @@ fn estimate(g: geometry::Geometry, spec: &Value, material: &Material) -> Result<
         .map(|i| i as f64)
         .into_iter()
         .zip(g.dimensions)
-        .map(|(x, y)| x / y)
+        .map(|(x, y)| if physical { 1. } else { x / y })
         .collect::<Vec<_>>();
     let volume = g.solid_volume.ok_or(INVALID)? * scale.iter().product::<f64>();
     // An upper estimate for area under non-uniform scaling. Do not use bounding-box volume as solid volume.
@@ -113,11 +127,17 @@ fn estimate(g: geometry::Geometry, spec: &Value, material: &Material) -> Result<
     let cost = (material_cost + printer_cost + i128::from(material.labor_cents))
         * i128::from(quantity)
         + i128::from(material.setup_cents);
+    let option_premium = i128::from(
+        options
+            .and_then(|o| o["unit_premium_cents"].as_i64())
+            .unwrap_or(0),
+    ) * i128::from(quantity);
     let total = ceil(
         cost * 10000,
         i128::from(10000 - material.margin_basis_points),
     )
-    .max(i128::from(material.minimum_cents));
+    .max(i128::from(material.minimum_cents))
+        + option_premium;
     if total > 100_000_000 {
         return Err(INVALID);
     }
@@ -132,6 +152,7 @@ fn estimate(g: geometry::Geometry, spec: &Value, material: &Material) -> Result<
         print_minutes: to_i64(minutes)?,
         quantity: quantity as i32,
         total_cents: to_i64(total)?,
+        option_premium_cents: to_i64(option_premium)?,
     })
 }
 
@@ -147,13 +168,23 @@ pub(super) async fn calculate(
     ).bind(version).bind(p.id).fetch_optional(db).await?.ok_or(MISSING)?;
     let shape = serde_json::from_str(&raw).map_err(|_| UNAVAILABLE)?;
     let s = parse(&p.specification)?;
+    let mut tx = db.begin().await?;
+    let options = materials::selection(&mut tx, p.id, version).await?;
+    let name = options
+        .as_ref()
+        .map_or_else(
+            || s["material"].as_str(),
+            |value| value["material"].as_str(),
+        )
+        .ok_or_else(bad)?;
     let material = sqlx::query_as("SELECT * FROM studio_materials WHERE name=$1 AND enabled")
-        .bind(s["material"].as_str().ok_or_else(bad)?)
-        .fetch_optional(db)
+        .bind(name)
+        .fetch_optional(&mut *tx)
         .await?
         .ok_or(Error(
             StatusCode::UNPROCESSABLE_ENTITY,
             "The selected material has no configured estimate",
         ))?;
-    estimate(shape, &s, &material)
+    tx.commit().await?;
+    estimate(shape, &s, &material, options.as_ref())
 }
