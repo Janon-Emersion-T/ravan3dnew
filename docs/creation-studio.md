@@ -146,6 +146,12 @@ The worker uses the Apache-2.0 Manifold Rust port pinned to `0.19.10` and the Ca
 
 Sources and results must pass closed-edge, winding, volume and bounded crossing diagnostics. The tool must overlap the source in volume. Results must form one solid and pass independent validation after conversion to GLB. Empty intersections, disjoint additions, split results and unchanged geometry are rejected. These operations leave manufacturing approval and printability review in the existing workflow.
 
+### Printable relief on a selected flat face
+
+On an approved millimetre solid, open **Printable text** or **Printable logo**, choose **Pick a flat face**, and open the model. Drag to rotate and click or tap the placement centre. Set the dot pitch, relief depth and rotation, then preview the resulting geometry. The existing rectangular-solid top placement is also available.
+
+The Manifold worker checks that the selected point and outward normal belong to the mesh. It tests the whole artwork footprint for continuous backing and clearance, including a 1.5 mm margin around the artwork and at least 1.5 mm behind an engraving. Jobs can use flat and angled faces, including flat end caps on cylinders. Curved sides, thin walls, nearby obstructions and artwork that crosses an edge require professional design review. This path supports up to 180 active dots per edit.
+
 ### Printable text on rectangular solids
 
 Open **Printable text** on an approved GLB version with millimetre dimensions. The built-in dot-matrix lettering supports A–Z, digits, spaces and hyphens, up to 16 characters. Set the dot pitch, relief depth and offsets from the centre of the top face. **Preview printable text** generates and displays the actual edited mesh privately. **Save printable version** creates a new version that requires staff review. The source stays available, and neither action uses AI credits.

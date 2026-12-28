@@ -12,6 +12,15 @@ use std::{
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 mod limits;
+mod surface;
+pub(in crate::auth::studio) use surface::Placement as SurfacePlacement;
+
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum Work {
+    Primitive(Edit),
+    Surface(surface::SurfaceEdit),
+}
 
 pub(crate) const WORKER_ARG: &str = "studio-solid-worker";
 const MAX_INPUT: usize = 8 * 1024 * 1024;
@@ -100,13 +109,13 @@ fn checked(bytes: &[u8], max_faces: usize) -> Result<(Triangles, Geometry)> {
     Ok((triangles, geometry))
 }
 
-fn mesh(triangles: Triangles) -> Manifold {
+fn mesh(triangles: &Triangles) -> Manifold {
     let mut mesh = MeshGL64 {
         num_prop: 3,
         ..Default::default()
     };
     let mut indices = HashMap::new();
-    for position in triangles.into_iter().flatten() {
+    for position in triangles.iter().flatten().copied() {
         let key = position.map(|x| if x == 0. { 0 } else { x.to_bits() });
         let index = indices.entry(key).or_insert_with(|| {
             let index = mesh.vert_properties.len() as u64 / 3;
@@ -122,15 +131,9 @@ fn positive(solid: &Manifold) -> bool {
     solid.status() == KernelError::NoError && solid.volume().is_finite() && solid.volume() > 0.
 }
 
-fn calculate(source: &[u8], edit: Edit) -> Result<Vec<u8>> {
-    let (triangles, _) = checked(source, MAX_SOURCE_FACES)?;
-    let source = mesh(triangles);
+fn primitive(source: &Manifold, edit: Edit, tolerance: f64) -> Result<(Manifold, f64)> {
     let tool = edit.tool()?;
-    if !positive(&source) || source.decompose().len() != 1 {
-        return Err(REJECTED);
-    }
     let overlap = source.intersection(&tool);
-    let tolerance = (source.volume() * 1e-8).max(1e-6);
     if !positive(&overlap) || overlap.volume() <= tolerance {
         return Err(REJECTED);
     }
@@ -145,11 +148,25 @@ fn calculate(source: &[u8], edit: Edit) -> Result<Vec<u8>> {
         Operation::Subtract => source.difference(&tool),
         Operation::Intersect => overlap,
     };
+    Ok((result, expected))
+}
+
+fn calculate(bytes: &[u8], work: impl Into<Work>) -> Result<Vec<u8>> {
+    let (triangles, _) = checked(bytes, MAX_SOURCE_FACES)?;
+    let source = mesh(&triangles);
+    if !positive(&source) || source.decompose().len() != 1 {
+        return Err(REJECTED);
+    }
+    let tolerance = (source.volume() * 1e-8).max(1e-6);
+    let (result, expected) = match work.into() {
+        Work::Primitive(edit) => primitive(&source, edit, tolerance)?,
+        Work::Surface(edit) => edit.modify(&source, &triangles)?,
+    };
     if !positive(&result)
         || (result.volume() - expected).abs() > tolerance
+        || result.num_tri() > MAX_RESULT_FACES
         || result.decompose().len() != 1
         || (result.volume() - source.volume()).abs() <= tolerance
-        || result.num_tri() > MAX_RESULT_FACES
     {
         return Err(REJECTED);
     }
@@ -187,12 +204,12 @@ pub(crate) fn worker() -> io::Result<()> {
     let mut length = [0; 4];
     input.read_exact(&mut length)?;
     let length = u32::from_le_bytes(length) as usize;
-    if length == 0 || length > 1024 {
+    if length == 0 || length > 8192 {
         return Err(io::Error::other("invalid solid edit header size"));
     }
     let mut header = vec![0; length];
     input.read_exact(&mut header)?;
-    let edit = serde_json::from_slice(&header)?;
+    let edit: Work = serde_json::from_slice(&header)?;
     let mut source = Vec::new();
     input.take(MAX_INPUT as u64 + 1).read_to_end(&mut source)?;
     if source.len() > MAX_INPUT {
@@ -270,6 +287,32 @@ pub(in crate::auth::studio) fn apply(
     units: &str,
     edit: Edit,
 ) -> Result<(Vec<u8>, Geometry)> {
+    run(source, units, Work::Primitive(edit))
+}
+
+pub(in crate::auth::studio) fn apply_surface(
+    source: &[u8],
+    units: &str,
+    placement: SurfacePlacement,
+    raised: bool,
+    pitch: f64,
+    depth: f64,
+    mask: &[Vec<bool>],
+) -> Result<(Vec<u8>, Geometry)> {
+    run(
+        source,
+        units,
+        Work::Surface(surface::SurfaceEdit {
+            placement,
+            raised,
+            pitch,
+            depth,
+            mask: mask.to_vec(),
+        }),
+    )
+}
+
+fn run(source: &[u8], units: &str, edit: Work) -> Result<(Vec<u8>, Geometry)> {
     if units != "mm" || source.len() > MAX_INPUT {
         return Err(REJECTED);
     }
@@ -286,6 +329,12 @@ pub(in crate::auth::studio) fn apply(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    impl From<Edit> for Work {
+        fn from(edit: Edit) -> Self {
+            Self::Primitive(edit)
+        }
+    }
 
     #[test]
     fn limit_probe() {
@@ -335,7 +384,10 @@ mod tests {
     }
 
     fn source() -> Vec<u8> {
-        let solid = Manifold::cube(Vec3::new(10., 10., 10.), true);
+        glb_fixture(&Manifold::cube(Vec3::new(10., 10., 10.), true))
+    }
+
+    fn glb_fixture(solid: &Manifold) -> Vec<u8> {
         let mesh = solid.get_mesh_gl64(-1);
         let triangles = mesh
             .tri_verts
@@ -376,6 +428,47 @@ mod tests {
             assert!((report.solid_volume.unwrap() - volume).abs() < 1e-6);
             assert!(binary_stl_in_mm(&output).is_ok());
         }
+    }
+
+    #[test]
+    fn verifies_raised_and_recessed_relief_on_angled_cylinder_caps() {
+        let base = Manifold::cylinder_centered(8., 12., 12., 64, true);
+        let angled = base.rotate(30., 0., 0.);
+        let bytes = glb_fixture(&angled);
+        let before = checked(&bytes, MAX_SOURCE_FACES)
+            .ok()
+            .unwrap()
+            .1
+            .solid_volume
+            .unwrap();
+        let normal = [0., -0.5, 3_f64.sqrt() / 2.];
+        let surface = |point: Point, normal: Point, raised| {
+            Work::Surface(surface::SurfaceEdit {
+                placement: serde_json::from_value(json!({
+                    "point_mm": point, "outward_normal": normal, "rotation_deg": 23.
+                }))
+                .unwrap(),
+                raised,
+                pitch: 2.,
+                depth: 1.,
+                mask: vec![vec![true, false], vec![true, true]],
+            })
+        };
+        for (raised, change) in [(true, 6.75), (false, -6.75)] {
+            let output = calculate(&bytes, surface(normal.map(|x| x * 4.), normal, raised))
+                .ok()
+                .unwrap();
+            let (_, geometry) = checked(&output, MAX_RESULT_FACES).ok().unwrap();
+            assert!((geometry.solid_volume.unwrap() - before - change).abs() < 1e-4);
+        }
+        assert!(calculate(&bytes, surface([0., 0., 0.], normal, true)).is_err());
+        let side = glb_fixture(&base);
+        let a = std::f64::consts::PI / 64.;
+        let side_normal = [a.cos(), a.sin(), 0.];
+        let side_center = side_normal.map(|x| x * 12. * a.cos());
+        assert!(calculate(&side, surface(side_center, side_normal, false)).is_err());
+        let thin = glb_fixture(&Manifold::cylinder_centered(2., 12., 12., 64, true));
+        assert!(calculate(&thin, surface([0., 0., 1.], [0., 0., 1.], false)).is_err());
     }
 
     #[test]

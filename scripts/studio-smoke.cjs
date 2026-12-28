@@ -217,9 +217,37 @@ async function chromium(customer, staff, project, partner, manufacturingOrder, o
                 form.requestSubmit();
             })()`);
             await waitFor(`document.getElementById('model-status')?.textContent.startsWith('Solid edit preview') &&
-                document.querySelector('#viewer canvas') && document.documentElement.scrollWidth <= ${width}`);
+                document.querySelector('#viewer canvas') &&
+                [...document.querySelector('[data-solid-edit-version="${reliefProject.version}"]').querySelectorAll('button')]
+                    .some(button=>button.textContent==='Save solid edit as new version' && !button.disabled) &&
+                document.documentElement.scrollWidth <= ${width}`);
         }
         await cdp('Emulation.clearDeviceMetricsOverride');
+        await evaluate(`(()=>{
+            const panel=document.querySelector('[data-printable-version="${reliefProject.version}"]');
+            panel.open=true;
+            panel.querySelector('input[type=text]').value='A';
+            const placement=[...panel.querySelectorAll('select')].find(field=>field.querySelector('option[value=surface]'));
+            placement.value='surface';
+            placement.dispatchEvent(new Event('change',{bubbles:true}));
+            [...panel.querySelectorAll('button')].find(button=>button.textContent==='Open model to pick a surface').click();
+        })()`);
+        await waitFor("document.getElementById('model-status')?.textContent.startsWith('Click or tap a flat face')");
+        await evaluate("Array.from(document.querySelectorAll('#version-tools button')).find(b => b.textContent === 'Top').click()");
+        await evaluate("document.getElementById('viewer').scrollIntoView({block:'center',behavior:'instant'})");
+        const point=await evaluate(`(()=>{
+            const canvas=document.querySelector('#viewer canvas');
+            const bounds=canvas.getBoundingClientRect();
+            const x=bounds.left+bounds.width/2, y=bounds.top+bounds.height/2;
+            return {x,y,hit:document.elementFromPoint(x,y)===canvas};
+        })()`);
+        assert.ok(point.hit,'The fixture surface picker must be visible at the interaction point');
+        delete point.hit;
+        await cdp('Input.dispatchMouseEvent',{type:'mousePressed',button:'left',clickCount:1,...point});
+        await cdp('Input.dispatchMouseEvent',{type:'mouseReleased',button:'left',clickCount:1,...point});
+        await waitFor("Array.from(document.querySelectorAll('#versions [aria-live]')).some(node=>node.textContent.startsWith('Placement point'))");
+        await evaluate(`document.querySelector('[data-printable-version="${reliefProject.version}"] form').requestSubmit()`);
+        await waitFor("document.getElementById('model-status')?.textContent.startsWith('Printable text geometry preview')");
         await cdp('Page.navigate', { url: app.origin + '/studio/?project=' + project });
         await waitFor("document.getElementById('project-title')?.textContent === 'Desk tray smoke'");
         await waitFor("Array.from(document.querySelectorAll('button')).some(button => button.textContent === 'Download quotation PDF')");
@@ -1991,6 +2019,19 @@ async function printablePersonalization(customer,stranger,staff){
     await call(path+'/files/'+cutVersion.file_id,{cookie:stranger.cookie,status:404});
     await call(path+'/files/'+cutVersion.file_id,{cookie});
     console.log('Solid drilling passed for closed geometry, exact bounds, private previews, and immutable version lineage.');
+    const planarBody={...body,revision:updated.revision,text:'A',surface:{
+        point_mm:[30,8,17.5],outward_normal:[0,1,0],rotation_deg:23}};
+    await call(endpoint,{cookie,method:'POST',body:{...planarBody,preview_only:true,
+        surface:{...planarBody.surface,point_mm:[1,8,17.5]}},status:422});
+    const raised=(await call(endpoint,{cookie,method:'POST',body:planarBody})).result.version;
+    const planar=(await call(path,{cookie})).result.versions.find(version=>version.id===raised);
+    assert.equal(planar.parent_id,scaled);
+    assert.equal(planar.review,null);
+    assert.equal(planar.geometry.closed_edges,true);
+    assert.deepEqual(planar.geometry.dimensions,[60,9,35]);
+    assert.ok(Math.abs(planar.geometry.solid_volume-(60*8*35+18*2.25))<0.001);
+    const planarLogo={...logoBody,revision:planarBody.revision+1,surface:planarBody.surface};
+    assert.ok((await call(logoEndpoint,{cookie,method:'POST',body:{...planarLogo,preview_only:true}})).result.startsWith('glTF'));
     console.log('Printable text and logos passed for private geometry previews, physical dimensions, revision conflicts and review gating.');
     return {project,version:scaled};
 }

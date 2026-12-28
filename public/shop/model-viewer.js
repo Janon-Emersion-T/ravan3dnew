@@ -34,7 +34,8 @@ export async function mount(container, url, signal) {
         const max = Math.max(span.x, span.y, span.z);
         if (!Number.isFinite(max) || max <= 0) throw new Error('This model has no visible geometry.');
         const centered = new THREE.Group();
-        model.position.sub(box.getCenter(new THREE.Vector3()));
+        const modelCenter = box.getCenter(new THREE.Vector3());
+        model.position.sub(modelCenter);
         centered.add(model);
         const framed = new THREE.Group();
         framed.scale.setScalar(1 / max);
@@ -132,6 +133,31 @@ export async function mount(container, url, signal) {
                 controls.object = next;
                 controls.update();
                 size();
+            },
+            pickSurface(onPick) {
+                let start;
+                const ray = new THREE.Raycaster();
+                canvas.addEventListener('pointerdown', event => {
+                    if (event.isPrimary && event.button === 0) start = [event.clientX, event.clientY];
+                }, { signal });
+                canvas.addEventListener('pointercancel', () => { start = undefined; }, { signal });
+                canvas.addEventListener('pointerup', event => {
+                    if (!event.isPrimary || !start) return;
+                    const distance = Math.hypot(event.clientX - start[0], event.clientY - start[1]);
+                    start = undefined;
+                    if (distance > 5) return;
+                    const rect = canvas.getBoundingClientRect();
+                    ray.setFromCamera(new THREE.Vector2(
+                        2 * (event.clientX - rect.left) / rect.width - 1,
+                        1 - 2 * (event.clientY - rect.top) / rect.height,
+                    ), camera);
+                    const hit = ray.intersectObject(model, true).find(item => item.face);
+                    if (!hit) return;
+                    const point = centered.worldToLocal(hit.point).add(modelCenter);
+                    const relative = new THREE.Matrix4().copy(centered.matrixWorld).invert().multiply(hit.object.matrixWorld);
+                    const normal = hit.face.normal.clone().applyNormalMatrix(new THREE.Matrix3().getNormalMatrix(relative));
+                    onPick(point.toArray(), normal.toArray());
+                }, { signal });
             },
             grid() { grid.visible = !grid.visible; draw(); },
             measurements() { bounds.visible = !bounds.visible; draw(); },

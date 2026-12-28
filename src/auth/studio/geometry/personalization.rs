@@ -41,6 +41,7 @@ struct Placement {
     depth_mm: f64,
     offset_x_mm: f64,
     offset_z_mm: f64,
+    surface: Option<super::solid::SurfacePlacement>,
 }
 
 fn glyph(c: u8) -> Option<[u8; 7]> {
@@ -262,8 +263,11 @@ fn apply_mask(
     if units != "mm" {
         return Err(UNSUPPORTED);
     }
-    let (low, high, volume) = rectangular_solid(&read("model/gltf-binary", bytes)?)?;
     let raised = matches!(options.relief, Relief::Raised);
+    if let Some(surface) = options.surface {
+        return super::solid::apply_surface(bytes, units, surface, raised, pitch, depth, mask);
+    }
+    let (low, high, volume) = rectangular_solid(&read("model/gltf-binary", bytes)?)?;
     if !raised && high[1] - low[1] - depth < 1.5 {
         return Err(UNSUPPORTED);
     }
@@ -347,6 +351,7 @@ mod tests {
                 depth_mm: 1.,
                 offset_x_mm: 0.,
                 offset_z_mm: 0.,
+                surface: None,
             },
         };
         assert!(apply_logo(&base, "mm", &logo).is_err());
@@ -382,6 +387,7 @@ mod tests {
                     depth_mm: 1.,
                     offset_x_mm: 0.,
                     offset_z_mm: 0.,
+                    surface: None,
                 },
             };
             let (file, model) = apply(&base, "mm", &input).unwrap();

@@ -237,8 +237,11 @@ async function preview(url, description, version){
     $('viewer').hidden=false;
     $('model-status').textContent='Loading model…';
     try{
-        await modelViewer($('viewer'),url,$('version-tools'),controller.signal);
-        if(viewing===controller)$('model-status').textContent=description;
+        const viewer=await modelViewer($('viewer'),url,$('version-tools'),controller.signal);
+        if(viewing===controller){
+            $('model-status').textContent=description;
+            return viewer;
+        }
     }catch(error){
         if(viewing===controller&&error.name!=='AbortError'){clearViewer();throw error;}
     }
@@ -442,8 +445,40 @@ function printableReliefForm(project, version, logo=false){
     const [xLabel,x]=input('Width offset from centre (mm)','number',{step:0.1,value:0,required:true});
     const [zLabel,z]=input('Depth offset from centre (mm)','number',{step:0.1,value:0,required:true});
     const endpoint=path(project.id,'/versions/'+version.id+(logo?'/personalize-logo':'/personalize'));
+    const [surfaceLabel,surfaceMode]=input('Placement','select');
+    surfaceMode.add(new Option('Rectangular solid top','rectangular'));
+    const supportsSurface=version.geometry?.coordinate_units==='mm' && version.geometry?.solid_volume &&
+        version.geometry?.triangles<=4000;
+    if(supportsSurface)surfaceMode.add(new Option('Pick a flat face','surface'));
+    const [angleLabel,angle]=input(subject+' rotation (degrees)','number',
+        {min:-360,max:360,step:'any',value:0,required:true});
+    const selection=node('p');
+    selection.setAttribute('aria-live','polite');
+    let surface;
+    const pick=button('Open model to pick a surface',async()=>{
+        const viewer=await preview(path(project.id,'/files/'+version.file_id),
+            'Click or tap a flat face to position the '+subject+'. Drag to rotate.',version.id);
+        if(!viewer)return;
+        $('viewer').scrollIntoView({block:'center'});
+        viewer.pickSurface((point_mm,outward_normal)=>{
+            surface={point_mm,outward_normal};
+            selection.textContent='Placement point (mm) '+point_mm.map(value=>value.toFixed(2)).join(', ');
+            invalidate();
+            panel.scrollIntoView({block:'nearest'});
+        });
+    });
+    surfaceLabel.hidden=!supportsSurface;
+    const syncPlacement=()=>{
+        const picked=surfaceMode.value==='surface';
+        xLabel.hidden=zLabel.hidden=picked;
+        angleLabel.hidden=selection.hidden=pick.hidden=!picked;
+        angle.disabled=!picked;
+    };
+    surfaceMode.onchange=syncPlacement;
+    syncPlacement();
     const values=()=>({revision:project.revision,relief:relief.value,pixel_pitch_mm:Number(size.value),
         depth_mm:Number(depth.value),offset_x_mm:Number(x.value),offset_z_mm:Number(z.value),
+        ...(surfaceMode.value==='surface'&&surface?{surface:{...surface,rotation_deg:Number(angle.value)}}:{}),
         ...(logo?{quarter_turns:Number(rotation.value),rights_confirmed:rights.checked}:{text:text.value})});
     let reviewed;
     const save=button('Save printable version',async()=>{
@@ -453,11 +488,13 @@ function printableReliefForm(project, version, logo=false){
         await refresh();
         show('Printable '+subject+' version created for review.');
     });
-    save.disabled=true;
-    form.oninput=()=>{save.disabled=true;reviewed=undefined;};
+    const invalidate=()=>{save.disabled=true;reviewed=undefined;};
+    invalidate();
+    form.oninput=invalidate;
     formAction(form,async()=>{
         if(editDirty)throw new Error('Save the project specification before editing geometry.');
         save.disabled=true;
+        if(surfaceMode.value==='surface'&&!surface)throw new Error('Pick a flat face before previewing.');
         const placement=values();
         const artwork=file.files[0];
         let png_base64;
@@ -477,7 +514,8 @@ function printableReliefForm(project, version, logo=false){
             save.disabled=false;
         }
     });
-    form.append(...(logo?[fileLabel,rightsLabel,rotationLabel]:[textLabel]),reliefLabel,sizeLabel,depthLabel,xLabel,zLabel,
+    form.append(...(logo?[fileLabel,rightsLabel,rotationLabel]:[textLabel]),reliefLabel,sizeLabel,depthLabel,
+        surfaceLabel,xLabel,zLabel,angleLabel,pick,selection,
         node('button','Preview printable '+subject),save);
     panel.append(node('p',logo?'Use black artwork on a white or transparent PNG up to 24 × 24 pixels.':'Dot-matrix text is supported on the top of an approved rectangular solid measured in millimetres.'),form);
     if(config.professional)panel.append(button('Request professional design for this placement',async()=>{
