@@ -72,6 +72,14 @@ struct Settlement {
     note: String,
 }
 
+#[derive(Deserialize)]
+struct CreditTransfer {
+    id: Uuid,
+    source_invoice: Uuid,
+    amount_cents: i64,
+    note: String,
+}
+
 async fn scope(
     db: &PgPool,
     h: &HeaderMap,
@@ -115,16 +123,27 @@ async fn list(
     assignment_partner(&mut tx, assignment, partner).await?;
     let raw: String = sqlx::query_scalar(
         "SELECT jsonb_build_object('estimated_cents',CASE WHEN $2 THEN (a.cost_snapshot->>'total_cents')::bigint END,
+            'credit_sources',CASE WHEN $2 THEN (SELECT coalesce(jsonb_agg(
+                jsonb_build_object('id',source.id,'reference',source.reference,'available_cents',-source.balance_cents)
+                ORDER BY source.reference,source.id),'[]')
+                FROM manufacturing_invoice_balances source JOIN manufacturing_partner_offers offer ON offer.id=a.offer_id
+                WHERE source.partner_id=offer.partner_id AND source.state='approved' AND source.balance_cents<0)
+                ELSE '[]'::jsonb END,
             'invoices',(SELECT coalesce(jsonb_agg(jsonb_build_object('id',i.id,'reference',i.reference,
                 'total_cents',i.total_cents,'charges',i.charges,'note',i.note,'state',i.state,
                 'created_at',i.created_at,'decision_note',i.decision_note,
-                'payments_cents',s.payments,'credits_cents',s.credits,
-                'balance_cents',i.total_cents-s.payments-s.credits,'entries',s.entries)
+                'payments_cents',i.payments_cents,'credits_cents',i.credits_cents,'applied_cents',i.applied_cents,
+                'transferred_cents',i.transferred_cents,'balance_cents',i.balance_cents,'entries',s.entries,
+                'transfers',(SELECT coalesce(jsonb_agg(jsonb_build_object('amount_cents',c.amount_cents,
+                    'direction',CASE WHEN c.target_invoice=i.id THEN 'received' ELSE 'applied' END,
+                    'reference',other.reference,'note',c.note,'created_at',c.created_at)
+                    ORDER BY c.created_at,c.id),'[]')
+                    FROM manufacturing_credit_transfers c JOIN manufacturing_partner_invoices other
+                      ON other.id=CASE WHEN c.target_invoice=i.id THEN c.source_invoice ELSE c.target_invoice END
+                    WHERE c.target_invoice=i.id OR c.source_invoice=i.id))
                 ORDER BY i.created_at DESC,i.id),'[]')
-            FROM manufacturing_partner_invoices i CROSS JOIN LATERAL (
-                SELECT coalesce(sum(e.amount_cents) FILTER(WHERE e.kind='payment'),0) AS payments,
-                    coalesce(sum(e.amount_cents) FILTER(WHERE e.kind='credit'),0) AS credits,
-                    coalesce(jsonb_agg(jsonb_build_object('kind',e.kind,'reference',e.reference,'amount_cents',e.amount_cents,
+            FROM manufacturing_invoice_balances i CROSS JOIN LATERAL (
+                SELECT coalesce(jsonb_agg(jsonb_build_object('kind',e.kind,'reference',e.reference,'amount_cents',e.amount_cents,
                         'effective_on',e.effective_on,'note',e.note) ORDER BY e.effective_on,e.created_at),'[]') AS entries
                 FROM manufacturing_invoice_settlements e WHERE e.invoice_id=i.id
             ) s WHERE i.assignment_id=a.id)
@@ -201,7 +220,8 @@ async fn decide(
     }
     if input.state == "rejected"
         && sqlx::query_scalar::<_, bool>(
-            "SELECT EXISTS(SELECT 1 FROM manufacturing_invoice_settlements WHERE invoice_id=$1)",
+            "SELECT EXISTS(SELECT 1 FROM manufacturing_invoice_settlements WHERE invoice_id=$1)
+                OR EXISTS(SELECT 1 FROM manufacturing_credit_transfers WHERE source_invoice=$1 OR target_invoice=$1)",
         )
         .bind(invoice)
         .fetch_one(&mut *tx)
@@ -258,17 +278,15 @@ async fn settle(
     if state != "approved" {
         return Err(CONFLICT);
     }
-    let (payments, credits): (i64, i64) = sqlx::query_as(
-        "SELECT coalesce(sum(amount_cents) FILTER(WHERE kind='payment'),0)::bigint,
-                coalesce(sum(amount_cents) FILTER(WHERE kind='credit'),0)::bigint
-         FROM manufacturing_invoice_settlements WHERE invoice_id=$1",
+    let (balance, credits): (i64, i64) = sqlx::query_as(
+        "SELECT balance_cents,credits_cents FROM manufacturing_invoice_balances WHERE id=$1",
     )
     .bind(invoice)
     .fetch_one(&mut *tx)
     .await?;
     let available = match input.kind.as_str() {
         "credit" => total - credits,
-        _ => total - credits - payments,
+        _ => balance,
     };
     if input.amount_cents > available {
         return Err(CONFLICT);
@@ -286,22 +304,84 @@ async fn settle(
     Ok(StatusCode::NO_CONTENT)
 }
 
+async fn transfer(
+    State(db): State<PgPool>,
+    h: HeaderMap,
+    Path((assignment, target)): Path<(Uuid, Uuid)>,
+    Json(input): Json<CreditTransfer>,
+) -> Result<StatusCode> {
+    origin(&h)?;
+    let (mut tx, actor, _) = scope(&db, &h, Source::Staff).await?;
+    let note = note_text(&input.note, 1000, true)?;
+    if target == input.source_invoice || !(1..=100_000_000).contains(&input.amount_cents) {
+        return Err(bad());
+    }
+    let locked: Vec<(Uuid, Uuid, Uuid, String)> = sqlx::query_as(
+        "SELECT id,assignment_id,partner_id,state FROM manufacturing_partner_invoices
+         WHERE id IN ($1,$2) ORDER BY id FOR UPDATE",
+    )
+    .bind(input.source_invoice)
+    .bind(target)
+    .fetch_all(&mut *tx)
+    .await?;
+    let to = locked
+        .iter()
+        .find(|row| row.0 == target && row.1 == assignment)
+        .ok_or(MISSING)?;
+    let from = locked
+        .iter()
+        .find(|row| row.0 == input.source_invoice && row.2 == to.2)
+        .ok_or(MISSING)?;
+    let existing: Option<bool> = sqlx::query_scalar(
+        "SELECT partner_id=$2 AND source_invoice=$3 AND target_invoice=$4 AND amount_cents=$5 AND note=$6
+         FROM manufacturing_credit_transfers WHERE id=$1",
+    ).bind(input.id).bind(to.2).bind(from.0).bind(to.0).bind(input.amount_cents).bind(&note)
+        .fetch_optional(&mut *tx).await?;
+    if let Some(matches) = existing {
+        return if matches {
+            Ok(StatusCode::NO_CONTENT)
+        } else {
+            Err(CONFLICT)
+        };
+    }
+    if to.3 != "approved" || from.3 != "approved" {
+        return Err(CONFLICT);
+    }
+    let permitted:bool=sqlx::query_scalar(
+        "SELECT coalesce((SELECT balance_cents<= -$3::bigint FROM manufacturing_invoice_balances WHERE id=$1),false)
+            AND coalesce((SELECT balance_cents>=$3 FROM manufacturing_invoice_balances WHERE id=$2),false)",
+    ).bind(from.0).bind(to.0).bind(input.amount_cents).fetch_one(&mut *tx).await?;
+    if !permitted {
+        return Err(CONFLICT);
+    }
+    let inserted=sqlx::query(
+        "INSERT INTO manufacturing_credit_transfers(id,partner_id,source_invoice,target_invoice,amount_cents,note,actor)
+         VALUES($1,$2,$3,$4,$5,$6,$7) ON CONFLICT DO NOTHING",
+    ).bind(input.id).bind(to.2).bind(from.0).bind(to.0).bind(input.amount_cents).bind(note).bind(actor)
+        .execute(&mut *tx).await?;
+    if inserted.rows_affected() != 1 {
+        return Err(CONFLICT);
+    }
+    sqlx::query("INSERT INTO auth_audit_logs(user_id,event,details) VALUES($1,'manufacturing.credit.transfer',
+        jsonb_build_object('transfer',$2::uuid,'source_invoice',$3::uuid,'target_invoice',$4::uuid,'amount_cents',$5::bigint))")
+        .bind(actor).bind(input.id).bind(from.0).bind(to.0).bind(input.amount_cents).execute(&mut *tx).await?;
+    tx.commit().await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
 async fn finance_summary(tx: &mut Tx<'_>, partner: Uuid) -> Result<Response> {
     let raw: String = sqlx::query_scalar(
         "WITH entries AS (
-            SELECT i.id,i.assignment_id,i.reference,i.state,i.total_cents,i.created_at,
-                coalesce(sum(e.amount_cents) FILTER(WHERE e.kind='payment'),0) AS payments_cents,
-                coalesce(sum(e.amount_cents) FILTER(WHERE e.kind='credit'),0) AS credits_cents
-            FROM manufacturing_partner_invoices i
-            LEFT JOIN manufacturing_invoice_settlements e ON e.invoice_id=i.id
-            WHERE i.partner_id=$1 GROUP BY i.id
+            SELECT id,assignment_id,reference,state,total_cents,created_at,payments_cents,credits_cents,
+                applied_cents,transferred_cents,balance_cents
+            FROM manufacturing_invoice_balances WHERE partner_id=$1
         )
         SELECT jsonb_build_object(
             'approved_expense_cents',coalesce(sum(total_cents-credits_cents) FILTER(WHERE state='approved'),0),
-            'outstanding_cents',coalesce(sum(greatest(0,total_cents-payments_cents-credits_cents)) FILTER(WHERE state='approved'),0),
-            'credit_balance_cents',coalesce(sum(greatest(0,payments_cents+credits_cents-total_cents)),0),
+            'outstanding_cents',coalesce(sum(greatest(0,balance_cents)) FILTER(WHERE state='approved'),0),
+            'credit_balance_cents',coalesce(sum(greatest(0,-balance_cents)),0),
             'payments_cents',coalesce(sum(payments_cents),0),
-            'disputed_cents',coalesce(sum(greatest(0,total_cents-payments_cents-credits_cents)) FILTER(WHERE state='disputed'),0),
+            'disputed_cents',coalesce(sum(greatest(0,balance_cents)) FILTER(WHERE state='disputed'),0),
             'recent',(SELECT coalesce(jsonb_agg(to_jsonb(i) ORDER BY i.created_at DESC,i.id),'[]')
                 FROM (SELECT * FROM entries ORDER BY created_at DESC,id LIMIT 100) i)
         )::text FROM entries",
@@ -344,6 +424,10 @@ pub(super) fn routes() -> Router<PgPool> {
         .route(
             "/api/admin/manufacturing/assignments/{assignment}/invoices/{invoice}/settlements",
             post(settle),
+        )
+        .route(
+            "/api/admin/manufacturing/assignments/{assignment}/invoices/{invoice}/credit-transfers",
+            post(transfer),
         )
         .route(
             "/api/admin/manufacturing/partners/{partner}/finance",

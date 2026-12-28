@@ -545,6 +545,38 @@ async function portalSmoke(customer,operator,staff,partner,other,order,project,f
     assert.equal((await call('/api/manufacturing/partner/finance',{cookie:outsider.cookie})).result.payments_cents,0);
     assert.equal(JSON.stringify((await call('/api/orders/'+order,{cookie:customer.cookie})).result).includes(invoice.reference),false);
     console.log('Partner finance smoke passed for invoice isolation, disputes, concurrent settlements, credits and balances.');
+    const targetWork=sql("SELECT a.id FROM manufacturing_assignments a JOIN manufacturing_partner_offers f ON f.id=a.offer_id "
+        +"WHERE f.partner_id='"+partner+"' AND a.id<>'"+issued+"' AND a.state='completed' ORDER BY a.id LIMIT 1");
+    assert.ok(targetWork);
+    const targetInvoices=admin+'/assignments/'+targetWork+'/invoices';
+    const target={id:randomUUID(),reference:'CREDIT-TARGET-'+randomUUID(),note:'Fixture second assignment invoice',
+        charges:{manufacturing_cents:70,setup_cents:0,shipping_cents:0,rework_cents:0,cancellation_cents:0}};
+    await call(targetInvoices,{cookie:staff.cookie,method:'POST',body:target,status:204});
+    await call(targetInvoices+'/'+target.id+'/decision',{cookie:staff.cookie,method:'POST',status:204,
+        body:{state:'approved',note:'Verified target invoice'}});
+    const targetInfo=(await call(targetInvoices,{cookie:staff.cookie})).result;
+    assert.equal(targetInfo.credit_sources.find(row=>row.id===invoice.id).available_cents,25);
+    const creditUrl=targetInvoices+'/'+target.id+'/credit-transfers';
+    const posting={id:randomUUID(),source_invoice:invoice.id,amount_cents:20,note:'Apply verified partner credit'};
+    await call(creditUrl,{cookie:operator.cookie,method:'POST',status:401,body:posting});
+    await call(creditUrl,{cookie:staff.cookie,method:'POST',status:404,body:{...posting,source_invoice:randomUUID()}});
+    const sendCredit=body=>fetch(new URL(creditUrl,app),{method:'POST',headers,body:JSON.stringify(body)});
+    const duplicate={...posting,id:randomUUID()};
+    const attempts=await Promise.all([sendCredit(posting),sendCredit(duplicate)]);
+    assert.deepEqual(attempts.map(response=>response.status).sort(),[204,409]);
+    await call(creditUrl,{cookie:staff.cookie,method:'POST',status:204,body:attempts[0].ok?posting:duplicate});
+    await call(creditUrl,{cookie:staff.cookie,method:'POST',status:409,body:{...posting,id:randomUUID(),amount_cents:6}});
+    await call(creditUrl,{cookie:staff.cookie,method:'POST',status:204,body:{...posting,id:randomUUID(),amount_cents:5}});
+    const sourceAfter=(await ledger()).result.invoices.find(row=>row.id===invoice.id);
+    assert.deepEqual([sourceAfter.balance_cents,sourceAfter.credits_cents,sourceAfter.transferred_cents],[0,55,25]);
+    const targetAfter=(await call(targetInvoices,{cookie:staff.cookie})).result.invoices.find(row=>row.id===target.id);
+    assert.deepEqual([targetAfter.balance_cents,targetAfter.payments_cents,targetAfter.applied_cents],[45,0,25]);
+    await call(targetInvoices+'/'+target.id+'/settlements',{cookie:staff.cookie,method:'POST',status:409,
+        body:{...entry,id:randomUUID(),amount_cents:46}});
+    const combined=(await call('/api/manufacturing/partner/finance',{cookie:operator.cookie})).result;
+    assert.deepEqual([combined.approved_expense_cents,combined.payments_cents,combined.outstanding_cents,combined.credit_balance_cents],
+        [155,110,45,0]);
+    console.log('Partner credit transfer smoke passed for cross-assignment balances, concurrent caps, replay and exact expense accounting.');
     const partnerThread=portal+'/'+issued+'/messages';
     const staffThread=admin+'/assignments/'+issued+'/messages';
     const message=(path,account,body,status=204)=>call(path,{cookie:account.cookie,method:'POST',status,body});

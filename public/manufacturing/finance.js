@@ -70,7 +70,28 @@ export function invoiceLedger(base, staff) {
         return form;
     }
 
-    function invoiceRow(invoice){
+    function transferForm(invoice,sources){
+        const form=node('form');
+        const [sourceLabel,source]=input('Credit from invoice','select',{required:true});
+        source.replaceChildren(...sources.map(row=>new Option(row.reference+' · '+money(row.available_cents),row.id)));
+        const [sum,amount]=input('Apply credit (CAD cents)','number',{required:true,min:1,step:1});
+        const [remarks,note]=input('Partner-visible transfer note','textarea',{maxLength:1000});
+        const updateLimit=()=>{amount.max=Math.min(invoice.balance_cents,sources.find(row=>row.id===source.value).available_cents);};
+        updateLimit();
+        form.append(sourceLabel,sum,remarks,node('button','Apply partner credit'));
+        let id=crypto.randomUUID();
+        form.addEventListener('input',()=>{id=crypto.randomUUID();updateLimit();});
+        formAction(form,async()=>{
+            await api(base+'/'+invoice.id+'/credit-transfers',{method:'POST',body:{
+                id,source_invoice:source.value,amount_cents:Number(amount.value),note:note.value,
+            }});
+            await load();
+            show('Partner credit applied.');
+        });
+        return form;
+    }
+
+    function invoiceRow(invoice,creditSources){
         const row=node('section');
         row.append(node('h4',invoice.reference),node('p',states[invoice.state]+' · '+money(invoice.total_cents)));
         const charges=node('ul');
@@ -93,6 +114,12 @@ export function invoiceLedger(base, staff) {
             }
             row.append(entries);
         }
+        for(const transfer of invoice.transfers??[]){
+            const text=transfer.direction==='received'?'Credit received from ':'Credit applied to ';
+            row.append(node('p',text+transfer.reference+' · '+money(transfer.amount_cents)+(transfer.note?' · '+transfer.note:'')));
+        }
+        const sources=creditSources.filter(source=>source.id!==invoice.id);
+        if(staff&&invoice.state==='approved'&&invoice.balance_cents>0&&sources.length)row.append(transferForm(invoice,sources));
         if(staff&&invoice.state!=='rejected')row.append(decideForm(invoice));
         if(staff&&invoice.state==='approved'&&(invoice.balance_cents>0||invoice.credits_cents<invoice.total_cents)){
             row.append(settlementForm(invoice));
@@ -109,7 +136,7 @@ export function invoiceLedger(base, staff) {
             body.append(node('p','Estimated '+money(data.estimated_cents)+' · Approved expenses '+money(actual)));
         }
         if(!data.invoices.length)body.append(node('p','No partner invoices have been submitted.'));
-        body.append(...data.invoices.map(invoiceRow),submitForm());
+        body.append(...data.invoices.map(invoice=>invoiceRow(invoice,data.credit_sources??[])),submitForm());
     }
 
     details.addEventListener('toggle',()=>{
