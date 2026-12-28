@@ -150,7 +150,8 @@ async fn place(db: &PgPool, user: Uuid, id: Uuid, public: bool, input: Confirm) 
     let mut tx = db.begin().await?;
     cart::lock_account(&mut tx, user).await?;
     let prior:Option<(Uuid,Option<Uuid>)>=sqlx::query_as("SELECT o.id,CASE WHEN $3 THEN s.listing_id WHEN s.listing_id IS NULL THEN s.version_id END FROM commerce_orders o
-        LEFT JOIN studio_digital_sales s ON s.order_id=o.id WHERE o.user_id=$1 AND o.checkout_key=$2")
+        LEFT JOIN studio_digital_sales s ON s.order_id=o.id AND o.delivery_method='studio_digital'
+        WHERE o.user_id=$1 AND o.checkout_key=$2")
         .bind(user).bind(input.key).bind(public).fetch_optional(&mut *tx).await?;
     if let Some((order, source)) = prior {
         return if source == Some(id) {
@@ -166,7 +167,7 @@ async fn place(db: &PgPool, user: Uuid, id: Uuid, public: bool, input: Confirm) 
     let version = review.offer.version_id;
     let prior:Option<Uuid>=sqlx::query_scalar("SELECT o.id FROM studio_digital_sales s JOIN commerce_orders o ON o.id=s.order_id
         WHERE o.user_id=$1 AND s.version_id=$2 AND s.artifact_id=$3 AND s.license=$4
-          AND (o.status='awaiting_payment' OR (o.status='paid' AND s.expires_at>now() AND s.revoked_at IS NULL AND s.downloads<s.max_downloads))
+          AND (o.status='awaiting_payment' OR (o.status IN ('paid','fulfilled') AND s.expires_at>now() AND s.revoked_at IS NULL AND s.downloads<s.max_downloads))
         ORDER BY o.created_at DESC LIMIT 1")
         .bind(user).bind(version).bind(review.offer.artifact_id).bind(&review.offer.license)
         .fetch_optional(&mut *tx).await?;
@@ -181,14 +182,15 @@ async fn place(db: &PgPool, user: Uuid, id: Uuid, public: bool, input: Confirm) 
         VALUES($1,$2,$3,'bank_transfer','studio_digital','CAD',$4,$5,$6,1,$7,'',$8,now()+make_interval(hours=>$9))")
         .bind(order).bind(user).bind(input.key).bind(subtotal).bind(review.tax_cents).bind(review.total_cents)
         .bind(review.tax_basis_points).bind(&review.instructions).bind(review.hold_hours).execute(&mut *tx).await?;
-    sqlx::query("INSERT INTO studio_digital_sales(order_id,version_id,artifact_id,license,max_downloads,entitlement_days,billing_snapshot,license_terms,listing_id)
-        VALUES($1,$2,$3,$4,$5,$6,$7::jsonb,$8,$9)")
-        .bind(order).bind(version).bind(o.artifact_id).bind(&o.license).bind(o.max_downloads).bind(o.entitlement_days)
-        .bind(encode(&review.billing)?).bind(&o.license_terms).bind(o.listing_id).execute(&mut *tx).await?;
+    let line = Uuid::new_v4();
     sqlx::query("INSERT INTO commerce_order_lines(id,order_id,studio_version_id,origin,quantity,unit_cents,stock_reserved,specification)
-        VALUES($1,$2,$3,'studio_digital',1,$4,false,$5::jsonb)").bind(Uuid::new_v4()).bind(order).bind(version)
+        VALUES($1,$2,$3,'studio_digital',1,$4,false,$5::jsonb)").bind(line).bind(order).bind(version)
         .bind(subtotal).bind(encode(&json!({"name":format!("Digital model — {}",o.title),"license":o.license,
             "max_downloads":o.max_downloads,"entitlement_days":o.entitlement_days}))?).execute(&mut *tx).await?;
+    sqlx::query("INSERT INTO studio_digital_sales(order_id,version_id,artifact_id,license,max_downloads,entitlement_days,billing_snapshot,license_terms,listing_id,order_line_id)
+        VALUES($1,$2,$3,$4,$5,$6,$7::jsonb,$8,$9,$10)")
+        .bind(order).bind(version).bind(o.artifact_id).bind(&o.license).bind(o.max_downloads).bind(o.entitlement_days)
+        .bind(encode(&review.billing)?).bind(&o.license_terms).bind(o.listing_id).bind(line).execute(&mut *tx).await?;
     promotions::record_redemption(&mut tx, user, order, review.promotion.as_ref()).await?;
     if review.total_cents == 0 {
         orders::set_status(&mut tx, order, "paid", Some(user)).await?;
@@ -224,7 +226,7 @@ pub(in crate::auth) async fn hold_for_refund(
 ) -> Result<()> {
     let total: Option<i64> = sqlx::query_scalar(
         "SELECT o.total_cents FROM commerce_orders o
-        JOIN studio_digital_sales d ON d.order_id=o.id WHERE o.id=$1",
+        WHERE o.id=$1 AND EXISTS(SELECT 1 FROM studio_digital_sales d WHERE d.order_id=o.id)",
     )
     .bind(order)
     .fetch_optional(&mut **tx)
@@ -255,20 +257,31 @@ pub(in crate::auth) async fn release_refund_hold(tx: &mut Tx<'_>, order: Uuid) -
 async fn listing(State(db): State<PgPool>, h: HeaderMap) -> Result<Response> {
     let user = owner(&db, &h).await?;
     let raw:String=sqlx::query_scalar("SELECT coalesce(jsonb_agg(to_jsonb(d) ORDER BY created_at DESC),'[]')::text FROM (
-        SELECT o.id,o.created_at,o.status,s.license,s.license_terms,s.max_downloads,s.downloads,s.expires_at,
+        SELECT o.id,s.order_line_id,o.created_at,o.status,s.license,s.license_terms,s.max_downloads,s.downloads,s.expires_at,
           s.revoked_at IS NOT NULL AS revoked,coalesce(line.specification->>'name',f.name) AS name
         FROM studio_digital_sales s JOIN commerce_orders o ON o.id=s.order_id
-        JOIN studio_files f ON f.id=s.artifact_id JOIN commerce_order_lines line ON line.order_id=o.id AND line.origin='studio_digital' WHERE o.user_id=$1 ORDER BY o.created_at DESC LIMIT 100
+        JOIN studio_files f ON f.id=s.artifact_id JOIN commerce_order_lines line ON line.id=s.order_line_id
+        WHERE o.user_id=$1 ORDER BY o.created_at DESC,s.order_line_id LIMIT 100
         ) d").bind(user).fetch_one(&db).await?;
     Ok(private(parse(&raw)?))
 }
 
-async fn consume(db: &PgPool, user: Uuid, order: Uuid) -> Result<files::File> {
+async fn consume(db: &PgPool, user: Uuid, id: Uuid, by_line: bool) -> Result<files::File> {
     let mut tx = db.begin().await?;
-    let file:Uuid=sqlx::query_scalar("UPDATE studio_digital_sales s SET downloads=downloads+1
-        WHERE s.order_id=$1 AND s.expires_at>now() AND s.revoked_at IS NULL AND s.downloads<s.max_downloads
-          AND EXISTS(SELECT 1 FROM commerce_orders o WHERE o.id=s.order_id AND o.user_id=$2 AND o.status='paid')
-        RETURNING artifact_id").bind(order).bind(user).fetch_optional(&mut *tx).await?.ok_or(MISSING)?;
+    let file: Uuid = sqlx::query_scalar(
+        "UPDATE studio_digital_sales s SET downloads=downloads+1
+        WHERE (CASE WHEN $3 THEN s.order_line_id=$1 ELSE s.order_id=$1 END)
+          AND s.expires_at>now() AND s.revoked_at IS NULL AND s.downloads<s.max_downloads
+          AND EXISTS(SELECT 1 FROM commerce_orders o WHERE o.id=s.order_id AND o.user_id=$2
+              AND o.status IN ('paid','fulfilled') AND ($3 OR o.delivery_method='studio_digital'))
+        RETURNING artifact_id",
+    )
+    .bind(id)
+    .bind(user)
+    .bind(by_line)
+    .fetch_optional(&mut *tx)
+    .await?
+    .ok_or(MISSING)?;
     let f = sqlx::query_as(
         "SELECT name,mime,contents FROM studio_files WHERE id=$1 AND kind='digital_deliverable'",
     )
@@ -283,11 +296,12 @@ async fn consume(db: &PgPool, user: Uuid, order: Uuid) -> Result<files::File> {
 async fn download(
     State(db): State<PgPool>,
     h: HeaderMap,
-    Path(order): Path<Uuid>,
+    Path(id): Path<Uuid>,
+    Extension(by_line): Extension<bool>,
 ) -> Result<Response> {
     origin(&h)?;
     let user = owner(&db, &h).await?;
-    let file = consume(&db, user, order).await?;
+    let file = consume(&db, user, id, by_line).await?;
     Ok((
         [
             ("cache-control", "private, no-store"),
@@ -382,7 +396,14 @@ pub(super) fn routes() -> Router<PgPool> {
             get(preview).post(confirm).layer(Extension(true)),
         )
         .route("/api/studio/digital/downloads", get(listing))
-        .route("/api/studio/digital/downloads/{order}", post(download))
+        .route(
+            "/api/studio/digital/downloads/{order}",
+            post(download).layer(Extension(false)),
+        )
+        .route(
+            "/api/studio/digital/downloads/lines/{id}",
+            post(download).layer(Extension(true)),
+        )
         .route(
             "/api/admin/studio/versions/{id}/digital-deliverable",
             put(upload).layer(DefaultBodyLimit::max(files::MAX_MODEL)),

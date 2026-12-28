@@ -9,8 +9,8 @@ const billing = $('billing');
 const root = '/api/studio/digital/downloads';
 let attempt;
 
-async function saveDownload(order){
-    const response=await fetch(root+'/'+order,{method:'POST',cache:'no-store'});
+async function saveDownload(line){
+    const response=await fetch(root+'/lines/'+line,{method:'POST',cache:'no-store'});
     if(!response.ok)throw new Error((await response.json().catch(()=>({}))).error??'This download is unavailable.');
     const url=URL.createObjectURL(await response.blob());
     try{
@@ -35,12 +35,13 @@ async function loadDownloads(){
     }
     for(const row of rows){
         const card=node('section');
-        const available=row.status==='paid'&&!row.revoked&&new Date(row.expires_at)>new Date()&&row.downloads<row.max_downloads;
+        const paid=['paid','fulfilled'].includes(row.status);
+        const available=paid&&!row.revoked&&new Date(row.expires_at)>new Date()&&row.downloads<row.max_downloads;
         card.append(node('h2',row.name),node('p',row.license+' license · '+row.downloads+' of '+row.max_downloads+' downloads used'));
         if(row.license_terms)card.append(node('p',row.license_terms));
         if(row.expires_at)card.append(node('p','Expires '+new Date(row.expires_at).toLocaleDateString()));
-        if(available)card.append(button('Download licensed file',()=>saveDownload(row.id)));
-        else card.append(node('p',row.revoked?'Access suspended':row.status==='paid'?'Download entitlement exhausted or expired':row.status.replaceAll('_',' ')));
+        if(available)card.append(button('Download licensed file',()=>saveDownload(row.order_line_id)));
+        else card.append(node('p',row.revoked?'Access suspended':paid?'Download entitlement exhausted or expired':row.status.replaceAll('_',' ')));
         card.append(link('View order','/shop/?order='+row.id));
         container.append(card);
     }

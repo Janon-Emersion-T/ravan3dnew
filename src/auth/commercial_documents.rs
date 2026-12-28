@@ -329,7 +329,8 @@ async fn issue(
             coalesce(o.delivery_snapshot->'billing_address',o.design_snapshot->'billing',p.billing_snapshot,d.billing_snapshot) AS billing
          FROM commerce_orders o JOIN users u ON u.id=o.user_id
          LEFT JOIN studio_credit_purchases p ON p.order_id=o.id
-         LEFT JOIN studio_digital_sales d ON d.order_id=o.id
+         LEFT JOIN LATERAL (SELECT billing_snapshot FROM studio_digital_sales WHERE order_id=o.id
+             ORDER BY order_line_id LIMIT 1) d ON true
          WHERE o.id=$1 AND o.user_id=$2 FOR UPDATE OF o",
     )
     .bind(order).bind(user).fetch_optional(&mut *tx).await?.ok_or_else(unavailable)?;

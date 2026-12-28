@@ -1736,11 +1736,16 @@ async function studioServiceSales(customer,stranger,staff,request,project,versio
     assert.equal(digitalReview.quote.offer.license_terms,'Fixture personal-use license.');
     const digitalOrder=(await call(digital,{cookie,method:'POST',body:{key:randomUUID(),billing,quote_version:digitalReview.quote_version}})).result.id;
     const download='/api/studio/digital/downloads/'+digitalOrder;
+    const sale=(await call('/api/studio/digital/downloads',{cookie})).result.find(row=>row.id===digitalOrder);
+    assert.ok(sale.order_line_id);
+    const lineDownload='/api/studio/digital/downloads/lines/'+sale.order_line_id;
     await call(download,{cookie,method:'POST',status:404,body:{}});
+    await call(lineDownload,{cookie,method:'POST',status:404});
     await call('/api/admin/orders/'+digitalOrder,{cookie:admin,method:'POST',status:204,body:'confirm_payment'});
     await call(download,{cookie:stranger.cookie,method:'POST',status:404,body:{}});
-    const fetchDownload=()=>fetch(new URL(download,app),{method:'POST',headers:{Origin:app.origin,Cookie:cookie}});
-    const responses=await Promise.all([fetchDownload(),fetchDownload()]);
+    await call(lineDownload,{cookie:stranger.cookie,method:'POST',status:404});
+    const fetchDownload=path=>fetch(new URL(path,app),{method:'POST',headers:{Origin:app.origin,Cookie:cookie}});
+    const responses=await Promise.all([fetchDownload(download),fetchDownload(lineDownload)]);
     assert.deepEqual(responses.map(r=>r.status).sort(),[200,404]);
     const delivered=responses.find(r=>r.ok);
     assert.deepEqual(Buffer.from(await delivered.arrayBuffer()),content);
