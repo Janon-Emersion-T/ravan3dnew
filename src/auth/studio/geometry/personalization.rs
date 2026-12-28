@@ -87,18 +87,6 @@ fn glyph(c: u8) -> Option<[u8; 7]> {
     })
 }
 
-fn bounds(mesh: &Triangles) -> (Point, Point) {
-    let mut low = [f64::INFINITY; 3];
-    let mut high = [f64::NEG_INFINITY; 3];
-    for p in mesh.iter().flatten() {
-        for axis in 0..3 {
-            low[axis] = low[axis].min(p[axis]);
-            high[axis] = high[axis].max(p[axis]);
-        }
-    }
-    (low, high)
-}
-
 fn rectangular_solid(mesh: &Triangles) -> Result<(Point, Point, f64)> {
     let (low, high) = bounds(mesh);
     let model = analyse(mesh, "mm")?;

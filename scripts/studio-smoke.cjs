@@ -198,6 +198,13 @@ async function chromium(customer, staff, project, partner, manufacturingOrder, o
         })()`);
         await waitFor("document.getElementById('model-status')?.textContent.startsWith('Printable logo geometry preview') && document.querySelector('#viewer canvas')");
         await waitFor('document.documentElement.scrollWidth <= 390');
+        await evaluate(`(()=>{
+            const panel=document.querySelector('[data-position-version="${reliefProject.version}"]');
+            panel.open=true;
+            panel.querySelector('select').value='build_plate';
+            panel.querySelector('form').requestSubmit();
+        })()`);
+        await waitFor("document.getElementById('studio-status')?.textContent==='Positioned version awaiting review.'");
         await cdp('Emulation.clearDeviceMetricsOverride');
         await cdp('Page.navigate', { url: app.origin + '/studio/?project=' + project });
         await waitFor("document.getElementById('project-title')?.textContent === 'Desk tray smoke'");
@@ -1935,6 +1942,16 @@ async function printablePersonalization(customer,stranger,staff){
     await call(path+'/files/'+reference_id,{cookie,method:'DELETE',status:409});
     const requests=(await call(path,{cookie})).result.requests;
     assert.ok(requests.some(request=>request.version_id===scaled && request.professional_reference_id===reference_id && request.professional_instructions==='Place a logo on the curved attachment.'));
+    const current=(await call(path,{cookie})).result;
+    const positionEndpoint=path+'/versions/'+scaled+'/position';
+    const positionBody={revision:current.revision,placement:'translate',x_mm:5,y_mm:2,z_mm:-10};
+    await call(positionEndpoint,{cookie:stranger.cookie,method:'POST',body:positionBody,status:404});
+    const position=(await call(positionEndpoint,{cookie,method:'POST',body:positionBody})).result.version;
+    await call(positionEndpoint,{cookie,method:'POST',body:positionBody,status:409});
+    const moved=(await call(path,{cookie})).result.versions.find(version=>version.id===position);
+    assert.equal(moved.parent_id,scaled);
+    assert.deepEqual(moved.geometry.dimensions,[60,8,35]);
+    assert.equal(moved.review,null);
     console.log('Printable text and logos passed for private geometry previews, physical dimensions, revision conflicts and review gating.');
     return {project,version:scaled};
 }

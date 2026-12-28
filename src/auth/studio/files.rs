@@ -628,6 +628,31 @@ async fn personalize_logo(
 }
 
 #[derive(Deserialize)]
+struct PositionModel {
+    revision: i64,
+    #[serde(flatten)]
+    placement: geometry::Placement,
+}
+
+async fn position_model(
+    State(db): State<PgPool>,
+    h: HeaderMap,
+    Path(source): Path<(Uuid, Uuid)>,
+    Json(input): Json<PositionModel>,
+) -> Result<Response> {
+    derive_geometry(
+        db,
+        h,
+        source,
+        input.revision,
+        "Positioned model.glb",
+        false,
+        move |contents, units| geometry::position_glb(contents, input.placement, units),
+    )
+    .await
+}
+
+#[derive(Deserialize)]
 struct Scale {
     width_mm: i32,
     height_mm: i32,
@@ -770,6 +795,10 @@ pub(super) fn routes() -> Router<PgPool> {
         .route(
             "/api/studio/projects/{project}/versions/{id}/orient",
             post(orient),
+        )
+        .route(
+            "/api/studio/projects/{project}/versions/{id}/position",
+            post(position_model),
         )
         .route(
             "/api/studio/projects/{project}/versions/{id}/personalize",

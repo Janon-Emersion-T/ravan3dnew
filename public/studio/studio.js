@@ -326,6 +326,36 @@ function orientationForm(project,version){
     return panel;
 }
 
+function positioningForm(project, version){
+    const panel=node('details');
+    panel.dataset.positionVersion=version.id;
+    panel.append(node('summary','Position this model'));
+    const form=node('form');
+    const [placementLabel,placement]=input('Placement','select');
+    placement.replaceChildren(new Option('Centre at the origin','center'),
+        new Option('Centre on the build plate','build_plate'),new Option('Move by millimetres','translate'));
+    const offsets=node('fieldset');
+    const fields=['X','Y','Z'].map(axis=>{
+        const [label,field]=input(axis+' offset (mm)','number',{min:-10000,max:10000,step:0.01,value:0,required:true});
+        offsets.append(label);
+        return field;
+    });
+    offsets.hidden=true;
+    placement.onchange=()=>{offsets.hidden=placement.value!=='translate';};
+    form.append(placementLabel,offsets,node('button','Save positioned version'));
+    formAction(form,async()=>{
+        if(editDirty)throw new Error('Save the project specification before positioning this model.');
+        const [x_mm,y_mm,z_mm]=fields.map(field=>Number(field.value));
+        const coordinates=placement.value==='translate'?{x_mm,y_mm,z_mm}:{};
+        await api(path(project.id,'/versions/'+version.id+'/position'),{method:'POST',
+            body:{revision:project.revision,placement:placement.value,...coordinates}});
+        await refresh();
+        show('Positioned version awaiting review.');
+    });
+    panel.append(form);
+    return panel;
+}
+
 function printableReliefForm(project, version, logo=false){
     const panel=node('details');
     if(logo)panel.dataset.printableLogoVersion=version.id;
@@ -520,6 +550,7 @@ function versions(project){
             const panel=processingForm(project,version);
             if(panel)entry.append(panel);
             entry.append(orientationForm(project,version));
+            if(version.geometry?.coordinate_units==='mm')entry.append(positioningForm(project,version));
             entry.append(printableReliefForm(project,version),printableReliefForm(project,version,true));
         }
         if(version.can_preview) entry.append(button('Preview',async()=>{

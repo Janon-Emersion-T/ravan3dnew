@@ -439,6 +439,18 @@ pub(super) fn transform(triangles: &mut Triangles, axes: [f64; 3]) {
     }
 }
 
+fn bounds(mesh: &Triangles) -> (Point, Point) {
+    let mut low = [f64::INFINITY; 3];
+    let mut high = [f64::NEG_INFINITY; 3];
+    for vertex in mesh.iter().flatten() {
+        for axis in 0..3 {
+            low[axis] = low[axis].min(vertex[axis]);
+            high[axis] = high[axis].max(vertex[axis]);
+        }
+    }
+    (low, high)
+}
+
 pub(in crate::auth) fn binary_stl_in_mm(glb: &[u8]) -> Result<Vec<u8>> {
     let triangles = read("model/gltf-binary", glb)?;
     let validated = analyse(&triangles, "mm")?;
@@ -481,10 +493,6 @@ pub(super) fn rotate_glb(
     if !(1..=3).contains(&turns) {
         return Err(INVALID);
     }
-    super::super::previews::validate_glb(bytes)?;
-    let source = gltf::Glb::from_slice(bytes).map_err(|_| INVALID)?;
-    let mut document: Value = serde_json::from_slice(&source.json).map_err(|_| INVALID)?;
-    let binary = source.bin.ok_or(INVALID)?.into_owned();
     let axis = match axis {
         Axis::X => 0,
         Axis::Y => 1,
@@ -498,6 +506,60 @@ pub(super) fn rotate_glb(
     quarter[next][last] = 1.;
     quarter[last][next] = -1.;
     let matrix = (0..turns).fold(IDENTITY, |current, _| multiply(current, quarter));
+    let transformed = transform_glb(bytes, matrix)?;
+    let geometry = analyse(&read("model/gltf-binary", &transformed)?, units)?;
+    Ok((transformed, geometry))
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "placement", rename_all = "snake_case")]
+pub(super) enum Placement {
+    Center,
+    BuildPlate,
+    Translate { x_mm: f64, y_mm: f64, z_mm: f64 },
+}
+
+pub(super) fn position_glb(
+    bytes: &[u8],
+    placement: Placement,
+    units: &str,
+) -> Result<(Vec<u8>, Geometry)> {
+    if units != "mm" {
+        return Err(Error(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "Set the model dimensions in millimetres before positioning it",
+        ));
+    }
+    let (low, high) = bounds(&read("model/gltf-binary", bytes)?);
+    let middle: Point = std::array::from_fn(|axis| -(high[axis] + low[axis]) * 0.5);
+    let offset = match placement {
+        Placement::Center => middle,
+        Placement::BuildPlate => [middle[0], -low[1], middle[2]],
+        Placement::Translate { x_mm, y_mm, z_mm } => [x_mm, y_mm, z_mm],
+    };
+    if offset.iter().any(|n| !(-10_000. ..=10_000.).contains(n)) {
+        return Err(bad());
+    }
+    let mut matrix = IDENTITY;
+    matrix[3][..3].copy_from_slice(&offset);
+    let transformed = transform_glb(bytes, matrix)?;
+    let mesh = read("model/gltf-binary", &transformed)?;
+    let (actual_low, actual_high) = bounds(&mesh);
+    if (0..3).any(|axis| {
+        (actual_low[axis] - low[axis] - offset[axis]).abs() > 1e-6
+            || (actual_high[axis] - high[axis] - offset[axis]).abs() > 1e-6
+    }) {
+        return Err(INVALID);
+    }
+    let geometry = analyse(&mesh, units)?;
+    Ok((transformed, geometry))
+}
+
+fn transform_glb(bytes: &[u8], matrix: Matrix) -> Result<Vec<u8>> {
+    super::super::previews::validate_glb(bytes)?;
+    let source = gltf::Glb::from_slice(bytes).map_err(|_| INVALID)?;
+    let mut document: Value = serde_json::from_slice(&source.json).map_err(|_| INVALID)?;
+    let binary = source.bin.ok_or(INVALID)?.into_owned();
     let matrix: Vec<_> = matrix.into_iter().flatten().collect();
 
     let scenes = document
@@ -530,9 +592,7 @@ pub(super) fn rotate_glb(
     for (index, scene) in scenes.iter_mut().enumerate() {
         scene["nodes"] = json!([first + index]);
     }
-    let transformed = pack_glb(&document, binary)?;
-    let geometry = analyse(&read("model/gltf-binary", &transformed)?, units)?;
-    Ok((transformed, geometry))
+    pack_glb(&document, binary)
 }
 
 pub(super) fn encode_glb(triangles: &Triangles) -> Result<Vec<u8>> {
@@ -636,6 +696,37 @@ mod tests {
             gltf::Glb::from_slice(&rotated).unwrap().bin
         );
         assert!(rotate_glb(&source, Axis::X, 0, "mm").is_err());
+    }
+
+    #[test]
+    fn position_preserves_mesh_buffers_and_sets_exact_bounds() {
+        let mesh = vec![[[10., 3., 20.], [30., 3., 20.], [10., 33., 60.]]];
+        let source = encode_glb(&mesh).unwrap();
+        for (placement, low, high) in [
+            (Placement::Center, [-10., -15., -20.], [10., 15., 20.]),
+            (Placement::BuildPlate, [-10., 0., -20.], [10., 30., 20.]),
+            (
+                Placement::Translate {
+                    x_mm: -3.,
+                    y_mm: 12.,
+                    z_mm: 0.5,
+                },
+                [7., 15., 20.5],
+                [27., 45., 60.5],
+            ),
+        ] {
+            let (positioned, geometry) = position_glb(&source, placement, "mm").unwrap();
+            assert_eq!(
+                bounds(&read("model/gltf-binary", &positioned).unwrap()),
+                (low, high)
+            );
+            assert_eq!(geometry.dimensions, [20., 30., 40.]);
+            assert_eq!(
+                gltf::Glb::from_slice(&source).unwrap().bin,
+                gltf::Glb::from_slice(&positioned).unwrap().bin
+            );
+        }
+        assert!(position_glb(&source, Placement::Center, "model units").is_err());
     }
 
     #[test]
