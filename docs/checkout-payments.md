@@ -8,6 +8,8 @@ Order details expose a stable `id` for each purchased line. Quoted lines also ex
 
 When reviewing delivery for an approved quotation, customers with physical items in their cart can include those items in the same order. Checkout reviews all parcels and destination tax together, reserves finished stock in the order transaction and preserves the separate quote purchase. The combined checkout supports the cart promotion stack or the quotation promotion stack. Remove the saved cart codes before entering quotation codes. Cancelling an unpaid combined order releases reserved finished stock.
 
+Customers can save approved customization and manufacturing quotes and eligible digital licenses from their purchase reviews. These offers appear in the cart with individual review links and can be removed there. Saving an offer places no stock, payment, or promotion reservation. Checkout revalidates the offer and removes the saved entry in the order transaction when creating an order.
+
 ## Activate on isolated test data
 
 1. Set up a Stripe sandbox and a dedicated application database with test orders only.

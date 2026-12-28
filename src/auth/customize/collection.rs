@@ -179,6 +179,7 @@ pub(in crate::auth) async fn store_lines(
             .bind(Uuid::new_v4()).bind(order).bind(quote.product_id).bind(quote.variant_id)
             .bind(count as i32).bind(price).bind(line.to_string()).bind(purchase).execute(&mut **tx).await?;
     }
+    cart::remove_purchased(tx, order, "customization", id).await?;
     Ok(())
 }
 

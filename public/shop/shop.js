@@ -221,11 +221,38 @@ async function showCart(status) {
             row.append(heading, element('p', summary), form);
             container.append(row);
         }
+        const savedTypes = {
+            customization: ['Customization quotation', '/shop/delivery/?customization='],
+            manufacturing: ['Manufacturing quotation', '/shop/delivery/?manufacturing='],
+            public_digital: ['Public digital license', '/studio/digital/?listing='],
+            private_digital: ['Private digital license', '/studio/digital/?version='],
+        };
+        if (cart.saved_offers?.length) container.append(element('h2', 'Saved offers for individual checkout'));
+        for (const {kind, source_id: id} of cart.saved_offers ?? []) {
+            const [label, href] = savedTypes[kind];
+            const row = element('article');
+            const review = element('a', 'Review purchase');
+            review.href = href + encodeURIComponent(id);
+            const remove = element('button', 'Remove');
+            remove.type = 'button';
+            remove.addEventListener('click', async () => {
+                remove.disabled = true;
+                try {
+                    if (await cartRequest('/offers/' + kind + '/' + id, {saved:false})) await showCart('Cart updated.');
+                } catch (error) {
+                    message.textContent = error.message;
+                } finally {
+                    remove.disabled = false;
+                }
+            });
+            row.append(element('h2', label), review, remove);
+            container.append(row);
+        }
         $('cart').hidden = false;
         $('cart-subtotal').textContent = cart.items.length
             ? 'Subtotal for available items: ' + money.format(cart.subtotal_cents / 100)
             : '';
-        message.textContent = cart.items.length ? (status ?? '') : 'Your cart is empty.';
+        message.textContent = cart.items.length || cart.saved_offers?.length ? (status ?? '') : 'Your cart is empty.';
         document.dispatchEvent(new CustomEvent('cart:rendered', { detail: cart.items }));
     } catch (error) {
         message.textContent = error.message;

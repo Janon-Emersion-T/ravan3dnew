@@ -42,6 +42,10 @@ formAction(form, async () => {
         button('Place delivery order', async () => {
             const placed = await api(endpoint, { method: 'POST', body: order });
             location.assign('/shop/?order=' + placed.id);
+        }), button('Save quotation to cart', async () => {
+            const [kind, id] = source[0];
+            await api('/api/cart/offers/' + kind + '/' + encodeURIComponent(id), {method:'PUT', body:{saved:true}});
+            show('Quotation saved to your cart.');
         }));
 });
 load().catch(error => show(error.message, true));

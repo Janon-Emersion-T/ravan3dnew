@@ -9,7 +9,7 @@ use serde::Serialize;
 use sqlx::FromRow;
 
 #[derive(FromRow, Serialize)]
-struct Offer {
+pub(in crate::auth) struct Offer {
     title: String,
     artifact_id: Uuid,
     #[serde(skip)]
@@ -54,6 +54,22 @@ struct Confirm {
     quote_version: String,
 }
 
+pub(in crate::auth) async fn eligible_offer(
+    tx: &mut Tx<'_>,
+    user: Uuid,
+    id: Uuid,
+    public: bool,
+) -> Result<Offer> {
+    sqlx::query_as("SELECT coalesce(l.title,p.title) AS title,d.artifact_id,d.price_cents,d.license,d.license_terms,d.max_downloads,d.entitlement_days,
+        v.id AS version_id,d.price_floor_cents,d.membership_discount,l.id AS listing_id,l.revision AS listing_revision
+        FROM studio_versions v JOIN studio_projects p ON p.id=v.project_id
+        JOIN studio_digital_policies d ON d.version_id=v.id
+        LEFT JOIN studio_public_digital_catalog l ON l.version_id=v.id AND $3
+        WHERE (CASE WHEN $3::boolean THEN l.id=$1 ELSE v.id=$1 AND p.user_id=$2 END) AND p.state<>'deleted' AND d.enabled AND d.artifact_id IS NOT NULL AND btrim(d.license_terms)<>''
+          AND (SELECT decision FROM studio_reviews WHERE version_id=v.id ORDER BY id DESC LIMIT 1)='approved'
+        FOR SHARE OF p,d").bind(id).bind(user).bind(public).fetch_optional(&mut **tx).await?.ok_or(MISSING)
+}
+
 async fn quote(
     tx: &mut Tx<'_>,
     user: Uuid,
@@ -62,14 +78,7 @@ async fn quote(
     choice: Choose,
     reserve: bool,
 ) -> Result<Quote> {
-    let mut offer:Offer=sqlx::query_as("SELECT coalesce(l.title,p.title) AS title,d.artifact_id,d.price_cents,d.license,d.license_terms,d.max_downloads,d.entitlement_days,
-        v.id AS version_id,d.price_floor_cents,d.membership_discount,l.id AS listing_id,l.revision AS listing_revision
-        FROM studio_versions v JOIN studio_projects p ON p.id=v.project_id
-        JOIN studio_digital_policies d ON d.version_id=v.id
-        LEFT JOIN studio_public_digital_catalog l ON l.version_id=v.id AND $3
-        WHERE (CASE WHEN $3::boolean THEN l.id=$1 ELSE v.id=$1 AND p.user_id=$2 END) AND p.state<>'deleted' AND d.enabled AND d.artifact_id IS NOT NULL AND btrim(d.license_terms)<>''
-          AND (SELECT decision FROM studio_reviews WHERE version_id=v.id ORDER BY id DESC LIMIT 1)='approved'
-        FOR SHARE OF p,d").bind(id).bind(user).bind(public).fetch_optional(&mut **tx).await?.ok_or(MISSING)?;
+    let mut offer = eligible_offer(tx, user, id, public).await?;
     let billing = addresses::address(tx, user, choice.billing).await?;
     let tax_basis_points: i32 = sqlx::query_scalar(
         "SELECT basis_points FROM studio_service_tax_rules
@@ -192,6 +201,17 @@ async fn place(db: &PgPool, user: Uuid, id: Uuid, public: bool, input: Confirm) 
         .bind(order).bind(version).bind(o.artifact_id).bind(&o.license).bind(o.max_downloads).bind(o.entitlement_days)
         .bind(encode(&review.billing)?).bind(&o.license_terms).bind(o.listing_id).bind(line).execute(&mut *tx).await?;
     promotions::record_redemption(&mut tx, user, order, review.promotion.as_ref()).await?;
+    cart::remove_purchased(
+        &mut tx,
+        order,
+        if public {
+            "public_digital"
+        } else {
+            "private_digital"
+        },
+        id,
+    )
+    .await?;
     if review.total_cents == 0 {
         orders::set_status(&mut tx, order, "paid", Some(user)).await?;
     }

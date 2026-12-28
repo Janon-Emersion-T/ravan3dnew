@@ -79,6 +79,10 @@ formAction(form,async()=>{
         button('Accept license and place order',async()=>{
             const placed=await api(endpoint,{method:'POST',body:input});
             location.assign('/shop/?order='+placed.id);
+        }), button('Save license to cart',async()=>{
+            const kind=listing?'public_digital':'private_digital';
+            await api('/api/cart/offers/'+kind+'/'+encodeURIComponent(listing??version),{method:'PUT',body:{saved:true}});
+            show('License saved to your cart.');
         }));
 });
 load().catch(error=>show(error.message,true));

@@ -292,6 +292,7 @@ pub(in crate::auth) async fn store_line(
         "INSERT INTO commerce_order_lines(id,order_id,studio_version_id,origin,quantity,unit_cents,stock_reserved,specification,quote_purchase_id)
          VALUES($1,$2,$3,'studio_model',1,$4,false,$5::jsonb,$6)",
     ).bind(Uuid::new_v4()).bind(order).bind(price.model).bind(subtotal).bind(encode(&line)?).bind(purchase).execute(&mut **tx).await?;
+    cart::remove_purchased(tx, order, "manufacturing", id).await?;
     Ok(())
 }
 
