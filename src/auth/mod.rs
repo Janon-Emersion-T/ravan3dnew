@@ -13,6 +13,7 @@ mod management;
 mod manufacturing;
 mod membership;
 mod notifications;
+mod order_expenses;
 mod orders;
 mod payments;
 mod previews;
@@ -308,6 +309,7 @@ pub fn routes(db: PgPool) -> Router {
         .merge(previews::routes())
         .merge(studio::routes(db.clone()))
         .merge(orders::routes())
+        .merge(order_expenses::routes())
         .merge(financial_activity::routes())
         .merge(commercial_documents::routes())
         .merge(notifications::routes())

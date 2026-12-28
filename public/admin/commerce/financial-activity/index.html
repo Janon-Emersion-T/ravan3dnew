@@ -10,6 +10,7 @@
     <link rel="stylesheet" href="/admin/commerce/financial-activity/report.css">
     <script src="/auth/admin.js" defer></script>
     <script type="module" src="/admin/commerce/financial-activity/report.js"></script>
+    <script type="module" src="/admin/commerce/financial-activity/expenses.js"></script>
 </head>
 <body class="rv-catalog-admin">
     <aside><img src="/images/branding/logo.png" alt="Ravan3D">
@@ -26,7 +27,7 @@
                 <label>Through (UTC)<input name="end" type="date" required></label>
                 <label>Activity<select name="kind"><option value="">All activity</option><option value="sale">Sales</option>
                     <option value="refund">Refunds</option><option value="discount">Promotion discounts</option><option value="manufacturing_expense">Manufacturing expense</option>
-                    <option value="provider_expense">Provider expense</option></select></label>
+                    <option value="provider_expense">Provider expense</option><option value="order_expense">Order expense</option></select></label>
                 <label>Customer ID<input name="customer" type="text"></label>
                 <label>Partner ID<input name="partner" type="text"></label>
                 <button>Apply filters</button>
@@ -39,6 +40,10 @@
             <section><h2>Recorded activity</h2><div id="activity" class="financial-table"></div>
                 <button type="button" id="previous" disabled>Previous page</button>
                 <button type="button" id="next" disabled>Next page</button>
+            </section>
+            <section><h2>Order expenses</h2>
+                <form id="expense-order"><label>Order ID<input name="order" type="text" required></label><button>Open expenses</button></form>
+                <div id="expense-ledger"></div>
             </section>
         </main>
     </div>

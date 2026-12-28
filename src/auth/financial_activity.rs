@@ -29,7 +29,12 @@ impl Filters {
             || self.kind.as_deref().is_some_and(|kind| {
                 !matches!(
                     kind,
-                    "sale" | "refund" | "discount" | "manufacturing_expense" | "provider_expense"
+                    "sale"
+                        | "refund"
+                        | "discount"
+                        | "manufacturing_expense"
+                        | "provider_expense"
+                        | "order_expense"
                 )
             })
         {

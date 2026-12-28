@@ -817,6 +817,33 @@ async function documentSmoke(customer, stranger, staff, order) {
     const refund = report.entries.find(row => row.kind === 'refund' && row.reference === refundId);
     assert.deepEqual(sale.map(row => [row.stream,row.amount_micros,row.tax_micros]), [['customized','9440000','450000']]);
     assert.deepEqual([refund.amount_micros,refund.tax_micros], ['500000',null]);
+    const expenses = '/api/admin/commerce/orders/' + order + '/expenses';
+    const before = (await call(expenses, { cookie: staff.cookie })).result;
+    assert.deepEqual(before.totals, {});
+    const expense = { id: randomUUID(), kind: 'packaging', source_reference: 'Fixture packaging ' + randomUUID(),
+        effective_on: today, amount_cents: 125, note: 'Fixture invoice line' };
+    await call(expenses, { cookie: customer.cookie, method: 'POST', body: expense, status: 401 });
+    const send = (path, body) => fetch(new URL(path, app), { method: 'POST',
+        headers: { Origin: app.origin, Cookie: staff.cookie, 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+    const competing = { ...expense, id: randomUUID() };
+    const posted = await Promise.all([send(expenses, expense), send(expenses, competing)]);
+    assert.deepEqual(posted.map(response => response.status).sort(), [204,409]);
+    const winner = posted[0].ok ? expense : competing;
+    await call(expenses, { cookie: staff.cookie, method: 'POST', body: winner, status: 204 });
+    assert.deepEqual((await call(expenses, { cookie: staff.cookie })).result.totals, { packaging: '125' });
+    const reversal = expenses + '/' + winner.id + '/reverse';
+    const correction = { id: randomUUID(), effective_on: today, note: 'Fixture correction' };
+    const duplicate = { ...correction, id: randomUUID() };
+    const cancelled = await Promise.all([send(reversal, correction), send(reversal, duplicate)]);
+    assert.deepEqual(cancelled.map(response => response.status).sort(), [204,409]);
+    await call(reversal, { cookie: staff.cookie, method: 'POST', body: cancelled[0].ok ? correction : duplicate, status: 204 });
+    const after = (await call(expenses, { cookie: staff.cookie })).result;
+    assert.deepEqual(after.totals, {});
+    assert.deepEqual(after.entries.map(row=>row.amount_cents).sort((a,b)=>a-b),[-125,125]);
+    filters.set('kind','order_expense');
+    const expenseReport = (await call('/api/admin/commerce/financial-activity?' + filters, { cookie: staff.cookie })).result;
+    assert.deepEqual(expenseReport.summary.map(row => [row.stream,row.amount_micros,row.entries]), [['packaging','0',2]]);
+    console.log('Order expense smoke passed for authorization, concurrent deduplication, immutable reversal and report attribution.');
     console.log('Commercial PDF smoke passed for order and refund documents, issuance races, ownership and immutable downloads.');
 }
 

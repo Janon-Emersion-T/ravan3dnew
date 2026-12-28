@@ -61,7 +61,7 @@ This matrix tracks the numbered consolidated brief. A partially delivered sectio
 | 49. Manufacturing cost components | Incomplete | Approved quotes freeze estimated costs. Approved partner invoice charges and credit notes give staff an assignment-level actual expense comparison. Financial Activity attributes approval movements and credit notes to the originating order customer and supplier without duplicating settlements and transfers. Actual packaging and non-partner shipping attribution remain open. |
 | 50. Profitability formulas | Incomplete | The manufacturing pricing snapshot freezes estimated contribution and separates markup from margin. Actual contribution, additional service coverage and report attribution remain open. |
 | 51. Customer pricing transparency | Incomplete | Studio estimate visibility has total, basic and detailed settings. Per-customer component policy remains open. |
-| 52. Actual profitability | Incomplete | AI usage and collection revenue exist in the baseline. Actual profitability and cost allocation remain open. |
+| 52. Actual profitability | Incomplete | Financial Activity includes confirmed order and membership payments, successful refunds, manufacturer invoice movements, explicit provider costs and recorded order expenses. Staff can record packaging, shipping, processing, design and other expenses by source reference, with audited reversals. Missing category costs remain unknown. Cost allocation, zero-cost confirmation, refund tax attribution and complete contribution calculations remain open. |
 | 53. Complete professional design workflow | Incomplete | Professional intake, assignment, staff messages, private notes, revisions and quotes exist. Completion and approval extensions remain open. |
 | 54. Professional service configuration | Incomplete | Professional pricing terms and enablement exist. Additional service configuration remains open. |
 | 55. Configurable partner production workflows | Incomplete | Staff can require preparation, post-processing and packaging and control scoped partner updates. Rework, quality review and completion use recorded production transitions. Administrators can require a staff inspection decision per production cycle. Dispatch and delivery stages remain open. |
@@ -127,7 +127,7 @@ This matrix tracks the numbered consolidated brief. A partially delivered sectio
 
 ## Resume order
 
-- Extend Financial Activity with an append-only order cost ledger for actual packaging, shipping, processing and design costs. Reuse stable source references to prevent double attribution. Add expense allocations and contribution summaries that report unknown inputs explicitly, then build aging and operational reports over the existing ledgers.
+- Add explicit confirmed-zero and not-applicable cost states, line-level expense allocations, refund tax attribution and estimated and actual contribution summaries. Report unknown inputs explicitly. Use the scoped Financial Activity sources and immutable order expenses, then build payment aging and operational reports over existing ledgers.
 - Verify subscription refund initiation and event delivery externally when Stripe sandbox credentials and the webhook endpoint are configured.
 - Add other documented Tripo processing operations with validated outputs.
 - Verify the Stripe Tax journal and reversals against a configured external sandbox. External sandbox verification is independent of remaining application work.

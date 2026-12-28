@@ -7,7 +7,7 @@ form.elements.start.value = today.slice(0, 8) + '01';
 form.elements.end.value = today;
 form.elements.start.max = today;
 form.elements.end.max = today;
-const labels = { sale: 'Sale', refund: 'Refund', discount: 'Promotion discount', manufacturing_expense: 'Manufacturing expense', provider_expense: 'Provider expense',
+const labels = { sale: 'Sale', refund: 'Refund', discount: 'Promotion discount', manufacturing_expense: 'Manufacturing expense', provider_expense: 'Provider expense', order_expense: 'Order expense',
     catalog: 'Catalog', customized: 'Customized product', studio_manufacturing: 'Studio manufacturing', design: 'Professional design',
     digital: 'Digital product', credits: 'Generation credits', membership: 'Membership', mixed: 'Mixed order' };
 
