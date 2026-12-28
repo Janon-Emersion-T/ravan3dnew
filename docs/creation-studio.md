@@ -58,6 +58,8 @@ Smart UV unwraps an approved model with up to 80,000 triangles. Customers can ch
 
 A model version shows its source version. **Start a branch** creates a new current version using the selected model and its saved specification. The branch shares the private model file and goes through its own review before manufacturing or digital sale. Use **Compare models** to view any two versions you can preview and choose a baseline. The paired viewers frame each model independently and offer shared orientation controls. The comparison table gives actual stored dimensions, triangle counts, area, volume estimates and mesh checks. Measurements show their recorded units, with numeric differences available where the units match.
 
+**Rotate this model** applies a 90°, 180°, or 270° turn about the selected axis to an approved GLB. Studio saves a new version and updates the saved design dimensions for models measured in millimetres. Rotation preserves the mesh data and materials, uses no provider credits, and requires a new review.
+
 ## Allowances and recovery
 
 Authorized staff can configure paid credit packages and billing tax rules in **AI Control Center → Generation credit sales**. The bank transfer instructions come from the shared delivery policy. Customers choose a package and Canadian billing address, review its price and tax, then place a Studio credit order. An approved tax rule is required for the selected province. There are no default service tax rates. Stripe uses the existing isolated sandbox configuration.

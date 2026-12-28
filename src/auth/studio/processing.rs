@@ -175,14 +175,23 @@ const APPROVED_SOURCE: &str = "SELECT CASE WHEN $3 THEN f.contents ELSE ''::byte
     WHERE v.project_id=$1 AND v.id=$2 AND p.state='draft' AND f.mime='model/gltf-binary'
       AND (SELECT decision FROM studio_reviews WHERE version_id=v.id ORDER BY id DESC LIMIT 1)='approved'";
 
-pub(super) async fn approved(tx: &mut Tx<'_>, project: Uuid, model: &Model) -> Result<()> {
+pub(super) async fn approved_version(
+    tx: &mut Tx<'_>,
+    project: Uuid,
+    version: Uuid,
+) -> Result<Option<i64>> {
     let (_, triangles): (Vec<u8>, Option<i64>) = sqlx::query_as(APPROVED_SOURCE)
         .bind(project)
-        .bind(model.version)
+        .bind(version)
         .bind(false)
         .fetch_optional(&mut **tx)
         .await?
         .ok_or(MISSING)?;
+    Ok(triangles)
+}
+
+pub(super) async fn approved(tx: &mut Tx<'_>, project: Uuid, model: &Model) -> Result<()> {
+    let triangles = approved_version(tx, project, model.version).await?;
     if matches!(model.operation, Operation::SmartUv { .. })
         && !triangles.is_some_and(|count| (1..=80_000).contains(&count))
     {

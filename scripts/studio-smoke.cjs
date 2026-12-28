@@ -1580,6 +1580,26 @@ async function main() {
     await call(path+'/versions/'+saved,{cookie,method:'DELETE',status:204});
     await call(path+'/files/'+baseline.file_id,{cookie});
     console.log('Studio branching smoke passed for concurrent revisions, private access, shared geometry and independent review.');
+    const beforeRotation=(await call(path,{cookie})).result;
+    const orientUrl=path+'/versions/'+dimensioned.version+'/orient';
+    const orientBody={revision:beforeRotation.revision,axis:'x',quarter_turns:1};
+    await call(orientUrl,{cookie:stranger.cookie,method:'POST',status:404,body:orientBody});
+    await call(orientUrl,{cookie,method:'POST',status:400,body:{...orientBody,quarter_turns:0}});
+    const rotation=(await call(orientUrl,{cookie,method:'POST',body:orientBody})).result;
+    await call(orientUrl,{cookie,method:'POST',status:409,body:orientBody});
+    const afterRotation=(await call(path,{cookie})).result;
+    const oriented=afterRotation.versions.find(version=>version.id===rotation.version);
+    assert.equal(oriented.parent_id,dimensioned.version);
+    assert.equal(oriented.review,null);
+    assert.equal(oriented.can_preview,false);
+    assert.deepEqual(oriented.geometry.dimensions,[100,80,100]);
+    assert.equal(afterRotation.specification.height_mm,80);
+    await call(path+'/files/'+oriented.file_id,{cookie,status:404});
+    await call('/api/admin/studio/projects/'+created.id+'/versions/'+rotation.version+'/review',{
+        cookie:admin,method:'POST',status:204,body:{decision:'approved',note:'Reviewed rotated fixture.'},
+    });
+    await call(path+'/files/'+oriented.file_id,{cookie});
+    console.log('Studio rotation smoke passed for dimension changes, source lineage, stale revisions and review gating.');
     console.log('Studio HTTP smoke passed with local fixtures. Project ' + created.id);
 }
 main().catch(error => { console.error(error.message); process.exitCode = 1; });

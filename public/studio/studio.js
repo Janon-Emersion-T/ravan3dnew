@@ -298,6 +298,26 @@ function processingForm(project,version){
     return details;
 }
 
+function orientationForm(project,version){
+    const panel=node('details');
+    panel.append(node('summary','Rotate this model'));
+    const form=node('form');
+    const [axisLabel,axis]=input('Axis','select');
+    const [turnLabel,turn]=input('Rotation','select');
+    axis.replaceChildren(...['X','Y','Z'].map(name=>new Option(name,name.toLowerCase())));
+    turn.replaceChildren(...[90,180,270].map((degrees,index)=>new Option(degrees+'°',index+1)));
+    form.append(axisLabel,turnLabel,node('button','Create rotated version'));
+    formAction(form,async()=>{
+        if(editDirty)throw new Error('Save the specification before rotating this model.');
+        await api(path(project.id,'/versions/'+version.id+'/orient'),{method:'POST',
+            body:{revision:project.revision,axis:axis.value,quarter_turns:Number(turn.value)}});
+        await refresh();
+        show('Rotated version awaiting review.');
+    });
+    panel.append(form);
+    return panel;
+}
+
 function versionLabel(project,version){
     const number=project.versions.length-project.versions.indexOf(version);
     const suffix=version.id===project.active_version?' (current)':'';
@@ -396,6 +416,7 @@ function versions(project){
         if(version.review?.decision==='approved'&&project.state==='draft'){
             const panel=processingForm(project,version);
             if(panel)entry.append(panel);
+            entry.append(orientationForm(project,version));
         }
         if(version.can_preview) entry.append(button('Preview',async()=>{
             await preview(path(project.id,'/files/'+version.file_id),

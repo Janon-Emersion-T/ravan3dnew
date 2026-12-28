@@ -453,6 +453,77 @@ pub(in crate::auth) fn binary_stl_in_mm(glb: &[u8]) -> Result<Vec<u8>> {
     Ok(stl)
 }
 
+#[derive(Clone, Copy, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub(super) enum Axis {
+    X,
+    Y,
+    Z,
+}
+
+pub(super) fn rotate_glb(
+    bytes: &[u8],
+    axis: Axis,
+    turns: u8,
+    units: &str,
+) -> Result<(Vec<u8>, Geometry)> {
+    if !(1..=3).contains(&turns) {
+        return Err(INVALID);
+    }
+    super::super::previews::validate_glb(bytes)?;
+    let source = gltf::Glb::from_slice(bytes).map_err(|_| INVALID)?;
+    let mut document: Value = serde_json::from_slice(&source.json).map_err(|_| INVALID)?;
+    let binary = source.bin.ok_or(INVALID)?.into_owned();
+    let axis = match axis {
+        Axis::X => 0,
+        Axis::Y => 1,
+        Axis::Z => 2,
+    };
+    let next = (axis + 1) % 3;
+    let last = (axis + 2) % 3;
+    let mut quarter = IDENTITY;
+    quarter[next][next] = 0.;
+    quarter[last][last] = 0.;
+    quarter[next][last] = 1.;
+    quarter[last][next] = -1.;
+    let matrix = (0..turns).fold(IDENTITY, |current, _| multiply(current, quarter));
+    let matrix: Vec<_> = matrix.into_iter().flatten().collect();
+
+    let scenes = document
+        .get_mut("scenes")
+        .and_then(Value::as_array_mut)
+        .ok_or(INVALID)?;
+    if scenes.is_empty() || scenes.len() > 64 {
+        return Err(INVALID);
+    }
+    let roots = scenes
+        .iter_mut()
+        .map(|scene| {
+            let scene = scene.as_object_mut().ok_or(INVALID)?;
+            let children = scene.remove("nodes").unwrap_or_else(|| json!([]));
+            if !children.is_array() {
+                return Err(INVALID);
+            }
+            Ok(children)
+        })
+        .collect::<Result<Vec<_>>>()?;
+    let nodes = document
+        .get_mut("nodes")
+        .and_then(Value::as_array_mut)
+        .ok_or(INVALID)?;
+    let first = nodes.len();
+    for children in roots {
+        nodes.push(json!({"children":children,"matrix":matrix}));
+    }
+    let scenes = document["scenes"].as_array_mut().ok_or(INVALID)?;
+    for (index, scene) in scenes.iter_mut().enumerate() {
+        scene["nodes"] = json!([first + index]);
+    }
+    let transformed = pack_glb(&document, binary)?;
+    let geometry = analyse(&read("model/gltf-binary", &transformed)?, units)?;
+    Ok((transformed, geometry))
+}
+
 pub(super) fn encode_glb(triangles: &Triangles) -> Result<Vec<u8>> {
     let geometry = analyse(triangles, "model units")?;
     let mut binary = Vec::with_capacity(triangles.len() * 36);
@@ -517,6 +588,24 @@ mod tests {
         let open = analyse(&vec![[a, b, c]], "mm").unwrap();
         assert!(!open.closed_edges);
         assert_eq!(open.integrity.unwrap().boundary_edges, 3);
+    }
+
+    #[test]
+    fn rotation_reorients_geometry_without_rewriting_mesh_buffers() {
+        let mesh = vec![[[0., 0., 0.], [20., 0., 0.], [0., 30., 40.]]];
+        let source = encode_glb(&mesh).unwrap();
+        let (rotated, geometry) = rotate_glb(&source, Axis::X, 1, "mm").unwrap();
+        assert_eq!(geometry.dimensions, [20., 40., 30.]);
+        assert_eq!(geometry.coordinate_units, "mm");
+        assert_eq!(
+            read("model/gltf-binary", &rotated).unwrap(),
+            vec![[[0., 0., 0.], [20., 0., 0.], [0., -40., 30.]]]
+        );
+        assert_eq!(
+            gltf::Glb::from_slice(&source).unwrap().bin,
+            gltf::Glb::from_slice(&rotated).unwrap().bin
+        );
+        assert!(rotate_glb(&source, Axis::X, 0, "mm").is_err());
     }
 
     #[test]

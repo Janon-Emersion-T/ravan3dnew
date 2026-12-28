@@ -448,6 +448,97 @@ async fn branch(
 }
 
 #[derive(Deserialize)]
+struct Orientation {
+    revision: i64,
+    axis: geometry::Axis,
+    quarter_turns: u8,
+}
+
+async fn orient(
+    State(db): State<PgPool>,
+    h: HeaderMap,
+    Path((project, id)): Path<(Uuid, Uuid)>,
+    Json(input): Json<Orientation>,
+) -> Result<Response> {
+    origin(&h)?;
+    let user = owner(&db, &h).await?;
+    if !(1..=3).contains(&input.quarter_turns) {
+        return Err(bad());
+    }
+    static ROTATIONS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
+    let permit = ROTATIONS.try_acquire().map_err(|_| {
+        Error(
+            StatusCode::TOO_MANY_REQUESTS,
+            "Studio is processing other model rotations",
+        )
+    })?;
+    let (contents, units, saved, revision): (Vec<u8>, String, String, i64) = sqlx::query_as(
+        "SELECT f.contents,coalesce(v.geometry->>'coordinate_units','model units'),
+                coalesce(v.snapshot->'specification',v.snapshot)::text,p.revision
+         FROM studio_versions v
+         JOIN studio_files f ON f.id=v.file_id AND f.project_id=v.project_id
+         JOIN studio_projects p ON p.id=v.project_id
+         WHERE p.id=$1 AND p.user_id=$2 AND p.state='draft' AND v.id=$3
+           AND f.mime='model/gltf-binary'
+           AND (SELECT decision FROM studio_reviews WHERE version_id=v.id ORDER BY id DESC LIMIT 1)='approved'",
+    ).bind(project).bind(user).bind(id).fetch_optional(&db).await?.ok_or(MISSING)?;
+    if revision != input.revision {
+        return Err(CHANGED);
+    }
+    let (contents, geometry) = tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        geometry::rotate_glb(&contents, input.axis, input.quarter_turns, &units)
+    })
+    .await
+    .map_err(|_| UNAVAILABLE)??;
+    let mut tx = db.begin().await?;
+    cart::lock_account(&mut tx, user).await?;
+    let mut p = projects::lock(&mut tx, project, user).await?;
+    if p.revision != input.revision {
+        return Err(CHANGED);
+    }
+    processing::approved_version(&mut tx, project, id).await?;
+    let file = Uuid::new_v4();
+    store(
+        &mut tx,
+        project,
+        file,
+        "design",
+        File {
+            name: "Oriented model.glb".into(),
+            mime: "model/gltf-binary".into(),
+            contents,
+        },
+    )
+    .await?;
+    let mut spec = parse(&saved)?;
+    if geometry.coordinate_units == "mm" {
+        for (field, value) in ["width_mm", "height_mm", "depth_mm"]
+            .into_iter()
+            .zip(geometry.dimensions)
+        {
+            let mm = value.round();
+            if (1. ..=10_000.).contains(&mm) {
+                spec[field] = json!(mm as i32);
+            } else {
+                spec.as_object_mut().ok_or(INVALID)?.remove(field);
+            }
+        }
+    }
+    p.active_version = Some(id);
+    let oriented = version(&mut tx, &p, file, None, spec.clone(), &geometry).await?;
+    sqlx::query(
+        "UPDATE studio_projects SET specification=$2::jsonb,revision=revision+1 WHERE id=$1",
+    )
+    .bind(project)
+    .bind(encode(&spec)?)
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(private(json!({"version":oriented})))
+}
+
+#[derive(Deserialize)]
 struct Scale {
     width_mm: i32,
     height_mm: i32,
@@ -586,6 +677,10 @@ pub(super) fn routes() -> Router<PgPool> {
         .route(
             "/api/studio/projects/{project}/versions/{id}/branch",
             post(branch),
+        )
+        .route(
+            "/api/studio/projects/{project}/versions/{id}/orient",
+            post(orient),
         )
         .route(
             "/api/studio/projects/{project}/versions/{id}/resize",
