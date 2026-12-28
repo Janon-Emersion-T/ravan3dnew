@@ -92,7 +92,7 @@ const mesh = Buffer.from([
 ].join('\n'));
 
 
-async function chromium(customer, staff, project, partner, manufacturingOrder, operator, service, paidOrder, subscriber, deliverySources, stockItem, reliefProject) {
+async function chromium(customer, staff, project, partner, manufacturingOrder, operator, service, paidOrder, subscriber, deliverySources, stockItem, reliefProject, professional) {
     const debug = new URL(process.env.STUDIO_SMOKE_BROWSER);
     assert.equal(debug.hostname, '127.0.0.1');
     const opened=await fetch(new URL('/json/new?about:blank',debug),{method:'PUT'});
@@ -177,6 +177,20 @@ async function chromium(customer, staff, project, partner, manufacturingOrder, o
                 await waitFor('document.documentElement.scrollWidth <= 390');
                 await call('/api/cart/items/'+stockItem,{cookie:customer.cookie,method:'PUT',body:{quantity:0},status:204});
             }
+        }
+        await cdp('Emulation.clearDeviceMetricsOverride');
+        await cdp('Page.navigate',{url:app.origin+'/studio/?project='+project});
+        const designPanel='[data-professional-revisions="'+professional+'"]';
+        await waitFor(`document.querySelector(${JSON.stringify(designPanel)})`);
+        await evaluate(`document.querySelector(${JSON.stringify(designPanel)}).open=true`);
+        await waitFor(`document.querySelector(${JSON.stringify(designPanel)})?.textContent.includes('Final design complete.')`);
+        for(const [width,height,mobile] of [[1280,900,false],[820,1000,true],[390,844,true]]){
+            await cdp('Emulation.setDeviceMetricsOverride',{width,height,deviceScaleFactor:1,mobile});
+            await evaluate(`[...document.querySelector(${JSON.stringify(designPanel)}).querySelectorAll('button')]
+                .find(button=>button.textContent==='Compare with previous revision').click()`);
+            await waitFor(`document.getElementById('model-status')?.textContent==='Model comparison ready.' &&
+                document.querySelectorAll('#version-comparison canvas').length===2 &&
+                document.documentElement.scrollWidth<=${width}`);
         }
         await cdp('Emulation.clearDeviceMetricsOverride');
         await cdp('Page.navigate',{url:app.origin+'/studio/?project='+reliefProject.project});
@@ -2630,7 +2644,7 @@ async function main() {
         await call('/api/admin/customization/requests/'+customer.id+'/'+browserQuote,{cookie:admin,method:'POST',status:204,
             body:{quoted_cents:10000,note:'Fixture saved offer',validity_days:14}});
         await chromium(customer, staff, created.id, partner, manufacturingOrder, portalRun?.operator, request.id, customOrder.id, stranger,
-            [{customization:browserQuote},{manufacturing:shippingQuote.id}],stockItem,reliefProject);
+            [{customization:browserQuote},{manufacturing:shippingQuote.id}],stockItem,reliefProject,professional.id);
     }
     if(portalRun)await quotedReassignmentSmoke(customer,staff,portalRun,order.id,otherPartner);
     const beforeBranch=(await call(path,{cookie})).result;
