@@ -18,6 +18,34 @@ pub(super) enum Quotation {
 }
 
 impl Quotation {
+    pub(super) async fn promotion(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        user: Uuid,
+        code: Option<&str>,
+        reserve: bool,
+    ) -> Result<Option<promotions::Applied>> {
+        match self {
+            Self::Customization(_, quote) => {
+                promotions::review_service_price(
+                    tx,
+                    user,
+                    promotions::Service::Customized,
+                    code,
+                    promotions::ServicePrice {
+                        subtotal: quote.quoted_cents,
+                        floor: quote.quote_floor_cents,
+                        membership_discount: false,
+                    },
+                    reserve,
+                )
+                .await
+            }
+            Self::Studio(_, quote) => {
+                services::collection_promotion(tx, user, quote, code, reserve).await
+            }
+        }
+    }
     pub(super) fn terms(&self) -> Result<(i64, Value)> {
         match self {
             Self::Customization(id, q) => {
@@ -142,26 +170,7 @@ impl Lines {
         let code = selection.promo_code.as_deref();
         let (mut amount, source) = quoted.source.terms()?;
         let mut parcels = vec![quoted.source.parcel()?];
-        let mut promotion = match &quoted.source {
-            Quotation::Customization(_, q) => {
-                promotions::review_service_price(
-                    tx,
-                    user,
-                    promotions::Service::Customized,
-                    code,
-                    promotions::ServicePrice {
-                        subtotal: q.quoted_cents,
-                        floor: q.quote_floor_cents,
-                        membership_discount: false,
-                    },
-                    reserve,
-                )
-                .await?
-            }
-            Quotation::Studio(_, q) => {
-                services::collection_promotion(tx, user, q, code, reserve).await?
-            }
-        };
+        let mut promotion = quoted.source.promotion(tx, user, code, reserve).await?;
         if let Some(items) = &quoted.cart {
             amount = checked(i128::from(amount) + i128::from(checkout::subtotal(items)?))?;
             parcels.extend(cart_parcels(items)?);

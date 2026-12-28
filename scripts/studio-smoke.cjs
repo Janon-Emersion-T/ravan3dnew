@@ -1722,12 +1722,12 @@ async function studioServiceSales(customer,stranger,staff,request,project,versio
     const digital='/api/studio/versions/'+version+'/digital';
     await call(digital+'?billing='+billing,{cookie:stranger.cookie,status:404});
     const publication=op+'/publication';
-    const listing={title:'Public fixture',description:'Digital fixture',revision:0,rights_confirmed:true,published:true};
+    const listing={title:'Public fixture '+randomUUID(),description:'Digital fixture',revision:0,rights_confirmed:true,published:true};
     await call(publication,{cookie,method:'POST',body:listing,status:401});
     await call(publication,{cookie:admin,method:'POST',body:{...listing,rights_confirmed:false},status:400});
     const published=(await call(publication,{cookie:admin,method:'POST',body:listing})).result;
     await call(publication,{cookie:admin,method:'POST',body:listing,status:409});
-    const catalog=(await call('/api/catalog/digital?license=personal&q=fixture')).result;
+    const catalog=(await call('/api/catalog/digital?'+new URLSearchParams({license:'personal',q:listing.title}))).result;
     assert.deepEqual(catalog.items.map(item=>item.id),[published.id]);
     for (const id of [project,version,artifactId,customer.id]) assert.ok(!JSON.stringify(catalog).includes(id));
     const publicSale='/api/studio/digital/listings/'+published.id;
@@ -1754,18 +1754,22 @@ async function studioServiceSales(customer,stranger,staff,request,project,versio
         await call('/api/cart/offers/'+offer.kind+'/'+offer.source_id,{cookie:mixed.cookie,method:'PUT',status:204,body:{saved:true}});
     }
     await call('/api/cart/items/'+stockItem,{cookie:mixed.cookie,method:'PUT',status:204,body:{quantity:1}});
-    const choice={include_cart:true,offers,shipping};
+    const digitalCode='MIXED-DIGITAL-'+randomUUID().slice(0,8);
+    await call('/api/admin/promotions',{cookie:admin,method:'POST',status:204,body:{id:randomUUID(),code:digitalCode,
+        kind:'fixed',amount:100,scopes:['digital'],enabled:true,max_uses:1,max_per_customer:1,membership_stack:false}});
+    const choice={include_cart:true,offers,shipping,service_promotion:{target:offers[0],codes:digitalCode}};
     const combined='/api/checkout/unified/';
     await call(combined+'review',{cookie:stranger.cookie,method:'POST',body:choice,status:409});
     const review=(await call(combined+'review',{cookie:mixed.cookie,method:'POST',body:choice})).result;
-    assert.equal(review.subtotal_cents,10300);
+    assert.equal(review.subtotal_cents,10200);
     assert.equal(review.shipping_cents,2769);
-    assert.equal(review.tax_cents,1699);
+    assert.equal(review.tax_cents,1686);
     const input={choice,key:randomUUID(),quote_version:review.quote_version};
     const submit=()=>call(combined+'confirm',{cookie:mixed.cookie,method:'POST',body:input});
     const [one,two]=await Promise.all([submit(),submit()]);
     const mixedOrder=one.result.id;
     assert.equal(two.result.id,mixedOrder);
+    assert.equal(sql("SELECT count(*) FROM commerce_promotion_redemptions WHERE order_id='"+mixedOrder+"'"),'1');
     await call(combined+'confirm',{cookie:mixed.cookie,method:'POST',body:{...input,key:randomUUID()},status:409});
     assert.equal(sql("SELECT stock FROM catalog_products WHERE id='"+stockItem+"'"),'1');
     const combinedOrder=(await call('/api/orders/'+mixedOrder,{cookie:mixed.cookie})).result;
@@ -1787,9 +1791,13 @@ async function studioServiceSales(customer,stranger,staff,request,project,versio
     await call('/api/admin/customization/requests/'+mixed.id+'/'+collectionId,{cookie:admin,method:'POST',status:204,body:{quoted_cents:3555,note:'Combined pickup fixture',validity_days:14}});
     await call('/api/cart/offers/customization/'+collectionId,{cookie:mixed.cookie,method:'PUT',status:204,body:{saved:true}});
     await call('/api/cart/items/'+stockItem,{cookie:mixed.cookie,method:'PUT',status:204,body:{quantity:1}});
-    const pickupChoice={include_cart:true,offers:[{kind:'customization',source_id:collectionId}]};
+    const pickupCode='MIXED-CUSTOM-'+randomUUID().slice(0,8);
+    await call('/api/admin/promotions',{cookie:admin,method:'POST',status:204,body:{id:randomUUID(),code:pickupCode,
+        kind:'fixed',amount:55,scopes:['customized'],enabled:true,max_uses:1,max_per_customer:1,membership_stack:false}});
+    const pickupOffer={kind:'customization',source_id:collectionId};
+    const pickupChoice={include_cart:true,offers:[pickupOffer],service_promotion:{target:pickupOffer,codes:pickupCode}};
     const pickupReview=(await call(combined+'review',{cookie:mixed.cookie,method:'POST',body:pickupChoice})).result;
-    assert.equal(pickupReview.subtotal_cents,4755);
+    assert.equal(pickupReview.subtotal_cents,4700);
     assert.equal(pickupReview.shipping_cents,0);
     const pickup=(await call(combined+'confirm',{cookie:mixed.cookie,method:'POST',body:{choice:pickupChoice,key:randomUUID(),quote_version:pickupReview.quote_version}})).result.id;
     assert.equal(sql("SELECT stock FROM catalog_products WHERE id='"+stockItem+"'"),'0');

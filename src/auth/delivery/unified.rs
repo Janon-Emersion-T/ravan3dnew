@@ -17,6 +17,13 @@ struct Choice {
     offers: Vec<Saved>,
     shipping: Option<Uuid>,
     billing: Option<Uuid>,
+    service_promotion: Option<ServicePromotion>,
+}
+
+#[derive(Deserialize, Serialize)]
+struct ServicePromotion {
+    target: Saved,
+    codes: String,
 }
 
 #[derive(Deserialize)]
@@ -31,6 +38,7 @@ struct Review {
     quotes: Vec<(quoted::Quotation, i64)>,
     digital: Vec<digital_sales::Quote>,
     promotion: Option<promotions::Applied>,
+    service_promotion: Option<promotions::Applied>,
     delivery: Option<DeliveryQuote>,
     collection: Option<checkout::Policy>,
     policy: Policy,
@@ -76,6 +84,11 @@ async fn review(
     if choice.offers.windows(2).any(|pair| pair[0] == pair[1]) {
         return Err(bad());
     }
+    if choice.service_promotion.as_ref().is_some_and(|promotion| {
+        promotion.codes.trim().is_empty() || !choice.offers.contains(&promotion.target)
+    }) {
+        return Err(bad());
+    }
     let policy = policy(tx).await?;
     let cart = if choice.include_cart {
         if reserve {
@@ -91,15 +104,34 @@ async fn review(
         0
     };
     let promotion = if choice.include_cart {
-        promotions::review(tx, user, &cart, choice.shipping.is_some(), reserve).await?
+        promotions::review(
+            tx,
+            user,
+            &cart,
+            choice.shipping.is_some(),
+            reserve && choice.service_promotion.is_none(),
+        )
+        .await?
     } else {
         None
     };
+    if promotion.is_some() && choice.service_promotion.is_some() {
+        return Err(Error(
+            StatusCode::CONFLICT,
+            "Remove the cart promotion before applying a saved-offer promotion",
+        ));
+    }
+    let mut service_promotion = None;
     let mut quotes = Vec::new();
     let mut digital = Vec::new();
     let mut terms = Vec::new();
     for item in &choice.offers {
         let id = item.source_id;
+        let codes = choice
+            .service_promotion
+            .as_ref()
+            .filter(|promotion| promotion.target == *item)
+            .map(|promotion| promotion.codes.as_str());
         let saved: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM cart_saved_offers WHERE user_id=$1 AND kind=$2 AND source_id=$3)")
             .bind(user).bind(&item.kind).bind(id).fetch_one(&mut **tx).await?;
         if !saved {
@@ -140,7 +172,7 @@ async fn review(
                     item.kind == "public_digital",
                     digital_sales::Choose {
                         billing,
-                        promo_code: None,
+                        promo_code: codes.map(str::to_owned),
                     },
                     reserve,
                 )
@@ -151,12 +183,21 @@ async fn review(
                 {
                     return Err(CONFLICT);
                 }
+                if codes.is_some() {
+                    service_promotion = license.promotion.clone();
+                }
                 digital.push(license);
                 continue;
             }
             _ => return Err(bad()),
         };
-        let (amount, snapshot) = quote.terms()?;
+        let (mut amount, snapshot) = quote.terms()?;
+        if let Some(codes) = codes {
+            service_promotion = quote.promotion(tx, user, Some(codes), reserve).await?;
+            amount -= service_promotion
+                .as_ref()
+                .map_or(0, |promotion| promotion.discount_cents);
+        }
         physical = checked(i128::from(physical) + i128::from(amount))?;
         quotes.push((quote, amount));
         terms.push(snapshot);
@@ -227,6 +268,7 @@ async fn review(
             terms,
             digital.as_slice(),
             &promotion,
+            &service_promotion,
             &policy,
             &delivery,
             &collection,
@@ -238,6 +280,7 @@ async fn review(
         quotes,
         digital,
         promotion,
+        service_promotion,
         delivery,
         collection,
         policy,
@@ -388,6 +431,7 @@ async fn confirm(
     for (quote, subtotal) in std::mem::take(&mut draft.quotes) {
         quote.store(&mut tx, order, subtotal).await?;
     }
+    promotions::record_redemption(&mut tx, user, order, draft.service_promotion.as_ref()).await?;
     let physical_tax = tax_evidence(&mut tx, order, &draft).await?;
     let mut digital_tax = 0_i64;
     for license in &draft.digital {

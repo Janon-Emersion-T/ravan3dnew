@@ -305,6 +305,20 @@ function unifiedCheckout(cart, container) {
             const physicalLabel = element('label', 'Include physical cart items ');
             physicalLabel.hidden = !cart.items.length;
             physicalLabel.append(physical);
+            const promotionTarget = element('select');
+            promotionTarget.add(new Option('Select a saved offer', ''));
+            for (const input of container.querySelectorAll('.saved-checkout-offer')) {
+                const title = input.closest('article').querySelector('h2').textContent;
+                promotionTarget.add(new Option(title + ' (' + input.value.slice(0,8) + ')',
+                    JSON.stringify({kind:input.dataset.kind,source_id:input.value})));
+            }
+            const promotionLabel = element('label', 'Apply offer promotion to');
+            promotionLabel.append(promotionTarget);
+            const codes = element('input');
+            codes.maxLength = 168;
+            codes.autocomplete = 'off';
+            const codesLabel = element('label', 'Offer promotion codes');
+            codesLabel.append(codes);
             const review = element('button', 'Calculate total');
             const details = element('div');
             billingLabel.hidden = !shipping.value;
@@ -315,6 +329,8 @@ function unifiedCheckout(cart, container) {
                 billing:shipping.value ? billing.value || null : null,
                 offers:[...container.querySelectorAll('.saved-checkout-offer:checked')]
                     .map(input => ({kind:input.dataset.kind,source_id:input.value})),
+                service_promotion:codes.value.trim() && promotionTarget.value
+                    ? {target:JSON.parse(promotionTarget.value),codes:codes.value.trim()} : null,
             });
             let pending;
             form.addEventListener('submit', async event => {
@@ -322,6 +338,7 @@ function unifiedCheckout(cart, container) {
                 details.replaceChildren();
                 review.disabled = true;
                 try {
+                    if (codes.value.trim() && !promotionTarget.value) throw Error('Select the saved offer for your promotion codes.');
                     const choice = selection();
                     const priced = await request('/api/checkout/unified/review', choice);
                     if (JSON.stringify(selection()) !== JSON.stringify(choice)) return;
@@ -350,7 +367,7 @@ function unifiedCheckout(cart, container) {
                     review.disabled = false;
                 }
             });
-            form.append(physicalLabel, destination, billingLabel, review, details);
+            form.append(physicalLabel, destination, billingLabel, promotionLabel, codesLabel, review, details);
             panel.replaceChildren(form);
         } catch (error) {
             message.textContent = error.message;

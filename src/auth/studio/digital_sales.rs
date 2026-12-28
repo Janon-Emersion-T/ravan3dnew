@@ -31,7 +31,7 @@ pub(in crate::auth) struct Offer {
 pub(in crate::auth) struct Quote {
     offer: Offer,
     #[serde(skip_serializing_if = "Option::is_none")]
-    promotion: Option<promotions::Applied>,
+    pub(in crate::auth) promotion: Option<promotions::Applied>,
     billing: addresses::Address,
     pub(in crate::auth) tax_basis_points: i32,
     pub(in crate::auth) tax_cents: i64,
