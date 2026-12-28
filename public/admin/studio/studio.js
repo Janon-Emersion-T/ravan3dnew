@@ -95,6 +95,10 @@ async function openProject(item){
     const area=$('project-detail');
     const actions=node('div',undefined,'row');
     actions.append(button('Use this customer in allowances',()=>copyCustomer(item)));
+    actions.append(quickForm([['included','number'],['reason','textarea']],async body=>{
+        await api(root+'/customers/'+item.user_id+'/revision-policy',{method:'POST',body});
+        show('Revision policy for future requests saved.');
+    },'Save customer revision policy (leave allowance blank for the default)'));
     area.replaceChildren(actions,slicerPanel(project));
     if(configuration){
         const budget=node('details');
@@ -384,8 +388,28 @@ function designRevisionPanel(request,project){
     panel.append(content);
     const endpoint=root+'/services/'+request.id;
     const load=async()=>{
-        const {revisions,completion}=await api(endpoint+'/design-revisions');
+        const {revisions,completion,allowance}=await api(endpoint+'/design-revisions');
         const items=[];
+        const balance=allowance.balance;
+        items.push(node('p',balance.remaining+' additional revisions available ? '+balance.used+' used'));
+        for(const quote of allowance.additional_quotes){
+            items.push(node('p',quote.units+' additional revisions ? '+money(quote.amount_cents)+' ? '+(quote.decision??'Awaiting decision')));
+        }
+        if(!completion&&request.state!=='declined'){
+            items.push(quickForm([['units','number'],['unit_cents','number'],['reason','textarea']],async body=>{
+                await api(endpoint+'/revision-adjustments',{method:'POST',body});
+                await load();
+                show('Revision allowance adjusted.');
+            },'Adjust revision allowance or rate'));
+            const adjustment=items.at(-1).elements.units;
+            adjustment.min='-49';
+            adjustment.max='49';
+            items.push(quickForm([['units','number'],['days','number'],['note','textarea']],async body=>{
+                await api(endpoint+'/revision-quotes',{method:'POST',body});
+                await load();
+                show('Additional revision quotation shared.');
+            },'Quote additional revisions',{units:1,days:14}));
+        }
         if(completion)items.push(node('p','Professional design complete.'));
         for(const revision of revisions){
             const row=node('article');

@@ -215,7 +215,7 @@ pub(super) async fn detail(
                     'promotion_eligible',EXISTS (SELECT 1 FROM studio_manufacturing_prices p WHERE p.quote_id=q.id),
                     'quantity',coalesce(q.snapshot->'quantity','1'::jsonb),
                     'decision',(SELECT decision FROM studio_quote_decisions WHERE quote_id=q.id))
-                    FROM studio_quotes q WHERE q.request_id=s.id ORDER BY q.created_at DESC LIMIT 1) quote
+                    FROM studio_quotes q WHERE q.request_id=s.id AND q.extra_revision_units IS NULL ORDER BY q.created_at DESC LIMIT 1) quote
                 FROM studio_service_requests s WHERE s.project_id=p.id ORDER BY s.created_at DESC LIMIT 30) r),'[]')
            )::text FROM studio_projects p WHERE p.id=$1 AND ($2::uuid IS NULL OR p.user_id=$2) AND p.state<>'deleted'",
     ).bind(project).bind(customer).bind(finance).fetch_optional(db).await?;

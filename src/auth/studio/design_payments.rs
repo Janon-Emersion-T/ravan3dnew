@@ -119,10 +119,11 @@ async fn review(
     choice: Selection,
     reserve: bool,
 ) -> Result<Review> {
-    let accepted:Accepted=sqlx::query_as("SELECT p.title,q.amount_cents,q.deposit_cents,q.price_floor_cents,q.expires_at>now() AS active
+    let accepted:Accepted=sqlx::query_as("SELECT coalesce(q.snapshot->>'title',p.title) AS title,q.amount_cents,q.deposit_cents,q.price_floor_cents,q.expires_at>now() AS active
         FROM studio_quotes q JOIN studio_service_requests r ON r.id=q.request_id
         JOIN studio_projects p ON p.id=r.project_id JOIN studio_quote_decisions d ON d.quote_id=q.id
-        WHERE q.id=$1 AND p.user_id=$2 AND p.state<>'deleted' AND r.kind='professional' AND r.state='accepted'
+        WHERE q.id=$1 AND p.user_id=$2 AND p.state<>'deleted' AND r.kind='professional'
+          AND (r.state='accepted' OR (q.extra_revision_units IS NOT NULL AND r.state<>'declined'))
           AND d.decision='accepted' AND q.amount_cents>0 FOR SHARE OF r")
         .bind(quote).bind(user).fetch_optional(&mut **tx).await?.ok_or(MISSING)?;
     let existing: Option<Uuid> = sqlx::query_scalar(

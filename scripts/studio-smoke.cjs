@@ -2307,6 +2307,9 @@ async function assignedDesignerSmoke(customer,staff){
     const root='/api/studio/designer/assignments';
     const create=async(title)=>(await call('/api/studio/projects',{cookie:customer.cookie,method:'POST',
         body:{title,method:'upload'}})).result;
+    const policy='/api/admin/studio/customers/'+customer.id+'/revision-policy';
+    await call(policy,{cookie:staff.cookie,method:'POST',status:204,
+        body:{included:0,reason:'Verify the additional revision checkout'}});
     const {id:project}=await create('Fixture designer access');
     const path='/api/studio/projects/'+project;
     const upload=async(name,bytes)=>(await call(path+'/files',{cookie:customer.cookie,method:'PUT',file:{name,bytes}})).result;
@@ -2315,6 +2318,7 @@ async function assignedDesignerSmoke(customer,staff){
     const unrelated=await upload('unrelated.png',Buffer.from(logoPng,'base64'));
     const {result:request}=await call(path+'/services',{cookie:customer.cookie,method:'POST',
         body:{kind:'professional',source_version:source.version,reference_id:reference.id,instructions:'Fixture design instructions'}});
+    await call(policy,{cookie:staff.cookie,method:'POST',status:204,body:{included:null,reason:'Restore default for later requests'}});
     const endpoint=root+'/'+request.id;
     const staffProject='/api/admin/studio/projects/'+project;
     const assign='/api/admin/studio/services/'+request.id+'/assign';
@@ -2366,7 +2370,34 @@ async function assignedDesignerSmoke(customer,staff){
     await call(endpoint+'/assets/'+initial.id,{cookie:first.cookie,status:404});
     await revision(first,details.assignment_token,initial.id,404);
     await revision(second,details.assignment_token,initial.id,409);
+    assert.equal(next.allowance.included,0);
+    await revision(second,next.assignment_token,initial.id,409,mesh,true);
+    const serviceAdmin='/api/admin/studio/services/'+request.id;
+    const adjustments=serviceAdmin+'/revision-adjustments';
+    const adjust=(units,unit_cents,status=204)=>call(adjustments,{cookie:staff.cookie,method:'POST',status,
+        body:{units,unit_cents,reason:'Fixture design revision terms'}});
+    await adjust(1,501);
+    assert.equal((await call(endpoint,{cookie:second.cookie})).result.allowance.remaining,1);
+    await adjust(-1,null);
+    assert.equal((await call(endpoint,{cookie:second.cookie})).result.allowance.remaining,0);
+    const {result:extra}=await call(serviceAdmin+'/revision-quotes',{cookie:staff.cookie,method:'POST',
+        body:{units:1,days:14,note:'Fixture additional revision'}});
+    await adjust(null,999);
+    const extraDecision='/api/studio/services/'+request.id+'/revision-quotes/'+extra.id+'/decision';
+    await call(extraDecision,{cookie:customer.cookie,method:'POST',status:204,body:{decision:'accepted'}});
+    await revision(second,next.assignment_token,initial.id,409,mesh,true);
+    const payment='/api/studio/quotes/'+extra.id+'/design';
+    const billing=(await call('/api/account/addresses',{cookie:customer.cookie})).result[0].id;
+    const {result:review}=await call(payment+'?billing='+billing,{cookie:customer.cookie});
+    assert.equal(review.terms.subtotal_cents,501);
+    assert.equal(review.terms.total_cents,566);
+    const {result:extraOrder}=await call(payment,{cookie:customer.cookie,method:'POST',
+        body:{key:randomUUID(),billing,quote_version:review.quote_version}});
+    await call('/api/admin/orders/'+extraOrder.id,{cookie:staff.cookie,method:'POST',status:204,body:'confirm_payment'});
+    assert.equal((await call(endpoint,{cookie:second.cookie})).result.allowance.remaining,1);
     const {result:final}=await revision(second,next.assignment_token,initial.id,200,mesh,true);
+    assert.equal((await call(endpoint,{cookie:second.cookie})).result.allowance.remaining,0);
+    console.log('Revision allowance smoke passed for overrides, exceptions, frozen fees and payment-gated consumption.');
     const finalDetails=(await call(endpoint,{cookie:second.cookie})).result;
     const version=finalDetails.revisions[0].version_id;
     await call(decisions+final.id+'/decision',{cookie:customer.cookie,method:'POST',status:404,

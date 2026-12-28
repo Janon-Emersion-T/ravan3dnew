@@ -23,6 +23,7 @@ mod processing;
 mod projects;
 mod provider;
 mod public_digital;
+mod revision_allowances;
 pub(super) mod services;
 mod slicer;
 mod spec;
@@ -115,6 +116,7 @@ pub(super) fn routes(db: PgPool) -> Router<PgPool> {
         .merge(fonts::routes())
         .merge(materials::routes())
         .merge(design_revisions::routes())
+        .merge(revision_allowances::routes())
         .merge(talk::routes())
         .merge(assistant_budget::routes())
         .merge(credit_sales::routes())

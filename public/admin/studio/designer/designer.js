@@ -39,7 +39,8 @@ async function open(id){
     for(const [key,value] of Object.entries(requirements)){
         fields.append(node('dt',readable(key)),node('dd',String(value)));
     }
-    panel.replaceChildren(node('h2',title),node('p',completed?'Completed':readable(state)),fields);
+    panel.replaceChildren(node('h2',title),node('p',completed?'Completed':readable(state)),
+        node('p',assignment.allowance.remaining+' additional revisions available'),fields);
     const assets=node('ul');
     for(const [available,asset,label] of [[assignment.has_source,'source','Download shared source model'],
         [assignment.has_reference,'reference','Download shared reference image']]){
@@ -56,6 +57,10 @@ async function open(id){
             link('Download revision '+revision.number,endpoint+'/assets/'+revision.id));
         if(revision.feedback)row.append(node('p',revision.feedback));
         panel.append(row);
+    }
+    if(revisions.length&&assignment.allowance.remaining===0){
+        panel.append(node('p','Ask Studio staff to arrange more revisions before uploading.'));
+        return;
     }
     if(completed||(revisions[0]?.final_candidate&&revisions[0]?.decision==='approved'))return;
     const form=node('form');

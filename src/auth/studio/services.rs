@@ -80,10 +80,13 @@ async fn request(
     }
     let id = Uuid::new_v4();
     let saved:Option<Uuid>=sqlx::query_scalar(
-        "INSERT INTO studio_service_requests(id,project_id,kind,version_id,specification,designer_source_version_id)
-         VALUES($1,$2,$3,$4,$5::jsonb,$6)
+        "INSERT INTO studio_service_requests(id,project_id,kind,version_id,specification,designer_source_version_id,included_revisions,revision_unit_cents)
+         VALUES($1,$2,$3,$4,$5::jsonb,$6,
+           (SELECT coalesce(c.included_revisions,p.included_revisions) FROM studio_professional_policy p
+            LEFT JOIN studio_customer_revision_policies c ON c.user_id=$7 WHERE $3='professional'),
+           (SELECT revision_cents FROM studio_professional_policy WHERE $3='professional'))
          ON CONFLICT(project_id,kind) WHERE state IN ('requested','assigned','quoted','changes') DO NOTHING RETURNING id",
-    ).bind(id).bind(project).bind(&input.kind).bind(source).bind(encode(&snapshot)?).bind(input.source_version).fetch_optional(&mut *tx).await?;
+    ).bind(id).bind(project).bind(&input.kind).bind(source).bind(encode(&snapshot)?).bind(input.source_version).bind(user).fetch_optional(&mut *tx).await?;
     let result = if let Some(id) = saved {
         id
     } else if explicit_revision {
@@ -167,8 +170,8 @@ async fn decide(
     let request:Option<Uuid>=sqlx::query_scalar(
         "SELECT r.id FROM studio_service_requests r JOIN studio_quotes q ON q.request_id=r.id
          JOIN studio_projects p ON p.id=r.project_id
-         WHERE q.id=$1 AND p.user_id=$2 AND p.state<>'deleted' AND r.state='quoted' AND q.expires_at>now()
-         AND q.id=(SELECT q2.id FROM studio_quotes q2 WHERE q2.request_id=r.id ORDER BY q2.created_at DESC LIMIT 1)
+         WHERE q.id=$1 AND p.user_id=$2 AND p.state<>'deleted' AND r.state='quoted' AND q.extra_revision_units IS NULL AND q.expires_at>now()
+         AND q.id=(SELECT q2.id FROM studio_quotes q2 WHERE q2.request_id=r.id AND q2.extra_revision_units IS NULL ORDER BY q2.created_at DESC LIMIT 1)
          FOR UPDATE OF r",
     ).bind(id).bind(user).fetch_optional(&mut *tx).await?;
     let request = request.ok_or(CHANGED)?;

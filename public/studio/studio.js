@@ -981,8 +981,31 @@ function professionalRevisions(request,project){
     panel.append(content);
     const endpoint=root+'/services/'+request.id;
     const load=async()=>{
-        const {revisions,completion}=await api(endpoint+'/design-revisions');
+        const {revisions,completion,allowance}=await api(endpoint+'/design-revisions');
         const rows=[];
+        rows.push(node('p',allowance.balance.remaining+' additional revisions available'));
+        for(const quote of allowance.additional_quotes){
+            const item=node('article');
+            item.append(node('p',quote.units+' additional revisions ? '+money(quote.amount_cents)),node('p',quote.note));
+            item.append(button('Download revision quotation PDF',async()=>{
+                const documents=root+'/quotes/'+quote.id+'/documents';
+                const {id}=await api(documents,{method:'POST'});
+                location.assign(documents+'/'+id);
+            }));
+            if(!quote.decision&&new Date(quote.expires_at)>new Date()&&!completion){
+                for(const [label,decision] of [['Accept quotation','accepted'],['Decline quotation','declined']]){
+                    item.append(button(label,async()=>{
+                        await api(endpoint+'/revision-quotes/'+quote.id+'/decision',{method:'POST',body:{decision}});
+                        await load();
+                    }));
+                }
+            }
+            if(quote.decision==='accepted'){
+                item.append(link('Review revision payment','/studio/design-payment/?quote='+encodeURIComponent(quote.id)));
+            }
+            if(quote.decision&&quote.decision!=='accepted')item.append(node('p','Quotation '+quote.decision));
+            rows.push(item);
+        }
         if(completion){
             const version=project.versions.find(item=>item.id===completion.version);
             rows.push(node('p','Final design complete.'));

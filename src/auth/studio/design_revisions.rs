@@ -62,7 +62,7 @@ async fn revisions(db: &PgPool, request: Uuid, user: Option<Uuid>) -> Result<Res
     .fetch_optional(db)
     .await?;
     Ok(private(
-        json!({"revisions":parse(&raw)?,"completion":completion.as_deref().map(parse).transpose()?}),
+        json!({"revisions":parse(&raw)?,"completion":completion.as_deref().map(parse).transpose()?,"allowance":revision_allowances::overview(db,request).await?}),
     ))
 }
 
@@ -152,6 +152,7 @@ async fn next_number(tx: &mut Tx<'_>, request: Uuid, expected: Option<Uuid>) -> 
             "The professional request reached its revision limit",
         ));
     }
+    revision_allowances::require_slot(tx, request, number).await?;
     Ok(number)
 }
 
@@ -446,11 +447,12 @@ async fn assigned_detail(
         .bind(request)
         .fetch_one(&mut *tx)
         .await?;
+    let allowance = revision_allowances::balance(&mut *tx, request).await?;
     tx.commit().await?;
     Ok(private(
         json!({"title":a.title,"state":a.state,"assignment_token":a.assignment_token,
         "requirements":spec::designer_requirements(&a.specification),"revisions":parse(&raw)?,"completed":a.completed,
-        "has_reference":a.specification["professional_reference_id"].is_string(),
+        "allowance":allowance,"has_reference":a.specification["professional_reference_id"].is_string(),
         "has_source":a.designer_source_version_id.is_some()}),
     ))
 }
