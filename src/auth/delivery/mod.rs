@@ -5,6 +5,7 @@ use serde_json::Value;
 use sqlx::{FromRow, Postgres, Transaction};
 
 mod configuration;
+mod quoted;
 pub(super) mod tracking;
 
 pub(super) const MISSING: Error = Error(StatusCode::NOT_FOUND, "Delivery record unavailable");
@@ -80,6 +81,9 @@ struct Package {
 struct Selection {
     shipping: Uuid,
     billing: Option<Uuid>,
+    customization: Option<Uuid>,
+    manufacturing: Option<Uuid>,
+    promo_code: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -133,9 +137,7 @@ fn checked(value: i128) -> Result<i64> {
     i64::try_from(value).map_err(|_| CONFLICT)
 }
 
-fn packaging(zone: &Zone, item: &checkout::Offer) -> Result<Package> {
-    let specification = item.specification.as_deref().ok_or(CONFLICT)?;
-    let size: ItemSize = serde_json::from_str(specification).map_err(|_| CONFLICT)?;
+fn packaging(zone: &Zone, size: ItemSize, quantity: i32) -> Result<Package> {
     let mut dimensions = [
         size.length_mm.unwrap_or(size.depth_mm),
         size.width_mm,
@@ -170,7 +172,7 @@ fn packaging(zone: &Zone, item: &checkout::Offer) -> Result<Package> {
     let grams = i128::from(billable_g);
     let fee = i128::from(zone.base_cents) + (grams * i128::from(zone.per_kg_cents) + 999) / 1000;
     Ok(Package {
-        quantity: item.quantity,
+        quantity,
         dimensions_mm: parcel,
         net_g: size.weight_g,
         gross_g: gross,
@@ -221,6 +223,30 @@ async fn quote(
     items: &[checkout::Offer],
     reserve: bool,
 ) -> Result<DeliveryQuote> {
+    let merchandise = checkout::subtotal(items)?;
+    let promotion = promotions::review(tx, user, items, true, reserve).await?;
+    let parcels = items
+        .iter()
+        .map(|item| {
+            let spec = item.specification.as_deref().ok_or(CONFLICT)?;
+            Ok((
+                serde_json::from_str(spec).map_err(|_| CONFLICT)?,
+                item.quantity,
+            ))
+        })
+        .collect::<Result<Vec<_>>>()?;
+    calculate(tx, user, choice, policy, merchandise, promotion, parcels).await
+}
+
+async fn calculate(
+    tx: &mut Transaction<'_, Postgres>,
+    user: Uuid,
+    choice: Selection,
+    policy: &Policy,
+    merchandise: i64,
+    promotion: Option<promotions::Applied>,
+    parcels: Vec<(ItemSize, i32)>,
+) -> Result<DeliveryQuote> {
     if !policy.enabled {
         return Err(CONFLICT);
     }
@@ -240,12 +266,10 @@ async fn quote(
         gst_shipping,hst_shipping,pst_shipping,qst_shipping FROM delivery_tax_rules WHERE province=$1::ca_province")
         .bind(&shipping.province).fetch_optional(&mut **tx).await?
         .ok_or(Error(StatusCode::CONFLICT,"Delivery tax rules have not been reviewed for this destination"))?;
-    let merchandise = checkout::subtotal(items)?;
-    let promotion = promotions::review(tx, user, items, true, reserve).await?;
     let subtotal = merchandise - promotion.as_ref().map_or(0, |p| p.discount_cents);
-    let packages = items
-        .iter()
-        .map(|item| packaging(&zone, item))
+    let packages = parcels
+        .into_iter()
+        .map(|(size, quantity)| packaging(&zone, size, quantity))
         .collect::<Result<Vec<_>>>()?;
     let freight = if promotion.as_ref().is_some_and(|p| p.free_shipping)
         || zone.free_from_cents.is_some_and(|floor| subtotal >= floor)
@@ -279,7 +303,7 @@ async fn quote(
     })
 }
 
-fn version(items: &[checkout::Offer], quote: &DeliveryQuote) -> Result<String> {
+fn version(items: &(impl Serialize + ?Sized), quote: &DeliveryQuote) -> Result<String> {
     let bytes = serde_json::to_vec(&(items, quote)).map_err(|_| CONFLICT)?;
     Ok(Sha256::digest(bytes)
         .iter()
@@ -296,9 +320,10 @@ async fn preview(
     let mut tx = db.begin().await?;
     cart::lock_account(&mut tx, user).await?;
     let policy = policy(&mut tx).await?;
-    let items = checkout::offers(&mut tx, user).await?;
-    let quote = quote(&mut tx, user, selection, &policy, &items, false).await?;
-    let version = version(&items, &quote)?;
+    let lines = quoted::Lines::load(&mut tx, user, &selection, false).await?;
+    let (quote, version) = lines
+        .review(&mut tx, user, selection, &policy, false)
+        .await?;
     tx.commit().await?;
     if policy.stripe_tax_check {
         check_provider_tax(&db, user, &policy, &quote, &version).await?;
@@ -364,25 +389,35 @@ pub(super) async fn clear_expired_checks(db: &PgPool) -> Result<()> {
 async fn place(db: &PgPool, user: Uuid, request: Confirmation) -> Result<Uuid> {
     let mut tx = db.begin().await?;
     cart::lock_account(&mut tx, user).await?;
-    let previous: Option<(Uuid, String)> = sqlx::query_as(
-        "SELECT id,delivery_method FROM commerce_orders WHERE user_id=$1 AND checkout_key=$2",
+    let custom = request.selection.customization;
+    let studio = request.selection.manufacturing;
+    if custom.is_some() && studio.is_some() {
+        return Err(bad());
+    }
+    let previous: Option<(Uuid, String, Option<Uuid>, Option<Uuid>)> = sqlx::query_as(
+        "SELECT id,delivery_method,catalog_request_id,studio_quote_id FROM commerce_orders
+          WHERE user_id=$1 AND (checkout_key=$2 OR catalog_request_id=$3 OR studio_quote_id=$4)
+          ORDER BY (checkout_key=$2) DESC LIMIT 1",
     )
     .bind(user)
     .bind(request.key)
+    .bind(custom)
+    .bind(studio)
     .fetch_optional(&mut *tx)
     .await?;
-    if let Some((id, method)) = previous {
-        return if method == "shipping" {
+    if let Some((id, method, existing_custom, existing_studio)) = previous {
+        return if method == "shipping" && custom == existing_custom && studio == existing_studio {
             Ok(id)
         } else {
             Err(CONFLICT)
         };
     }
-    checkout::lock_inventory(&mut tx, user).await?;
     let policy = policy(&mut tx).await?;
-    let items = checkout::offers(&mut tx, user).await?;
-    let quote = quote(&mut tx, user, request.selection, &policy, &items, true).await?;
-    if version(&items, &quote)? != request.quote_version {
+    let lines = quoted::Lines::load(&mut tx, user, &request.selection, true).await?;
+    let (quote, version) = lines
+        .review(&mut tx, user, request.selection, &policy, true)
+        .await?;
+    if version != request.quote_version {
         return Err(CONFLICT);
     }
     let mut snapshot = serde_json::to_value(&quote).map_err(|_| CONFLICT)?;
@@ -400,19 +435,18 @@ async fn place(db: &PgPool, user: Uuid, request: Confirmation) -> Result<Uuid> {
     let snapshot = snapshot.to_string();
     let order = Uuid::new_v4();
     sqlx::query("INSERT INTO commerce_orders(id,user_id,checkout_key,payment_method,delivery_method,currency,
-            subtotal_cents,tax_cents,total_cents,shipping_cents,delivery_snapshot,policy_revision,tax_basis_points,location,instructions,expires_at)
-        VALUES($1,$2,$3,'bank_transfer','shipping','CAD',$4,$5,$6,$7,$8::jsonb,$9,0,'',$10,now()+make_interval(hours=>$11))")
+            subtotal_cents,tax_cents,total_cents,shipping_cents,delivery_snapshot,policy_revision,tax_basis_points,location,instructions,expires_at,catalog_request_id,studio_quote_id)
+        VALUES($1,$2,$3,'bank_transfer','shipping','CAD',$4,$5,$6,$7,$8::jsonb,$9,0,'',$10,now()+make_interval(hours=>$11),$12,$13)")
         .bind(order).bind(user).bind(request.key).bind(quote.subtotal_cents).bind(quote.tax_cents).bind(quote.total_cents)
-        .bind(quote.shipping_cents).bind(snapshot).bind(quote.revision).bind(policy.transfer_instructions).bind(policy.hold_hours)
+        .bind(quote.shipping_cents).bind(snapshot).bind(quote.revision).bind(policy.transfer_instructions).bind(policy.hold_hours).bind(custom).bind(studio)
         .execute(&mut *tx).await?;
-    promotions::record(&mut tx, user, order, quote.promotion.as_ref()).await?;
-    checkout::store_lines(
-        &mut tx,
-        user,
-        order,
-        promotions::priced_lines(items, quote.promotion.as_ref()),
-    )
-    .await?;
+    lines.store(&mut tx, user, order, &quote).await?;
+    if custom.is_some() || studio.is_some() {
+        promotions::record_redemption(&mut tx, user, order, quote.promotion.as_ref()).await?;
+        if quote.total_cents == 0 {
+            orders::set_status(&mut tx, order, "paid", Some(user)).await?;
+        }
+    }
     tx.commit().await?;
     Ok(order)
 }

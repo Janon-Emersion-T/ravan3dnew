@@ -109,7 +109,7 @@ struct Deposit {
 }
 enum Review {
     Existing(Uuid),
-    Terms(Terms),
+    Terms(Box<Terms>),
 }
 
 async fn review(
@@ -213,7 +213,7 @@ async fn review(
             "Apply a design promotion when reviewing the final payment",
         ));
     }
-    let promotion = promotions::review_service(
+    let promotion = promotions::review_service_price(
         tx,
         user,
         promotions::Service::Design,
@@ -233,7 +233,7 @@ async fn review(
             ((accepted.amount_cents - value.discount_cents) * i64::from(basis) + 5000) / 10000;
         tax = full_tax - deposit_tax;
     }
-    Ok(Review::Terms(Terms {
+    Ok(Review::Terms(Box::new(Terms {
         stage,
         promotion,
         title: accepted.title,
@@ -246,7 +246,7 @@ async fn review(
         billing: billing_snapshot,
         instructions,
         hold_hours,
-    }))
+    })))
 }
 
 fn version(terms: &Terms) -> Result<String> {

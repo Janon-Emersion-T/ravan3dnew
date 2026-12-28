@@ -201,6 +201,9 @@
                     entry.append(order);
                 } else if (item.quote_expires_at && new Date(item.quote_expires_at)>new Date()) {
                     entry.append(node('p','Quote valid until '+new Date(item.quote_expires_at).toLocaleString()));
+                    const delivery=node('a','Review delivery');
+                    delivery.href='/shop/delivery/?customization='+encodeURIComponent(item.id);
+                    entry.append(delivery);
                     const review=node('button','Review collection order');
                     const payment=node('div');
                     const codeLabel=node('label','Promotion codes, separated by commas (optional)');

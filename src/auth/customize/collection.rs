@@ -12,18 +12,22 @@ const RECHECK: Error = Error(
     "Review the updated customization quote again",
 );
 
-#[derive(FromRow)]
-struct Quote {
+#[derive(FromRow, Serialize)]
+pub(in crate::auth) struct Quote {
     product_id: Uuid,
     variant_id: Option<Uuid>,
     reviewed_at: DateTime<Utc>,
     quote_expires_at: DateTime<Utc>,
-    quoted_cents: i64,
-    quote_floor_cents: i64,
-    snapshot: String,
+    pub(in crate::auth) quoted_cents: i64,
+    pub(in crate::auth) quote_floor_cents: i64,
+    pub(in crate::auth) snapshot: String,
 }
 
-async fn terms(tx: &mut Transaction<'_, Postgres>, user: Uuid, id: Uuid) -> Result<Quote> {
+pub(in crate::auth) async fn terms(
+    tx: &mut Transaction<'_, Postgres>,
+    user: Uuid,
+    id: Uuid,
+) -> Result<Quote> {
     sqlx::query_as(
         "SELECT product_id,variant_id,reviewed_at,quote_expires_at,quoted_cents,quote_floor_cents,snapshot::text
          FROM catalog_customization_requests WHERE user_id=$1 AND id=$2 AND status='quoted'
@@ -126,11 +130,6 @@ async fn place(db: &PgPool, user: Uuid, id: Uuid, request: Confirm) -> Result<Uu
     {
         return Err(RECHECK);
     }
-    let spec: Value = serde_json::from_str(&quote.snapshot).map_err(|_| RECHECK)?;
-    let quantity = spec["quantity"]
-        .as_i64()
-        .filter(|n| (1..=99).contains(n))
-        .ok_or(RECHECK)?;
     let order = Uuid::new_v4();
     sqlx::query("INSERT INTO commerce_orders(id,user_id,checkout_key,catalog_request_id,payment_method,delivery_method,currency,
         subtotal_cents,tax_cents,total_cents,policy_revision,tax_basis_points,location,instructions,expires_at)
@@ -138,6 +137,27 @@ async fn place(db: &PgPool, user: Uuid, id: Uuid, request: Confirm) -> Result<Uu
         .bind(order).bind(user).bind(id).bind(subtotal).bind(tax).bind(total)
         .bind(policy.revision).bind(policy.tax_basis_points).bind(policy.location)
         .bind(policy.instructions).bind(policy.hold_hours).execute(&mut *tx).await?;
+    store_lines(&mut tx, order, id, &quote, subtotal).await?;
+    promotions::record_redemption(&mut tx, user, order, promotion.as_ref()).await?;
+    if total == 0 {
+        orders::set_status(&mut tx, order, "paid", Some(user)).await?;
+    }
+    tx.commit().await?;
+    Ok(order)
+}
+
+pub(in crate::auth) async fn store_lines(
+    tx: &mut Transaction<'_, Postgres>,
+    order: Uuid,
+    id: Uuid,
+    quote: &Quote,
+    subtotal: i64,
+) -> Result<()> {
+    let spec: Value = serde_json::from_str(&quote.snapshot).map_err(|_| RECHECK)?;
+    let quantity = spec["quantity"]
+        .as_i64()
+        .filter(|n| (1..=99).contains(n))
+        .ok_or(RECHECK)?;
     let unit = subtotal / quantity;
     let remainder = subtotal % quantity;
     let line = json!({"name":spec["product"],"sku":spec["sku"],"variant_name":null,"made_to_order":true,
@@ -149,14 +169,9 @@ async fn place(db: &PgPool, user: Uuid, id: Uuid, request: Confirm) -> Result<Uu
         sqlx::query("INSERT INTO commerce_order_lines(id,order_id,product_id,variant_id,origin,quantity,unit_cents,stock_reserved,specification)
             VALUES($1,$2,$3,$4,'catalog_customized',$5,$6,false,$7::jsonb)")
             .bind(Uuid::new_v4()).bind(order).bind(quote.product_id).bind(quote.variant_id)
-            .bind(count as i32).bind(price).bind(line.to_string()).execute(&mut *tx).await?;
+            .bind(count as i32).bind(price).bind(line.to_string()).execute(&mut **tx).await?;
     }
-    promotions::record_redemption(&mut tx, user, order, promotion.as_ref()).await?;
-    if total == 0 {
-        orders::set_status(&mut tx, order, "paid", Some(user)).await?;
-    }
-    tx.commit().await?;
-    Ok(order)
+    Ok(())
 }
 
 async fn confirm(

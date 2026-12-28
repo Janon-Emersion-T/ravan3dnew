@@ -28,8 +28,8 @@ This matrix tracks the numbered consolidated brief. A partially delivered sectio
 | 16. Stripe integration | Incomplete | Signed Checkout events, idempotency, expiry, reconciliation and amount-based sandbox refunds are implemented. Subscription invoice events are covered by local fixtures. External Stripe verification and dispute handling remain open. |
 | 17. Payment provider administration | Incomplete | Test toggle, connection check, per-order payment events and reconciliation use Commerce administration. Secrets are deployment-managed. In-app credential rotation and additional settings remain open. |
 | 18. Unified shopping cart | Incomplete | Existing cart supports catalog and variants. Unified custom and digital cart paths remain open. |
-| 19. Direct customized product checkout | Incomplete | Migration 0019 lets customers accept a current staff catalog customization quote for collection through the shared order and payment records. Immediate checkout before staff approval remains open. |
-| 20. Complete quotation lifecycle | Incomplete | Studio and time-limited catalog quote acceptance convert to collection orders once per quote. Broader quotation negotiations and delivery remain open. |
+| 19. Direct customized product checkout | Incomplete | Customers can convert a current staff catalog customization quote to a collection or delivery order using the shared order and payment records. Quoted dimensions, weight, quantity and price are frozen on conversion. Immediate checkout before staff approval remains open. |
+| 20. Complete quotation lifecycle | Incomplete | Accepted Studio manufacturing quotes and current catalog customization quotes support a single collection or delivery order per quote. Local authenticated fixtures cover address isolation, stale reviews, exact destination tax and concurrent confirmation across different checkout keys. Broader quotation negotiations remain open. |
 | 21. Complete order lifecycle | Incomplete | Collection payment, collection fulfillment, cancellation and expiry exist. Shipping and production states remain open. |
 | 22. Canadian address management | Incomplete | Canadian address book, default address and immutable shipping and billing snapshots are implemented. External street deliverability validation remains open. |
 | 23. Shipping configuration | Incomplete | Province and postal-prefix zones, manual carrier rates, weight-based rates and free-shipping thresholds are implemented. Carrier rating adapters and local delivery remain open. |
@@ -127,10 +127,12 @@ This matrix tracks the numbered consolidated brief. A partially delivered sectio
 
 ## Resume order
 
-- Implement delivery checkout for approved catalog customization and Studio manufacturing quotes, then unify eligible carts. Customer partial settlement and dispute tracking depend on additional payment evidence.
+- Unify eligible carts. Start with durable per-line purchase identities for approved quotes and digital licenses, transactional stock reservation, and payment-gated fulfillment with physical-only packaging. Customer partial settlement and dispute tracking depend on additional payment evidence.
 - Verify subscription refund initiation and event delivery externally when Stripe sandbox credentials and the webhook endpoint are configured.
 - Add other documented Tripo processing operations with validated outputs.
 - Verify the Stripe Tax journal and reversals against a configured external sandbox. External sandbox verification is independent of remaining application work.
+
+Quoted delivery passed all 50 Rust tests and 74 migrations on PostgreSQL 18, the authenticated HTTP fixture, and Edge desktop and mobile delivery reviews. No migration was required. External Stripe Checkout and Stripe Tax verification for quoted shipments remains open.
 
 Migration 0070 passed fresh PostgreSQL 18 migration and authenticated HTTP smoke checks for shared expense permissions, concurrent retries, released usage, exchange corrections and exact splits. The 50 Rust tests passed during this batch. Edge desktop and mobile Studio and administrator smoke checks passed on the local fixture.
 

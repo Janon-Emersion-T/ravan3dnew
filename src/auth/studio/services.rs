@@ -128,10 +128,10 @@ async fn decide(
 }
 
 #[derive(sqlx::FromRow)]
-struct Payable {
+pub(in crate::auth) struct Payable {
     model: Uuid,
-    amount: i64,
-    snapshot: String,
+    pub(in crate::auth) amount: i64,
+    pub(in crate::auth) snapshot: String,
     partner_price: Option<String>,
     enabled: bool,
     revision: i64,
@@ -140,7 +140,7 @@ struct Payable {
     tax_basis_points: i32,
     hold_hours: i32,
 }
-async fn payable(tx: &mut Tx<'_>, id: Uuid, user: Uuid) -> Result<Payable> {
+pub(in crate::auth) async fn payable(tx: &mut Tx<'_>, id: Uuid, user: Uuid) -> Result<Payable> {
     sqlx::query_as(
         "SELECT r.version_id AS model,q.amount_cents AS amount,q.snapshot::text,mp.snapshot::text AS partner_price,cp.enabled,cp.revision,
            cp.location,cp.instructions,cp.tax_basis_points,cp.hold_hours
@@ -149,7 +149,7 @@ async fn payable(tx: &mut Tx<'_>, id: Uuid, user: Uuid) -> Result<Payable> {
          LEFT JOIN studio_manufacturing_prices mp ON mp.quote_id=q.id
          CROSS JOIN collection_policy cp
          WHERE q.id=$1 AND p.user_id=$2 AND r.state='accepted' AND d.decision='accepted'
-         AND q.expires_at>now() AND r.kind='manufacturing' AND r.version_id IS NOT NULL
+         AND p.state<>'deleted' AND q.expires_at>now() AND r.kind='manufacturing' AND r.version_id IS NOT NULL
          AND (SELECT decision FROM studio_reviews WHERE version_id=r.version_id ORDER BY id DESC LIMIT 1)='approved'
          FOR SHARE OF cp,r",
     ).bind(id).bind(user).fetch_optional(&mut **tx).await?.ok_or(MISSING)
@@ -168,7 +168,7 @@ struct CollectionSelection {
     promo_code: Option<String>,
 }
 
-async fn collection_promotion(
+pub(in crate::auth) async fn collection_promotion(
     tx: &mut Tx<'_>,
     user: Uuid,
     payable: &Payable,
@@ -232,7 +232,7 @@ async fn payable_confirm(
     let mut tx = db.begin().await?;
     cart::lock_account(&mut tx, user).await?;
     if let Some((existing,)) = sqlx::query_as::<_, (Uuid,)>(
-        "SELECT id FROM commerce_orders WHERE user_id=$1 AND studio_quote_id=$2 AND delivery_method='collection'",
+        "SELECT id FROM commerce_orders WHERE user_id=$1 AND studio_quote_id=$2 AND delivery_method IN ('collection','shipping')",
     )
     .bind(user)
     .bind(id)
@@ -258,8 +258,24 @@ async fn payable_confirm(
               subtotal_cents,tax_cents,total_cents,policy_revision,tax_basis_points,location,instructions,expires_at)
          VALUES($1,$2,$1,$3,'cash_on_collection','collection','CAD',$4,$5,$6,$7,$8,$9,$10,now()+make_interval(hours=>$11))",
     ).bind(order).bind(user).bind(id).bind(subtotal).bind(tax).bind(total).bind(price.revision)
-        .bind(price.tax_basis_points).bind(price.location).bind(price.instructions).bind(price.hold_hours)
+        .bind(price.tax_basis_points).bind(&price.location).bind(&price.instructions).bind(price.hold_hours)
         .execute(&mut *tx).await?;
+    store_line(&mut tx, order, id, &price, subtotal).await?;
+    promotions::record_redemption(&mut tx, user, order, promotion.as_ref()).await?;
+    if total == 0 {
+        orders::set_status(&mut tx, order, "paid", Some(user)).await?;
+    }
+    tx.commit().await?;
+    Ok(private(json!({"id":order})))
+}
+
+pub(in crate::auth) async fn store_line(
+    tx: &mut Tx<'_>,
+    order: Uuid,
+    id: Uuid,
+    price: &Payable,
+    subtotal: i64,
+) -> Result<()> {
     let snapshot = parse(&price.snapshot)?;
     let line = json!({"name":snapshot["title"],"sku":null,"variant_name":null,"made_to_order":true,
                   "studio_quote":id,"model_version":price.model,"specification":snapshot["specification"],
@@ -267,13 +283,8 @@ async fn payable_confirm(
     sqlx::query(
         "INSERT INTO commerce_order_lines(id,order_id,studio_version_id,origin,quantity,unit_cents,stock_reserved,specification)
          VALUES($1,$2,$3,'studio_model',1,$4,false,$5::jsonb)",
-    ).bind(Uuid::new_v4()).bind(order).bind(price.model).bind(subtotal).bind(encode(&line)?).execute(&mut *tx).await?;
-    promotions::record_redemption(&mut tx, user, order, promotion.as_ref()).await?;
-    if total == 0 {
-        orders::set_status(&mut tx, order, "paid", Some(user)).await?;
-    }
-    tx.commit().await?;
-    Ok(private(json!({"id":order})))
+    ).bind(Uuid::new_v4()).bind(order).bind(price.model).bind(subtotal).bind(encode(&line)?).execute(&mut **tx).await?;
+    Ok(())
 }
 
 async fn estimated(

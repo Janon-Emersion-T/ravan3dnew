@@ -539,6 +539,7 @@ function services(project){
         if(quote.decision==='accepted'&&request.kind==='manufacturing'){
             const [label,code]=input('Promotion codes, separated by commas (optional)','text',{maxLength:168,autocomplete:'off'});
             if(quote.promotion_eligible)record.append(label);
+            record.append(link('Review delivery','/shop/delivery/?manufacturing='+encodeURIComponent(quote.id)));
             record.append(button('Review collection order',async()=>{
                 const checkout=root+'/quotes/'+quote.id+'/collection';
                 const promoCode=code.value.trim();

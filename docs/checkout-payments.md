@@ -2,6 +2,8 @@
 
 Collection orders use the existing catalog cart, Studio quotation, stock reservation and fulfillment records. Canadian shipping, approved catalog customization quotes and Studio credit packages also use these payment adapters and records. A customer can select Stripe from an unpaid eligible order. PostgreSQL stores a payable with the order owner, immutable checkout identity, CAD amount, tax snapshot and provider references. The cash confirmation and order cancellation handlers reject Stripe orders. The expiry worker releases stock after provider-confirmed Checkout expiry. Customer cancellation explicitly expires the provider session first.
 
+Customers can review Canadian delivery from a current staff-approved catalog customization request or an accepted Studio manufacturing quote. Checkout uses the customer's saved addresses, the applicable postal-prefix rate, the approved item dimensions and weight, and destination tax rules. Eligible service promotions are revalidated on confirmation. The order retains the approved specification and the delivery and tax snapshots. Collection and delivery share the same single-purchase restriction. Studio manufacturing uses the existing paid-order fulfillment gates and partner shipment tracking.
+
 ## Activate on isolated test data
 
 1. Set up a Stripe sandbox and a dedicated application database with test orders only.

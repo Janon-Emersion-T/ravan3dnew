@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Quote delivery | Ravan3D</title>
+    <link rel="stylesheet" href="/auth/auth.css">
+    <script type="module" src="/shop/delivery/quote.js"></script>
+</head>
+<body>
+<main>
+    <nav aria-label="Orders"><a href="/shop/?requests=1">Customization requests</a> <a href="/studio/">Creation Studio</a></nav>
+    <h1>Delivery for your quote</h1>
+    <p id="studio-status" role="status" tabindex="-1"></p>
+    <a href="/account/addresses/">Manage Canadian addresses</a>
+    <form id="delivery" hidden>
+        <label>Shipping address<select id="shipping" name="shipping" required></select></label>
+        <label>Billing address<select id="billing" name="billing"><option value="">Same as shipping</option></select></label>
+        <label>Promotion codes<input name="promo_code" maxlength="168" autocomplete="off"></label>
+        <button>Calculate delivery and tax</button>
+    </form>
+    <section id="review"></section>
+</main>
+</body>
+</html>

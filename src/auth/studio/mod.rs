@@ -20,7 +20,7 @@ mod processing;
 mod projects;
 mod provider;
 mod public_digital;
-mod services;
+pub(super) mod services;
 mod slicer;
 mod spec;
 mod talk;

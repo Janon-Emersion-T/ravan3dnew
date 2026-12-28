@@ -4,7 +4,7 @@ use serde::Serialize;
 use serde_json::Value;
 use sqlx::FromRow;
 
-mod collection;
+pub(super) mod collection;
 
 #[derive(Deserialize, FromRow, Serialize)]
 struct Rules {

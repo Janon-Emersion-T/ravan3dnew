@@ -50,6 +50,9 @@ async fn destination_checkout_freezes_addresses_tax_and_stock(pool: PgPool) {
     let selection = || Selection {
         shipping: address,
         billing: None,
+        customization: None,
+        manufacturing: None,
+        promo_code: None,
     };
     let mut tx = pool.begin().await.unwrap();
     let settings = policy(&mut tx).await.unwrap();
