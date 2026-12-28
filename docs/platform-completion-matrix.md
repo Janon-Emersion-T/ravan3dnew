@@ -38,8 +38,8 @@ This matrix tracks the numbered consolidated brief. A partially delivered sectio
 | 26. Shipment management | Incomplete | Staff dispatch and mark paid orders delivered. Partner assignments support multiple quantity-bounded packages with scoped dispatch and staff delivery confirmation. Customers see direct package tracking. Carrier callbacks and mixed-order shipment reconciliation remain open. |
 | 27. Refund management | Incomplete | Migration 0016 adds cash and Stripe sandbox refund records, caps, history and reconciliation. Successful Stripe-Tax-checked orders queue tax reversals, including partial adjustments. Line-item-specific refunds, customer requests and approval chains remain open. |
 | 28. Financial documents | Incomplete | Customers can download numbered PDF invoices, receipts, refund confirmations and credit notes for eligible orders, plus professional design and manufacturing quotations from Studio. Staff can configure business identity, branding and number prefixes. Migrations 0045 and 0064 add immutable PDF storage and quote linkage. HTTP fixtures verify concurrent issuance, owner isolation, customer-facing quotation amounts and byte-identical downloads after a branding update. Browser fixtures cover the settings page and customer download controls. Membership billing history uses the verified Stripe test invoice PDF for subscription invoices. Local fixture verification is complete and external sandbox verification remains open. Manufacturing purchase orders and date-scoped partner statements reuse the immutable PDF store. HTTP fixtures cover issuance races and supplier isolation, and rendered files were checked against approved costs and ledger balances. |
-| 29. Digital product configuration | Incomplete | Reviewed private versions can sell a configured digital license to the project owner. A public digital catalog remains open. |
-| 30. Digital entitlements | Incomplete | Owner-scoped entitlements use paid activation, immutable license terms, expiration, atomic download limits and refund suspension. Broader digital distribution remains open. |
+| 29. Digital product configuration | Incomplete | Approved versions with a licensed deliverable support owner purchases and explicit public publication with confirmed rights, searchable listings and license filters. |
+| 30. Digital entitlements | Incomplete | Owner-scoped entitlements use paid activation, immutable license terms, expiration, atomic download limits and refund suspension. Public buyers use the same entitlement records. Multiple simultaneous license options per listing remain open. |
 | 31. Dynamic membership tiers | Incomplete | Staff can configure tier priority, catalog discounts and monthly Studio credit grants. A paid Stripe test subscription can activate the same catalog discount and credit benefits. Plan switches remain open. |
 | 32. Membership assignment | Incomplete | Manual overrides and lifetime paid CAD spending qualification pass local tests. An active paid subscription takes precedence over spending qualification. Manual assignment retains priority. |
 | 33. Stripe subscriptions | External sandbox verification open | Monthly and annual CAD test plans support paid-invoice activation, renewal, cancellation and proration. Verified CAD payment intents bind automatically, including multiple intents for a single invoice. Staff can initiate sandbox refunds per payment allocation using password reauthentication. Signed events and staff reconciliation apply successful refunds once. Partial refunds reduce qualifying spend. Full refunds also end that invoice’s service benefits and revoke its recurring credits. Shared and out-of-band payments require staff review. |
@@ -127,7 +127,7 @@ This matrix tracks the numbered consolidated brief. A partially delivered sectio
 
 ## Resume order
 
-- Implement public digital listings and broader entitlements, then delivery checkout for approved catalog customization and Studio manufacturing quotes. Customer partial settlement and dispute tracking depend on additional payment evidence.
+- Implement delivery checkout for approved catalog customization and Studio manufacturing quotes, then unify eligible carts. Customer partial settlement and dispute tracking depend on additional payment evidence.
 - Verify subscription refund initiation and event delivery externally when Stripe sandbox credentials and the webhook endpoint are configured.
 - Add other documented Tripo processing operations with validated outputs.
 - Verify the Stripe Tax journal and reversals against a configured external sandbox. External sandbox verification is independent of remaining application work.
@@ -141,6 +141,8 @@ Payment aging passed the local signed webhook HTTP fixture, including authorizat
 Migration 0072 passed all 50 Rust tests with PostgreSQL 18. Local signed HTTP fixtures verified catalog pricing permissions, exact target margins, stale revisions, override floors, public pricing and cart prices. Desktop and mobile Edge smoke passed.
 
 Migration 0073 passed the 50 Rust tests and local signed HTTP smoke for professional design, digital, credit and membership pricing. The pricing forms passed JavaScript syntax checks.
+
+Migration 0074 passed 50 Rust tests and local signed HTTP fixtures covering private and public digital sales, publication rights, buyer access, withdrawal, replay, download limits and refunds. Existing desktop and mobile Edge smoke passed.
 
 ## End-to-end acceptance
 

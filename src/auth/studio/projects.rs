@@ -172,6 +172,8 @@ pub(super) async fn detail(
                        (SELECT jsonb_build_object('price_cents',CASE WHEN d.membership_discount THEN greatest(d.price_floor_cents,membership_unit_cents(d.price_cents,coalesce((SELECT discount_basis_points FROM effective_membership(p.user_id)),0))) ELSE d.price_cents END,'license',d.license)
                         FROM studio_digital_policies d WHERE d.version_id=x.id AND d.enabled AND d.artifact_id IS NOT NULL AND btrim(d.license_terms)<>''
                           AND (SELECT decision FROM studio_reviews WHERE version_id=x.id ORDER BY id DESC LIMIT 1)='approved') AS digital,
+                       CASE WHEN $2::uuid IS NULL THEN (SELECT jsonb_build_object('id',l.id,'title',l.title,'description',l.description,'published',l.published,'revision',l.revision)
+                            FROM studio_public_listings l WHERE l.version_id=x.id) END AS public_listing,
                        CASE WHEN $2::uuid IS NULL THEN (SELECT to_jsonb(d)-'artifact_id'
                           FROM studio_digital_policies d WHERE d.version_id=x.id) END AS digital_configuration,
                        (SELECT jsonb_build_object('decision',r.decision,'note',r.note,'approved_weight_g',r.approved_weight_g) FROM studio_reviews r

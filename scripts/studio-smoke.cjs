@@ -1692,6 +1692,34 @@ async function studioServiceSales(customer,stranger,staff,request,project,versio
     await call('/api/studio/projects/'+project+'/files/'+artifactId,{cookie,status:404});
     const digital='/api/studio/versions/'+version+'/digital';
     await call(digital+'?billing='+billing,{cookie:stranger.cookie,status:404});
+    const publication=op+'/publication';
+    const listing={title:'Public fixture',description:'Digital fixture',revision:0,rights_confirmed:true,published:true};
+    await call(publication,{cookie,method:'POST',body:listing,status:401});
+    await call(publication,{cookie:admin,method:'POST',body:{...listing,rights_confirmed:false},status:400});
+    const published=(await call(publication,{cookie:admin,method:'POST',body:listing})).result;
+    await call(publication,{cookie:admin,method:'POST',body:listing,status:409});
+    const catalog=(await call('/api/catalog/digital?license=personal&q=fixture')).result;
+    assert.deepEqual(catalog.items.map(item=>item.id),[published.id]);
+    for (const id of [project,version,artifactId,customer.id]) assert.ok(!JSON.stringify(catalog).includes(id));
+    const publicSale='/api/studio/digital/listings/'+published.id;
+    const buyer=await account();
+    const buyerBilling=(await call('/api/account/addresses',{method:'POST',cookie:buyer.cookie,body:{
+        label:'Billing',recipient:'Fixture buyer',line1:'3 Test Street',city:'Toronto',province:'ON',postal_code:'M5V 1A1'
+    }})).result.id;
+    const buyerQuote=(await call(publicSale+'?billing='+buyerBilling,{cookie:buyer.cookie})).result;
+    assert.equal(buyerQuote.quote.offer.title,listing.title);
+    assert.equal(buyerQuote.quote.offer.artifact_id,undefined);
+    const orderInput={key:randomUUID(),billing:buyerBilling,quote_version:buyerQuote.quote_version};
+    const publicOrder=(await call(publicSale,{cookie:buyer.cookie,method:'POST',body:orderInput})).result.id;
+    await call(publication,{cookie:admin,method:'POST',body:{...listing,published:false,revision:published.revision}});
+    await call(publicSale+'?billing='+buyerBilling,{cookie:buyer.cookie,status:404});
+    assert.equal((await call(publicSale,{cookie:buyer.cookie,method:'POST',body:orderInput})).result.id,publicOrder);
+    const publicDownload='/api/studio/digital/downloads/'+publicOrder;
+    await call(publicDownload,{cookie:buyer.cookie,method:'POST',status:404});
+    await call('/api/admin/orders/'+publicOrder,{cookie:admin,method:'POST',status:204,body:'confirm_payment'});
+    await call(publicDownload,{cookie,method:'POST',status:404});
+    await call(publicDownload,{cookie:buyer.cookie,method:'POST'});
+    console.log('Public digital catalog passed for rights, privacy, withdrawal, replay and buyer-scoped entitlements.');
     const digitalReview=(await call(digital+'?billing='+billing,{cookie})).result;
     assert.equal(digitalReview.quote.offer.artifact_id,undefined);
     assert.equal(digitalReview.quote.offer.license_terms,'Fixture personal-use license.');

@@ -1,6 +1,8 @@
 import { $, api, button, formAction, link, money, node, show } from '/studio/ui.js';
 
-const version = new URLSearchParams(location.search).get('version');
+const params = new URLSearchParams(location.search);
+const version = params.get('version');
+const listing = params.get('listing');
 const form = $('license-review');
 const panel = $('purchase-review');
 const billing = $('billing');
@@ -46,7 +48,7 @@ async function loadDownloads(){
 
 async function load(){
     await loadDownloads();
-    if(!version)return;
+    if(!version && !listing)return;
     const addresses=await api('/api/account/addresses');
     for(const a of addresses)billing.add(new Option([a.label,a.line1,a.province].join(', '),a.id));
     form.hidden=false;
@@ -57,7 +59,8 @@ async function load(){
 form.addEventListener('change',()=>panel.replaceChildren());
 formAction(form,async()=>{
     const choice={billing:billing.value,promo_code:$('promo-code').value.trim()};
-    const endpoint='/api/studio/versions/'+encodeURIComponent(version)+'/digital';
+    const endpoint=listing ? '/api/studio/digital/listings/'+encodeURIComponent(listing)
+        : '/api/studio/versions/'+encodeURIComponent(version)+'/digital';
     panel.replaceChildren();
     const reviewed=await api(endpoint+'?'+new URLSearchParams(choice));
     if(choice.billing!==billing.value||choice.promo_code!==$('promo-code').value.trim())return;

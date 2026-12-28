@@ -65,3 +65,9 @@ See the [platform completion matrix](platform-completion-matrix.md) for active g
 Staff with catalog.pricing.manage can edit a product and load cost-based pricing for it or a variant. Use CAD cents for base cost, overhead, packaging, fixed fees, minimum price and optional override. Enter markup or target margin and processing fees in basis points. A save requires a reason and the current revision. The audit log records the inputs and result. Only staff with this permission can read the policy.
 
 The policy takes precedence over fixed sale prices. A variant with its own policy uses its own price and floor. Otherwise it inherits the product floor and membership setting, with any fixed variant price raised to that floor. Membership and promotion discounts cannot reduce a line below its minimum. The customization estimate uses the current offer. A staff quote freezes the applicable floor times quantity at review. Existing quotes and orders keep their original terms.
+
+## Digital catalog
+
+Staff with commerce.digital.publish can publish an approved version with an enabled digital policy, a licensed GLB and license terms. Confirm distribution rights and provide a public title and description. The catalog at /shop/digital/ supports search and license filters. It uses a separate public listing ID. Replacing the deliverable, disabling the policy or withdrawing approval removes the listing. Recheck rights before publishing again.
+
+Buyers review the license, billing address, taxes and any promotions through the existing Studio digital checkout. A paid entitlement retains its original file, license, expiration and download limit after withdrawal. Access remains scoped to the purchaser.

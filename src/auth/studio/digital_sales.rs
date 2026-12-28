@@ -1,5 +1,6 @@
 use super::*;
 use axum::{
+    Extension,
     body::Bytes,
     extract::{DefaultBodyLimit, Path, Query},
     routing::put,
@@ -11,6 +12,14 @@ use sqlx::FromRow;
 struct Offer {
     title: String,
     artifact_id: Uuid,
+    #[serde(skip)]
+    version_id: Uuid,
+    #[serde(skip)]
+    price_floor_cents: i64,
+    #[serde(skip)]
+    membership_discount: bool,
+    listing_id: Option<Uuid>,
+    listing_revision: Option<i64>,
     price_cents: i64,
     license: String,
     license_terms: String,
@@ -48,16 +57,19 @@ struct Confirm {
 async fn quote(
     tx: &mut Tx<'_>,
     user: Uuid,
-    version: Uuid,
+    id: Uuid,
+    public: bool,
     choice: Choose,
     reserve: bool,
 ) -> Result<Quote> {
-    let mut offer:Offer=sqlx::query_as("SELECT p.title,d.artifact_id,d.price_cents,d.license,d.license_terms,d.max_downloads,d.entitlement_days
+    let mut offer:Offer=sqlx::query_as("SELECT coalesce(l.title,p.title) AS title,d.artifact_id,d.price_cents,d.license,d.license_terms,d.max_downloads,d.entitlement_days,
+        v.id AS version_id,d.price_floor_cents,d.membership_discount,l.id AS listing_id,l.revision AS listing_revision
         FROM studio_versions v JOIN studio_projects p ON p.id=v.project_id
         JOIN studio_digital_policies d ON d.version_id=v.id
-        WHERE v.id=$1 AND p.user_id=$2 AND p.state<>'deleted' AND d.enabled AND d.artifact_id IS NOT NULL AND btrim(d.license_terms)<>''
+        LEFT JOIN studio_public_digital_catalog l ON l.version_id=v.id AND $3
+        WHERE (CASE WHEN $3::boolean THEN l.id=$1 ELSE v.id=$1 AND p.user_id=$2 END) AND p.state<>'deleted' AND d.enabled AND d.artifact_id IS NOT NULL AND btrim(d.license_terms)<>''
           AND (SELECT decision FROM studio_reviews WHERE version_id=v.id ORDER BY id DESC LIMIT 1)='approved'
-        FOR SHARE OF p,d").bind(version).bind(user).fetch_optional(&mut **tx).await?.ok_or(MISSING)?;
+        FOR SHARE OF p,d").bind(id).bind(user).bind(public).fetch_optional(&mut **tx).await?.ok_or(MISSING)?;
     let billing = addresses::address(tx, user, choice.billing).await?;
     let tax_basis_points: i32 = sqlx::query_scalar(
         "SELECT basis_points FROM studio_service_tax_rules
@@ -77,9 +89,14 @@ async fn quote(
     if instructions.trim().is_empty() {
         return Err(UNAVAILABLE);
     }
-    let (floor,member):(i64,bool)=sqlx::query_as("SELECT price_floor_cents,membership_discount FROM studio_digital_policies WHERE version_id=$1")
-        .bind(version).fetch_one(&mut **tx).await?;
-    let price = service_pricing::member_price(tx, user, offer.price_cents, floor, member).await?;
+    let price = service_pricing::member_price(
+        tx,
+        user,
+        offer.price_cents,
+        offer.price_floor_cents,
+        offer.membership_discount,
+    )
+    .await?;
     offer.price_cents = price.subtotal;
     let promotion = promotions::review_service_price(
         tx,
@@ -115,12 +132,13 @@ fn version_of(quote: &Quote) -> Result<String> {
 async fn preview(
     State(db): State<PgPool>,
     h: HeaderMap,
-    Path(version): Path<Uuid>,
+    Path(id): Path<Uuid>,
+    Extension(public): Extension<bool>,
     Query(choice): Query<Choose>,
 ) -> Result<Response> {
     let user = owner(&db, &h).await?;
     let mut tx = db.begin().await?;
-    let review = quote(&mut tx, user, version, choice, false).await?;
+    let review = quote(&mut tx, user, id, public, choice, false).await?;
     let mut public = json!({"quote":review,"quote_version":version_of(&review)?,"currency":"CAD"});
     if let Some(offer) = public["quote"]["offer"].as_object_mut() {
         offer.remove("artifact_id");
@@ -128,23 +146,24 @@ async fn preview(
     Ok(private(public))
 }
 
-async fn place(db: &PgPool, user: Uuid, version: Uuid, input: Confirm) -> Result<Uuid> {
+async fn place(db: &PgPool, user: Uuid, id: Uuid, public: bool, input: Confirm) -> Result<Uuid> {
     let mut tx = db.begin().await?;
     cart::lock_account(&mut tx, user).await?;
-    let prior:Option<(Uuid,Option<Uuid>)>=sqlx::query_as("SELECT o.id,s.version_id FROM commerce_orders o
+    let prior:Option<(Uuid,Option<Uuid>)>=sqlx::query_as("SELECT o.id,CASE WHEN $3 THEN s.listing_id WHEN s.listing_id IS NULL THEN s.version_id END FROM commerce_orders o
         LEFT JOIN studio_digital_sales s ON s.order_id=o.id WHERE o.user_id=$1 AND o.checkout_key=$2")
-        .bind(user).bind(input.key).fetch_optional(&mut *tx).await?;
+        .bind(user).bind(input.key).bind(public).fetch_optional(&mut *tx).await?;
     if let Some((order, source)) = prior {
-        return if source == Some(version) {
+        return if source == Some(id) {
             Ok(order)
         } else {
             Err(CHANGED)
         };
     }
-    let review = quote(&mut tx, user, version, input.choice, true).await?;
+    let review = quote(&mut tx, user, id, public, input.choice, true).await?;
     if input.quote_version != version_of(&review)? {
         return Err(CHANGED);
     }
+    let version = review.offer.version_id;
     let prior:Option<Uuid>=sqlx::query_scalar("SELECT o.id FROM studio_digital_sales s JOIN commerce_orders o ON o.id=s.order_id
         WHERE o.user_id=$1 AND s.version_id=$2 AND s.artifact_id=$3 AND s.license=$4
           AND (o.status='awaiting_payment' OR (o.status='paid' AND s.expires_at>now() AND s.revoked_at IS NULL AND s.downloads<s.max_downloads))
@@ -162,10 +181,10 @@ async fn place(db: &PgPool, user: Uuid, version: Uuid, input: Confirm) -> Result
         VALUES($1,$2,$3,'bank_transfer','studio_digital','CAD',$4,$5,$6,1,$7,'',$8,now()+make_interval(hours=>$9))")
         .bind(order).bind(user).bind(input.key).bind(subtotal).bind(review.tax_cents).bind(review.total_cents)
         .bind(review.tax_basis_points).bind(&review.instructions).bind(review.hold_hours).execute(&mut *tx).await?;
-    sqlx::query("INSERT INTO studio_digital_sales(order_id,version_id,artifact_id,license,max_downloads,entitlement_days,billing_snapshot,license_terms)
-        VALUES($1,$2,$3,$4,$5,$6,$7::jsonb,$8)")
+    sqlx::query("INSERT INTO studio_digital_sales(order_id,version_id,artifact_id,license,max_downloads,entitlement_days,billing_snapshot,license_terms,listing_id)
+        VALUES($1,$2,$3,$4,$5,$6,$7::jsonb,$8,$9)")
         .bind(order).bind(version).bind(o.artifact_id).bind(&o.license).bind(o.max_downloads).bind(o.entitlement_days)
-        .bind(encode(&review.billing)?).bind(&o.license_terms).execute(&mut *tx).await?;
+        .bind(encode(&review.billing)?).bind(&o.license_terms).bind(o.listing_id).execute(&mut *tx).await?;
     sqlx::query("INSERT INTO commerce_order_lines(id,order_id,studio_version_id,origin,quantity,unit_cents,stock_reserved,specification)
         VALUES($1,$2,$3,'studio_digital',1,$4,false,$5::jsonb)").bind(Uuid::new_v4()).bind(order).bind(version)
         .bind(subtotal).bind(encode(&json!({"name":format!("Digital model — {}",o.title),"license":o.license,
@@ -181,12 +200,15 @@ async fn place(db: &PgPool, user: Uuid, version: Uuid, input: Confirm) -> Result
 async fn confirm(
     State(db): State<PgPool>,
     h: HeaderMap,
-    Path(version): Path<Uuid>,
+    Path(id): Path<Uuid>,
+    Extension(public): Extension<bool>,
     Json(input): Json<Confirm>,
 ) -> Result<Response> {
     origin(&h)?;
     let user = owner(&db, &h).await?;
-    Ok(private(json!({"id":place(&db,user,version,input).await?})))
+    Ok(private(
+        json!({"id":place(&db,user,id,public,input).await?}),
+    ))
 }
 
 pub(in crate::auth) async fn account_paid_order(tx: &mut Tx<'_>, order: Uuid) -> Result<()> {
@@ -234,9 +256,9 @@ async fn listing(State(db): State<PgPool>, h: HeaderMap) -> Result<Response> {
     let user = owner(&db, &h).await?;
     let raw:String=sqlx::query_scalar("SELECT coalesce(jsonb_agg(to_jsonb(d) ORDER BY created_at DESC),'[]')::text FROM (
         SELECT o.id,o.created_at,o.status,s.license,s.license_terms,s.max_downloads,s.downloads,s.expires_at,
-          s.revoked_at IS NOT NULL AS revoked,f.name
+          s.revoked_at IS NOT NULL AS revoked,coalesce(line.specification->>'name',f.name) AS name
         FROM studio_digital_sales s JOIN commerce_orders o ON o.id=s.order_id
-        JOIN studio_files f ON f.id=s.artifact_id WHERE o.user_id=$1 ORDER BY o.created_at DESC LIMIT 100
+        JOIN studio_files f ON f.id=s.artifact_id JOIN commerce_order_lines line ON line.order_id=o.id AND line.origin='studio_digital' WHERE o.user_id=$1 ORDER BY o.created_at DESC LIMIT 100
         ) d").bind(user).fetch_one(&db).await?;
     Ok(private(parse(&raw)?))
 }
@@ -353,7 +375,11 @@ pub(super) fn routes() -> Router<PgPool> {
     Router::new()
         .route(
             "/api/studio/versions/{id}/digital",
-            get(preview).post(confirm),
+            get(preview).post(confirm).layer(Extension(false)),
+        )
+        .route(
+            "/api/studio/digital/listings/{id}",
+            get(preview).post(confirm).layer(Extension(true)),
         )
         .route("/api/studio/digital/downloads", get(listing))
         .route("/api/studio/digital/downloads/{order}", post(download))

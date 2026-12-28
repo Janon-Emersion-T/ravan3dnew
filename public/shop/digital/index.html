@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Digital models | Ravan3D</title>
+    <link rel="stylesheet" href="/auth/auth.css">
+    <link rel="stylesheet" href="/shop/catalog.css">
+    <script type="module" src="/shop/digital/catalog.js"></script>
+</head>
+<body>
+<main class="catalog">
+    <nav aria-label="Shop"><a href="/shop/">Printed products</a> <a href="/studio/digital/">Licensed downloads</a></nav>
+    <h1>Digital models</h1>
+    <form id="filter">
+        <label>Search<input name="q" type="search" maxlength="120"></label>
+        <label>License<select name="license"><option value="">All licenses</option>
+            <option value="personal">Personal</option><option value="commercial">Commercial</option>
+        </select></label>
+        <button>Search</button>
+    </form>
+    <p id="studio-status" role="status" tabindex="-1"></p>
+    <div class="catalog-grid" id="listings"></div>
+    <nav id="pagination" aria-label="Digital catalog pages">
+        <button id="previous" disabled>Previous page</button><button id="next" disabled>Next page</button>
+    </nav>
+</main>
+</body>
+</html>

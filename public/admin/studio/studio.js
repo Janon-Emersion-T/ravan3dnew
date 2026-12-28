@@ -168,6 +168,18 @@ async function openProject(item){
             show('Private licensed deliverable saved.');
         });
         digital.append(uploadDeliverable);
+        const publication=version.public_listing;
+        if(version.digital_configuration){
+            const listing=quickForm([
+                ['title','text'],['description','textarea'],['rights_confirmed','checkbox'],['published','checkbox']
+            ],async body=>{
+                await api(root+'/versions/'+version.id+'/publication',{method:'POST',body:{
+                    ...body,description:body.description??'',revision:publication?.revision??0
+                }});
+                await refreshProject();
+            },'Save public listing',publication??{});
+            digital.append(node('h3','Public digital catalog'),node('p','Confirm distribution rights before publishing. Use a public title and description. Replacing the file withdraws the listing.'),listing);
+        }
         card.append(digital);area.append(card);
     }
     for(const req of project.requests){
