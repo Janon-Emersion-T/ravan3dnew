@@ -2067,11 +2067,15 @@ async function studioServiceSales(customer,stranger,staff,request,project,versio
     assert.equal(review.subtotal_cents,10200);
     assert.equal(review.shipping_cents,2769);
     assert.equal(review.tax_cents,1686);
-    const input={choice,key:randomUUID(),quote_version:review.quote_version};
+    assert.ok(review.payment_methods.includes('bank_transfer'));
+    assert.ok(!review.payment_methods.includes('cash_on_collection'));
+    const input={choice,key:randomUUID(),quote_version:review.quote_version,payment_method:'bank_transfer'};
+    await call(combined+'confirm',{cookie:mixed.cookie,method:'POST',body:{...input,payment_method:'cash_on_collection'},status:409});
     const submit=()=>call(combined+'confirm',{cookie:mixed.cookie,method:'POST',body:input});
     const [one,two]=await Promise.all([submit(),submit()]);
     const mixedOrder=one.result.id;
     assert.equal(two.result.id,mixedOrder);
+    await call(combined+'confirm',{cookie:mixed.cookie,method:'POST',body:{...input,payment_method:'stripe'},status:409});
     assert.equal(sql("SELECT count(*) FROM commerce_promotion_redemptions WHERE order_id='"+mixedOrder+"'"),'1');
     await call(combined+'confirm',{cookie:mixed.cookie,method:'POST',body:{...input,key:randomUUID()},status:409});
     assert.equal(sql("SELECT stock FROM catalog_products WHERE id='"+stockItem+"'"),'1');

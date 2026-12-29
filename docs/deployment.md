@@ -9,6 +9,7 @@ Use a disposable environment for candidate acceptance. Production activation req
 - Start the executable in the deployment directory containing the matching `public/` tree. Studio assets, private evidence, and issued financial documents are database-backed. Include them in database backups and restrict direct database access.
 - Bind `BIND_ADDR` to a private listener such as `127.0.0.1:3000`. Set `APP_URL` to the canonical HTTPS origin. Terminate TLS at the proxy and preserve the request host and origin. Leave secure cookies enabled outside isolated HTTP fixtures.
 - Provide a high-entropy `AUTH_MFA_KEY` string and a Base64-encoded 32-byte `STUDIO_MASTER_KEY` through the secret store. Preserve these across upgrades and restores. Plan a separate, verified migration before changing encryption keys.
+- Configure Stripe with the mode-specific values in the [payments guide](checkout-payments.md). Stripe mode binds to the application database at startup. Keep sandbox fixtures and live orders in separate databases and secret stores.
 - Configure SMTP with `SMTP_HOST`, `SMTP_PORT`, `SMTP_USERNAME`, `SMTP_PASSWORD`, and `SMTP_FROM_EMAIL`. The application connects using STARTTLS.
 - For operational slicing, point `STUDIO_PRUSA_SLICER_BIN` to the trusted PrusaSlicer 2.9.4 CLI. Use the console executable on Windows. Configure a printer profile and verify a representative private model. The geometry worker runs from the application executable. Commerce, Studio and mail workers start with the service.
 - Run the application under a dedicated service identity, capture stdout and stderr in restricted logs, and monitor readiness, queue age, and reconciliation failures.
@@ -41,11 +42,19 @@ tar -czf "$work/ravan3d-$commit-linux.tar.gz" -C "$work/runtime" .
 
 Review the archive listing and store the checksum with the release record. SQL migrations are compiled into the binary. The runtime bundle contains only the executable, matching public assets, and the revision marker. Keep configuration, customer files, development databases, and credentials outside the bundle.
 
-### Migration checksums on existing databases
+### Verify the Linux target before activation
+
+Record the target distribution and architecture, exact application revision, native toolchain and PrusaSlicer CLI version. On an authorized disposable Linux host, exercise a Manifold worker edit and its timeout and memory limits, a headless slice of a private model, restored private asset and financial document access, PostgreSQL startup, and the Studio, mail and commerce job loops with external dispatch isolated. Record those results separately from local implementation and Windows fixture results.
+
+### Verify migration checksums on a restored target database
 
 Build from a fresh checkout or the source archive so all SQL migrations have canonical LF line endings. Windows checkouts made before the line-ending rule can contain mixed or CRLF migration files. SQLx checks the exact migration bytes that were applied. A restore from such an installation can fail with `VersionMismatch` even if the SQL statements are identical.
 
-Rehearse against a copy of the actual target database before changeover. If SQLx reports a mismatch, preserve the production database and migration ledger, and locate the exact migration files used by that installation. A compatible build must reproduce those previously applied bytes after they are verified against the ledger. If those sources are unavailable, resolve the upgrade with the database owner before scheduling downtime. Keep checksum validation enabled and preserve the original ledger.
+1. Restore an authorized backup of the actual target database into an isolated PostgreSQL database. Use restricted test credentials and block outbound access to real payment, AI and mail endpoints. Keep the original backup available for a repeat restore.
+2. Query the restored ledger using `SELECT version, description, success, encode(checksum, 'hex') FROM _sqlx_migrations ORDER BY version;`. Record the results in the restricted rehearsal log. On Linux, run `sha384sum migrations/*.sql` from the exact candidate build source and compare every applied version with the restored ledger.
+3. On a mismatch, locate the deployed revision and exact historical build inputs. Compare their bytes with the restored checksum. Check LF and CRLF byte variants in disposable files to identify line-ending differences. Treat a checksum difference with unknown provenance as unresolved.
+4. Create a separate compatibility build only from the exact historical bytes verified against every applied ledger entry, combined with the new migrations from the candidate. Retain the byte manifest, source provenance and artifact identity. If the exact inputs are unavailable, escalate to the database owner before scheduling changeover. Leave historical SQLx ledger records intact and validation enabled.
+5. Start the verified build against a fresh restore. Confirm existing ledger rows retain their original checksums, the new versions apply successfully, and readiness, private files, financial totals and background jobs pass. Rehearse restoring the original backup with the previous build. A fresh database test and an upgrade rehearsal provide separate evidence.
 
 For rehearsal, provision PostgreSQL 15 or newer with a dedicated Ravan3D database and role. Start the bundle in its own working directory with the environment described above and disposable credentials. On Linux, install a compatible PrusaSlicer 2.9.4 CLI from the approved distribution for the target architecture. Set the executable path, check its version and headless invocation, then run a bounded private slicer fixture.
 

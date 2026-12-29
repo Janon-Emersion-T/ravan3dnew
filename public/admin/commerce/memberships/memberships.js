@@ -123,13 +123,22 @@ async function loadInvoices(path){
                 +' ? '+new Date(refund.at).toLocaleDateString()+' ? '+refund.id));
             row.append(entries);
         }
+        if(record.disputes.length){
+            const entries=node('ul');
+            for(const dispute of record.disputes){
+                entries.append(node('li',dispute.dispute_id+' ? '+money(dispute.amount_cents)
+                    +' ? '+dispute.status.replaceAll('_',' ')));
+            }
+            row.append(entries);
+        }
         const invoicePath=path+'/'+encodeURIComponent(record.invoice_id);
         for(const payment of record.payments){
             const allocation=node('div');
             allocation.append(node('p',payment.payment_intent+' · '+money(payment.paid_cents)
                 +' paid · '+money(payment.refunded_cents)+' refunded'
                 +(payment.active_request?' · Refund '+payment.active_request.status.replaceAll('_',' '):'')));
-            const form=refundForm(invoicePath,payment);
+            if(payment.dispute_held)allocation.append(node('p','Refunds are held for this disputed payment.'));
+            const form=payment.dispute_held ? null : refundForm(invoicePath,payment);
             if(form)allocation.append(form);
             row.append(allocation);
         }

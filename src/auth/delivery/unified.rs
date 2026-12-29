@@ -30,7 +30,36 @@ struct ServicePromotion {
 struct Confirm {
     key: Uuid,
     quote_version: String,
+    payment_method: Option<PaymentMethod>,
     choice: Choice,
+}
+
+#[derive(Clone, Copy, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+enum PaymentMethod {
+    CashOnCollection,
+    BankTransfer,
+    Stripe,
+}
+
+impl Review {
+    fn manual_method(&self) -> PaymentMethod {
+        if self.collection.is_some() {
+            PaymentMethod::CashOnCollection
+        } else {
+            PaymentMethod::BankTransfer
+        }
+    }
+
+    fn hold_hours(&self) -> i32 {
+        self.collection
+            .as_ref()
+            .map_or(self.policy.hold_hours, |policy| policy.hold_hours)
+    }
+
+    fn stripe_has_payable_amount_and_hold(&self) -> bool {
+        self.hold_hours() >= 1 && (50..=99_999_999).contains(&self.total)
+    }
 }
 
 struct Review {
@@ -306,8 +335,15 @@ async fn preview(
     {
         check_provider_tax(&db, user, &draft.policy, delivery, &draft.version).await?;
     }
+    let mut methods = Vec::new();
+    if draft.total > 0 {
+        methods.push(draft.manual_method());
+        if draft.stripe_has_payable_amount_and_hold() && payments::available(&db).await? {
+            methods.push(PaymentMethod::Stripe);
+        }
+    }
     Ok(private(
-        json!({"subtotal_cents":draft.subtotal,"tax_cents":draft.tax,
+        json!({"payment_methods":methods,"stripe_livemode":payments::stripe_livemode(),"subtotal_cents":draft.subtotal,"tax_cents":draft.tax,
         "shipping_cents":draft.shipping(),"total_cents":draft.total,"quote_version":draft.version}),
     ))
 }
@@ -358,11 +394,15 @@ async fn confirm(
     let user = customer(&db, &h).await?.0;
     let mut tx = db.begin().await?;
     cart::lock_account(&mut tx, user).await?;
+    let submitted_version = match input.payment_method {
+        Some(method) => super::version(&input.quote_version, &method)?,
+        None => input.quote_version.clone(),
+    };
     let previous: Option<(Uuid,Option<String>)> = sqlx::query_as(
         "SELECT id,unified_checkout_version FROM commerce_orders WHERE user_id=$1 AND checkout_key=$2")
         .bind(user).bind(input.key).fetch_optional(&mut *tx).await?;
     if let Some((order, version)) = previous {
-        return if version.as_deref() == Some(&input.quote_version) {
+        return if version.as_deref() == Some(&submitted_version) {
             Ok(private(json!({"id":order})))
         } else {
             Err(CONFLICT)
@@ -387,26 +427,43 @@ async fn confirm(
             snapshot["stripe_tax_calculation"] = json!(id);
         }
     }
-    let (method, channel, revision, location, instructions, hold) =
-        if let Some(collection) = &draft.collection {
-            (
-                "cash_on_collection",
-                "collection",
-                collection.revision,
-                collection.location.as_str(),
-                collection.instructions.as_str(),
-                collection.hold_hours,
-            )
-        } else {
-            (
-                "bank_transfer",
-                "shipping",
-                draft.policy.revision,
-                "",
-                draft.policy.transfer_instructions.as_str(),
-                draft.policy.hold_hours,
-            )
-        };
+    let selected = input
+        .payment_method
+        .unwrap_or_else(|| draft.manual_method());
+    let method = match selected {
+        PaymentMethod::Stripe if draft.stripe_has_payable_amount_and_hold() => {
+            if !payments::configured()
+                || !sqlx::query_scalar::<_, bool>(
+                    "SELECT stripe_enabled FROM payment_settings FOR SHARE",
+                )
+                .fetch_one(&mut *tx)
+                .await?
+            {
+                return Err(CONFLICT);
+            }
+            "stripe"
+        }
+        PaymentMethod::CashOnCollection if selected == draft.manual_method() => {
+            "cash_on_collection"
+        }
+        PaymentMethod::BankTransfer if selected == draft.manual_method() => "bank_transfer",
+        _ => return Err(CONFLICT),
+    };
+    let (channel, revision, location, instructions) = if let Some(collection) = &draft.collection {
+        (
+            "collection",
+            collection.revision,
+            collection.location.as_str(),
+            collection.instructions.as_str(),
+        )
+    } else {
+        (
+            "shipping",
+            draft.policy.revision,
+            "",
+            draft.policy.transfer_instructions.as_str(),
+        )
+    };
     let order = Uuid::new_v4();
     sqlx::query("INSERT INTO commerce_orders(id,user_id,checkout_key,payment_method,delivery_method,currency,
             subtotal_cents,tax_cents,total_cents,shipping_cents,delivery_snapshot,policy_revision,tax_basis_points,location,instructions,expires_at,unified_checkout_version)
@@ -414,7 +471,7 @@ async fn confirm(
         .bind(order).bind(user).bind(input.key).bind(method).bind(channel)
         .bind(draft.subtotal).bind(draft.tax).bind(draft.total).bind(draft.shipping()).bind(delivery_snapshot)
         .bind(revision).bind(draft.collection.as_ref().map_or(0,|p|p.tax_basis_points))
-        .bind(location).bind(instructions).bind(hold).bind(&draft.version).execute(&mut *tx).await?;
+        .bind(location).bind(instructions).bind(draft.hold_hours()).bind(&submitted_version).execute(&mut *tx).await?;
     if input.choice.include_cart {
         promotions::record(&mut tx, user, order, draft.promotion.as_ref()).await?;
         checkout::store_lines(

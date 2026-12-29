@@ -255,6 +255,25 @@ async fn checkout_reconciles_authenticated_payments_without_double_fulfillment(p
             .unwrap(),
         1
     );
+    let unstarted = seed_order(&pool, user, product).await;
+    let overdue = seed_order(&pool, user, product).await;
+    sqlx::query("UPDATE commerce_orders SET payment_method='stripe' WHERE id IN ($1,$2)")
+        .bind(unstarted)
+        .bind(overdue)
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert!(!orders::cancel_unstarted_stripe(&pool, unstarted, other).await.unwrap());
+    assert!(orders::cancel_unstarted_stripe(&pool, unstarted, user).await.unwrap());
+    assert!(orders::cancel_unstarted_stripe(&pool, unstarted, user).await.unwrap());
+    assert_eq!(order_status(&pool, unstarted).await, "cancelled");
+    sqlx::query("UPDATE commerce_orders SET expires_at=now()-interval '1 second' WHERE id=$1")
+        .bind(overdue)
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert!(orders::expire_one(&pool).await.unwrap());
+    assert_eq!(order_status(&pool, overdue).await, "expired");
     server.abort();
 }
 

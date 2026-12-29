@@ -22,8 +22,7 @@ pub(super) async fn price(
     let (has_generic, has_scoped, blocked): (bool, bool, bool) = sqlx::query_as(
         "SELECT EXISTS(SELECT 1 FROM commerce_refunds WHERE order_id=$1 AND allocation IS NULL AND status NOT IN ('failed','canceled')),
                 EXISTS(SELECT 1 FROM commerce_refunds WHERE order_id=$1 AND allocation IS NOT NULL AND status NOT IN ('failed','canceled')),
-                EXISTS(SELECT 1 FROM stripe_tax_jobs WHERE order_id=$1 AND refund_id IS NULL
-                       UNION ALL SELECT 1 FROM commerce_refunds WHERE order_id=$1 AND allocation IS NOT NULL
+                EXISTS(SELECT 1 FROM commerce_refunds WHERE order_id=$1 AND allocation IS NOT NULL
                        AND status NOT IN ('failed','canceled','succeeded'))",
     )
     .bind(order)
@@ -38,7 +37,7 @@ pub(super) async fn price(
     if has_generic || blocked {
         return Err(INVALID);
     }
-    match *selection {
+    let result = match *selection {
         Selection::Shipping => {
             let (tax, already): (Option<i64>,bool)=sqlx::query_as(
                 "SELECT (checkout_tax_evidence->>'shipping_tax_cents')::bigint,
@@ -50,7 +49,7 @@ pub(super) async fn price(
                 return Err(INVALID);
             }
             let tax = tax_evidence(recorded, tax)?;
-            Ok(Some((recorded.shipping_cents + tax, tax)))
+            (recorded.shipping_cents + tax, tax)
         }
         Selection::Line { line_id, quantity } => {
             let (unit, count, tax, used): (i64,i32,Option<i64>,i64)=sqlx::query_as(
@@ -71,9 +70,18 @@ pub(super) async fn price(
             let tax = tax_evidence(recorded, tax)?;
             let apportioned = |units: i64| i128::from(tax) * i128::from(units) / i128::from(count);
             let tax = i64::try_from(apportioned(next) - apportioned(used)).map_err(|_| INVALID)?;
-            Ok(Some((unit * i64::from(quantity) + tax, tax)))
+            (unit * i64::from(quantity) + tax, tax)
         }
-    }
+    };
+    super::tax_ledger::require_scoped_sale(
+        tx,
+        order,
+        matches!(selection, Selection::Shipping),
+        result.0 - result.1,
+        result.1,
+    )
+    .await?;
+    Ok(Some(result))
 }
 
 fn tax_evidence(order: &Order, tax: Option<i64>) -> Result<i64> {

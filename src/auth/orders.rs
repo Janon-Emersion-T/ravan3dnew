@@ -57,7 +57,8 @@ pub(super) async fn order_detail(
             'tax_cents', o.tax_cents, 'total_cents', o.total_cents, 'location', o.location,
             'shipping_cents',o.shipping_cents,'delivery',o.delivery_snapshot,'design_stage',o.design_stage,
             'checkout_tax_evidence',o.checkout_tax_evidence,
-            'stripe_eligible',o.payment_method='stripe' OR commerce_payment_allowed(o.id,'stripe'),
+            'stripe_attempted',EXISTS(SELECT 1 FROM commerce_payables p WHERE p.order_id=o.id),
+            'stripe_eligible',EXISTS(SELECT 1 FROM commerce_payables p WHERE p.order_id=o.id) OR commerce_payment_allowed(o.id,'stripe'),
             'shipment',(SELECT to_jsonb(s)-'order_id' FROM commerce_shipments s WHERE s.order_id=o.id),
             'instructions', CASE WHEN o.payment_method='stripe' AND o.delivery_method<>'collection' THEN '' ELSE o.instructions END, 'expires_at', o.expires_at, 'created_at', o.created_at,
             'partner_shipments', (SELECT coalesce(jsonb_agg(jsonb_build_object('quantity',s.quantity,
@@ -104,15 +105,16 @@ pub(super) async fn order_detail(
             && data["total_cents"]
                 .as_i64()
                 .is_some_and(|cents| (50..=99_999_999).contains(&cents))
-            && (data["payment_method"] == "stripe"
+            && (data["stripe_attempted"] == true
                 || data["expires_at"]
                     .as_str()
                     .and_then(|v| chrono::DateTime::parse_from_rfc3339(v).ok())
-                    .is_some_and(|v| v > chrono::Utc::now() + chrono::Duration::hours(1)))
+                    .is_some_and(|v| v > chrono::Utc::now() + chrono::Duration::minutes(33)))
             && payments::available(db).await?
     );
     if let Some(fields) = data.as_object_mut() {
         fields.remove("stripe_eligible");
+        fields.remove("stripe_attempted");
     }
     data["refunds"] = payments::refunds::history(db, id, owner.is_none()).await?;
     Ok(Json(data))
@@ -390,6 +392,36 @@ async fn cancel(
     Ok(StatusCode::NO_CONTENT)
 }
 
+pub(super) async fn cancel_unstarted_stripe(db: &PgPool, id: Uuid, user: Uuid) -> Result<bool> {
+    let mut tx = db.begin().await?;
+    let status: Option<String> = sqlx::query_scalar(
+        "SELECT status FROM commerce_orders
+         WHERE id=$1 AND user_id=$2 AND payment_method='stripe' FOR UPDATE",
+    )
+    .bind(id)
+    .bind(user)
+    .fetch_optional(&mut *tx)
+    .await?;
+    if status.as_deref() == Some("cancelled") {
+        return Ok(true);
+    }
+    if status.as_deref() != Some("awaiting_payment") {
+        return Ok(false);
+    }
+    let attempted: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM commerce_payables WHERE order_id=$1)",
+    )
+    .bind(id)
+    .fetch_one(&mut *tx)
+    .await?;
+    if attempted {
+        return Ok(false);
+    }
+    set_status(&mut tx, id, "cancelled", Some(user)).await?;
+    tx.commit().await?;
+    Ok(true)
+}
+
 async fn staff_transition(
     State(db): State<PgPool>,
     h: HeaderMap,
@@ -409,7 +441,12 @@ pub(super) async fn expire_one(db: &PgPool) -> Result<bool> {
     let mut tx = db.begin().await?;
     let next: Option<Uuid> = sqlx::query_scalar(
         "SELECT id FROM commerce_orders WHERE status = 'awaiting_payment' AND expires_at <= now()
-           AND payment_method IN ('cash_on_collection','bank_transfer')
+           AND (
+               payment_method IN ('cash_on_collection','bank_transfer')
+               OR (payment_method='stripe' AND NOT EXISTS (
+                   SELECT 1 FROM commerce_payables p WHERE p.order_id=commerce_orders.id
+               ))
+           )
            AND NOT EXISTS (SELECT 1 FROM commerce_manual_payment_totals t WHERE t.order_id=commerce_orders.id)
          ORDER BY expires_at, id LIMIT 1 FOR UPDATE SKIP LOCKED",
     )

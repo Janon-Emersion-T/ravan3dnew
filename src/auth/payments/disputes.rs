@@ -64,11 +64,23 @@ pub(super) async fn ingest(
     let order: Option<Uuid> = sqlx::query_scalar(
         "SELECT order_id FROM commerce_payables WHERE stripe_intent=$1 AND status='paid'",
     )
-    .bind(intent)
+    .bind(&intent)
     .fetch_optional(&mut *tx)
     .await?;
-    let Some(order) = order else { return Ok(()) };
-    locked_order(&mut tx, order, None).await?;
+    let Some(order) = order else {
+        // Keep events delivered before the signed invoice imports its payment allocation.
+        studio::cost::policy_lock(&mut tx).await?;
+        sqlx::query(
+            "INSERT INTO stripe_subscription_dispute_events(event_id,event_type,payment_intent,dispute_id,provider_created_at,status,amount_cents,reason,evidence_due_at)
+             VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9) ON CONFLICT DO NOTHING",
+        ).bind(event).bind(kind).bind(intent).bind(input.id).bind(timestamp).bind(input.status)
+            .bind(input.amount).bind(reason).bind(due).execute(&mut *tx).await?;
+        tx.commit().await?;
+        return Ok(());
+    };
+    if locked_order(&mut tx, order, None).await?.total_cents < input.amount {
+        return Err(bad());
+    }
     sqlx::query(
         "INSERT INTO stripe_order_dispute_events(event_id,event_type,order_id,dispute_id,provider_created_at,status,amount_cents,reason,evidence_due_at)
          VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9) ON CONFLICT DO NOTHING",

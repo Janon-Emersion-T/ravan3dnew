@@ -163,7 +163,7 @@ pub(super) async fn allowance(tx: &mut Tx<'_>, user: Uuid) -> Result<(i64, i64)>
                 coalesce((SELECT sum(greatest(g.amount-(SELECT coalesce(sum(a.credit_units),0)
                     FROM studio_job_credit_allocations a JOIN studio_jobs j ON j.id=a.job_id
                     WHERE a.grant_id=g.id AND j.credit_state<>'released'),0))::bigint
-                    FROM studio_credit_grants g WHERE g.user_id=$1 AND g.revoked_at IS NULL
+                    FROM studio_credit_grants g WHERE g.user_id=$1 AND g.revoked_at IS NULL AND NOT membership_credit_dispute_held(g.id)
                     AND (g.expires_at IS NULL OR g.expires_at>now())),0)
          FROM studio_free_allowance_policy p WHERE p.user_id=$1",
     )
@@ -183,7 +183,7 @@ pub(super) async fn allocate(
     let grants:Vec<(Uuid,i64)>=sqlx::query_as(
         "SELECT g.id,g.amount-(SELECT coalesce(sum(a.credit_units),0) FROM studio_job_credit_allocations a
           JOIN studio_jobs j ON j.id=a.job_id WHERE a.grant_id=g.id AND j.credit_state<>'released')
-         FROM studio_credit_grants g WHERE g.user_id=$1 AND g.revoked_at IS NULL AND (g.expires_at IS NULL OR g.expires_at>now())
+         FROM studio_credit_grants g WHERE g.user_id=$1 AND g.revoked_at IS NULL AND NOT membership_credit_dispute_held(g.id) AND (g.expires_at IS NULL OR g.expires_at>now())
          ORDER BY g.expires_at NULLS LAST,g.created_at,g.id"
     ).bind(user).fetch_all(&mut **tx).await?;
     let mut remaining = i64::from(charged);

@@ -366,6 +366,8 @@ async fn history(
     let raw: String = sqlx::query_scalar(
         "SELECT coalesce(jsonb_agg(to_jsonb(i) ORDER BY starts_at DESC, invoice_id),'[]')::text FROM (
             SELECT i.invoice_id,i.starts_at,i.ends_at,i.billing_interval,i.paid_cents,i.refunded_cents,
+              (SELECT coalesce(jsonb_agg(to_jsonb(d) ORDER BY d.provider_created_at DESC,d.dispute_id),'[]')
+               FROM stripe_subscription_disputes d WHERE d.invoice_id=i.invoice_id) AS disputes,
               (SELECT coalesce(jsonb_agg(jsonb_build_object('id',r.stripe_refund,'amount_cents',r.amount_cents,
                   'at',r.created_at) ORDER BY r.created_at,r.stripe_refund),'[]')
                FROM membership_subscription_refunds r WHERE r.invoice_id=i.invoice_id) AS refunds,
@@ -373,6 +375,9 @@ async fn history(
                     'paid_cents',p.paid_cents,'refunded_cents',
                     (SELECT coalesce(sum(r.amount_cents),0) FROM membership_subscription_refunds r
                      WHERE r.invoice_id=p.invoice_id AND r.stripe_payment_intent=p.stripe_payment_intent),
+                    'dispute_held', EXISTS (SELECT 1 FROM stripe_subscription_disputes d
+                          WHERE d.payment_intent=p.stripe_payment_intent
+                          AND d.status NOT IN ('won','warning_closed','prevented')),
                     'active_request',(SELECT jsonb_build_object('id',q.id,'amount_cents',q.amount_cents,'reason',q.reason,
                         'status',q.status) FROM membership_subscription_refund_requests q
                         WHERE q.invoice_id=p.invoice_id AND q.stripe_payment_intent=p.stripe_payment_intent
@@ -438,6 +443,17 @@ async fn reserve_refund(
 ) -> Result<RefundRequest> {
     let mut tx = db.begin().await?;
     invoice_totals(&mut tx, invoice).await?;
+    if sqlx::query_scalar::<_, bool>(
+        "SELECT EXISTS(SELECT 1 FROM stripe_subscription_disputes
+         WHERE invoice_id=$1 AND payment_intent=$2 AND status NOT IN ('won','warning_closed','prevented'))",
+    )
+    .bind(invoice)
+    .bind(&input.payment_intent)
+    .fetch_one(&mut *tx)
+    .await?
+    {
+        return Err(REFUND_CONFLICT);
+    }
     let existing = sqlx::query_as(
         "SELECT amount_cents,status,stripe_refund,requested_at
          FROM membership_subscription_refund_requests
@@ -728,6 +744,30 @@ async fn partial_and_full_refunds_reconcile_once_and_only_revoke_invoice_grants(
     };
     assert_eq!(totals().await, (1000, 200));
     assert_eq!(membership().await.as_deref(), Some("subscription"));
+    let dispute = |event: &'static str, status: &'static str, at: i64| {
+        super::super::disputes::ingest(
+            &db,
+            event,
+            "charge.dispute.updated",
+            Some(at),
+            json!({"id":"du_MembershipFixture","payment_intent":"pi_Fixture",
+                "currency":"cad","amount":1000,"reason":"fraudulent","status":status,"livemode":false}),
+        )
+    };
+    dispute("evt_MembershipOpened","needs_response",1_800_000_001).await.unwrap();
+    dispute("evt_MembershipOpened","needs_response",1_800_000_001).await.unwrap();
+    assert!(membership().await.is_none());
+    assert!(sqlx::query_scalar::<_, bool>("SELECT membership_credit_dispute_held($1)")
+        .bind(charged).fetch_one(&db).await.unwrap());
+    assert_eq!(sqlx::query_scalar::<_, i64>(
+        "SELECT qualifying_cents::bigint FROM membership_dispute_adjusted_invoices WHERE invoice_id='in_Fixture'"
+    ).fetch_one(&db).await.unwrap(),0);
+    dispute("evt_MembershipWon","won",1_800_000_003).await.unwrap();
+    dispute("evt_MembershipStale","under_review",1_800_000_002).await.unwrap();
+    assert_eq!(membership().await.as_deref(), Some("subscription"));
+    assert!(!sqlx::query_scalar::<_, bool>("SELECT membership_credit_dispute_held($1)")
+        .bind(charged).fetch_one(&db).await.unwrap());
+
     sqlx::query("UPDATE membership_tiers SET enabled=false WHERE id=$1")
         .bind(tier)
         .execute(&db)

@@ -43,9 +43,127 @@ struct Lines {
 
 #[derive(Deserialize, Serialize)]
 struct Components {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    reference: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    reversal: Option<LineReversal>,
     amount: i64,
     amount_tax: i64,
     tax_behavior: String,
+}
+
+#[derive(Deserialize, Serialize)]
+struct LineReversal {
+    original_line_item: String,
+}
+
+#[derive(Deserialize)]
+struct SaleSnapshot {
+    items: Vec<Components>,
+    shipping: Option<Components>,
+}
+
+struct ScopedReversal {
+    original_line: Option<String>,
+    net: i64,
+    tax: i64,
+}
+
+fn scoped_reversal(snapshot: Value, shipping: bool, net: i64, tax: i64) -> Result<ScopedReversal> {
+    let snapshot: SaleSnapshot = serde_json::from_value(snapshot).map_err(|_| GATEWAY)?;
+    let (line, original_line) = if shipping {
+        (snapshot.shipping.as_ref().ok_or(GATEWAY)?, None)
+    } else {
+        let [line] = snapshot.items.as_slice() else {
+            return Err(GATEWAY);
+        };
+        if line.reference.as_deref() != Some("catalog_delivery") {
+            return Err(GATEWAY);
+        }
+        let id = line
+            .id
+            .as_ref()
+            .filter(|id| valid_id(id, "tax_li_"))
+            .ok_or(GATEWAY)?;
+        (line, Some(id.clone()))
+    };
+    if line.tax_behavior != "exclusive"
+        || !(0..=line.amount).contains(&net)
+        || !(0..=line.amount_tax).contains(&tax)
+        || (shipping && (line.amount, line.amount_tax) != (net, tax))
+    {
+        return Err(GATEWAY);
+    }
+    Ok(ScopedReversal {
+        original_line,
+        net: -net,
+        tax: -tax,
+    })
+}
+
+pub(super) async fn require_scoped_sale(
+    tx: &mut Transaction<'_, Postgres>,
+    order: Uuid,
+    shipping: bool,
+    net: i64,
+    tax: i64,
+) -> Result<()> {
+    let sale: Option<(Option<Value>, i64, i64, Option<i64>)> = sqlx::query_as(
+        "SELECT receipt.line_snapshot, o.subtotal_cents, o.tax_cents,
+                (o.checkout_tax_evidence->>'shipping_tax_cents')::bigint
+         FROM stripe_tax_jobs job JOIN commerce_orders o ON o.id=job.order_id
+         LEFT JOIN stripe_tax_receipts receipt ON receipt.job_id=job.id
+         WHERE job.order_id=$1 AND job.refund_id IS NULL",
+    )
+    .bind(order)
+    .fetch_optional(&mut **tx)
+    .await?;
+    if let Some((snapshot, subtotal, total_tax, shipping_tax)) = sale {
+        let snapshot = snapshot.ok_or(Error(
+            StatusCode::CONFLICT,
+            "Wait for original Stripe Tax posting",
+        ))?;
+        let mismatch = || {
+            Error(
+                StatusCode::CONFLICT,
+                "The refund does not match the original Stripe Tax allocation",
+            )
+        };
+        if !shipping {
+            let items = snapshot["items"].as_array().ok_or_else(mismatch)?;
+            let [item] = items.as_slice() else {
+                return Err(mismatch());
+            };
+            if item["amount"].as_i64() != Some(subtotal)
+                || item["amount_tax"].as_i64() != shipping_tax.map(|tax| total_tax - tax)
+                || shipping_tax.is_none()
+            {
+                return Err(mismatch());
+            }
+        }
+        scoped_reversal(snapshot, shipping, net, tax).map_err(|_| mismatch())?;
+    }
+    Ok(())
+}
+
+async fn load_scoped_reversal(db: &PgPool, job: &Job) -> Result<Option<ScopedReversal>> {
+    let entry: Option<(String, i64, Value)> = sqlx::query_as(
+        "SELECT refund.allocation->>'kind',refund.allocated_tax_cents,sale_receipt.line_snapshot
+         FROM stripe_tax_jobs reversal JOIN commerce_refunds refund ON refund.id=reversal.refund_id
+         JOIN stripe_tax_jobs sale ON sale.order_id=reversal.order_id AND sale.refund_id IS NULL
+         JOIN stripe_tax_receipts sale_receipt ON sale_receipt.job_id=sale.id
+         WHERE reversal.id=$1 AND refund.allocation IS NOT NULL",
+    )
+    .bind(job.id)
+    .fetch_optional(db)
+    .await?;
+    entry
+        .map(|(kind, tax, snapshot)| {
+            scoped_reversal(snapshot, kind == "shipping", job.gross_cents - tax, tax)
+        })
+        .transpose()
 }
 
 pub(in crate::auth) async fn queue_sale(
@@ -74,7 +192,11 @@ fn valid_id(id: &str, prefix: &str) -> bool {
     })
 }
 
-async fn submit(gateway: &stripe::Stripe, job: &Job) -> Result<TransactionResult> {
+async fn submit(
+    gateway: &stripe::Stripe,
+    job: &Job,
+    scoped: Option<&ScopedReversal>,
+) -> Result<TransactionResult> {
     let mut form = reqwest::Url::parse("https://api.stripe.com").map_err(|_| GATEWAY)?;
     let endpoint = {
         let mut pairs = form.query_pairs_mut();
@@ -83,7 +205,20 @@ async fn submit(gateway: &stripe::Stripe, job: &Job) -> Result<TransactionResult
             .append_pair("expand[0]", "line_items");
         if let Some(original) = &job.original_transaction {
             pairs.append_pair("original_transaction", original);
-            if job.gross_cents == job.original_gross_cents {
+            if let Some(scoped) = scoped {
+                pairs.append_pair("mode", "partial");
+                if let Some(line) = &scoped.original_line {
+                    pairs
+                        .append_pair("line_items[0][original_line_item]", line)
+                        .append_pair("line_items[0][reference]", &job.reference)
+                        .append_pair("line_items[0][amount]", &scoped.net.to_string())
+                        .append_pair("line_items[0][amount_tax]", &scoped.tax.to_string());
+                } else {
+                    pairs
+                        .append_pair("shipping_cost[amount]", &scoped.net.to_string())
+                        .append_pair("shipping_cost[amount_tax]", &scoped.tax.to_string());
+                }
+            } else if job.gross_cents == job.original_gross_cents {
                 pairs.append_pair("mode", "full");
             } else {
                 pairs
@@ -166,6 +301,18 @@ async fn save(
     actor: Option<Uuid>,
 ) -> Result<()> {
     let (net, tax, posted) = validate(job, receipt)?;
+    if let Some(scoped) = load_scoped_reversal(db, job).await? {
+        let correct_component = if let Some(original_line) = &scoped.original_line {
+            receipt.shipping_cost.is_none()
+                && matches!(receipt.line_items.data.as_slice(), [line]
+                    if line.reversal.as_ref().is_some_and(|r| &r.original_line_item == original_line))
+        } else {
+            receipt.line_items.data.is_empty() && receipt.shipping_cost.is_some()
+        };
+        if !correct_component || (net, tax) != (scoped.net, scoped.tax) {
+            return Err(GATEWAY);
+        }
+    }
     let mut tx = db.begin().await?;
     sqlx::query(
         "SELECT o.id FROM commerce_orders o JOIN stripe_tax_jobs j ON j.order_id=o.id
@@ -243,10 +390,12 @@ async fn claim(db: &PgPool) -> Result<Option<Job>> {
 async fn run(db: &PgPool, gateway: &stripe::Stripe) -> Result<()> {
     for _ in 0..3 {
         let Some(job) = claim(db).await? else { break };
-        let result = match submit(gateway, &job).await {
-            Ok(receipt) => save(db, &job, &receipt, None).await,
-            Err(error) => Err(error),
-        };
+        let result = async {
+            let scoped = load_scoped_reversal(db, &job).await?;
+            let receipt = submit(gateway, &job, scoped.as_ref()).await?;
+            save(db, &job, &receipt, None).await
+        }
+        .await;
         if result.is_err() && job.attempts >= 6 {
             sqlx::query(
                 "UPDATE stripe_tax_jobs SET state='review' WHERE id=$1 AND state<>'posted'",
@@ -441,5 +590,123 @@ async fn paid_sale_and_partial_refunds_post_once_in_order(pool: PgPool) {
             .await
             .is_err()
     );
+    server.abort();
+}
+
+#[cfg(test)]
+#[sqlx::test(migrations = "./migrations")]
+#[ignore = "requires disposable PostgreSQL"]
+async fn scoped_refunds_reverse_only_the_selected_provider_component(pool: PgPool) {
+    let user = Uuid::new_v4();
+    let order = Uuid::new_v4();
+    let line = Uuid::new_v4();
+    let category = Uuid::new_v4();
+    let product = Uuid::new_v4();
+    sqlx::query("INSERT INTO catalog_categories(id,name) VALUES($1,'Fixture')")
+        .bind(category)
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO catalog_products(id,category_id,name,description,slug,sku,price_cents,stock,made_to_order,published,material,color,height_mm,width_mm,depth_mm,weight_g)
+                 VALUES($1,$2,'Fixture','','fixture','FIX',500,0,false,true,'PLA','Blue',120,55,80,105)")
+        .bind(product).bind(category).execute(&pool).await.unwrap();
+    sqlx::query(
+        "INSERT INTO users(id,email,password_hash,display_name)
+                 VALUES($1,'tax-scope@example.test','unused','Fixture')",
+    )
+    .bind(user)
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query(r#"INSERT INTO commerce_orders(id,user_id,checkout_key,payment_method,delivery_method,currency,
+        subtotal_cents,shipping_cents,tax_cents,total_cents,policy_revision,tax_basis_points,location,instructions,
+        expires_at,delivery_snapshot,checkout_tax_evidence,status)
+        VALUES($1,$2,$1,'bank_transfer','shipping','CAD',1000,200,156,1356,1,0,'','fixture',
+        now()+interval '1 day','{"stripe_tax_calculation":"taxcalc_Scoped"}',
+        '{"shipping_tax_cents":26}','paid')"#)
+        .bind(order).bind(user).execute(&pool).await.unwrap();
+    sqlx::query(r#"INSERT INTO commerce_order_lines(id,order_id,product_id,origin,quantity,unit_cents,stock_reserved,specification,checkout_tax_evidence)
+                 VALUES($1,$2,$3,'catalog_product',2,500,false,'{}','[{"amount_cents":130}]')"#)
+        .bind(line).bind(order).bind(product).execute(&pool).await.unwrap();
+    let mut tx = pool.begin().await.unwrap();
+    queue_sale(&mut tx, order).await.unwrap();
+    tx.commit().await.unwrap();
+    let sale = claim(&pool).await.unwrap().unwrap();
+    let receipt = serde_json::from_value(json!({
+        "id":"tax_ScopedSale","object":"tax.transaction","currency":"cad","livemode":false,
+        "type":"transaction","reference":sale.reference,"posted_at":Utc::now().timestamp(),
+        "reversal":null,"shipping_cost":{"amount":200,"amount_tax":26,"tax_behavior":"exclusive"},
+        "line_items":{"has_more":false,"data":[{"id":"tax_li_ScopedItem","reference":"catalog_delivery",
+             "amount":1000,"amount_tax":130,"tax_behavior":"exclusive"}]}
+    })).unwrap();
+    save(&pool, &sale, &receipt, None).await.unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = Box::leak(format!("http://{}", listener.local_addr().unwrap()).into_boxed_str());
+    let mock = Router::new().route(
+        "/tax/transactions/create_reversal",
+        post(|body: String| async move {
+            let fields: std::collections::HashMap<_, _> =
+                reqwest::Url::parse(&format!("http://fixture.test/?{body}"))
+                    .unwrap()
+                    .query_pairs()
+                    .into_owned()
+                    .collect();
+            assert_eq!(fields["mode"], "partial");
+            assert_eq!(fields["original_transaction"], "tax_ScopedSale");
+            assert!(!fields.contains_key("flat_amount"));
+            let (id, items, shipping) = if fields.contains_key("shipping_cost[amount]") {
+                assert_eq!(fields["shipping_cost[amount]"], "-200");
+                assert_eq!(fields["shipping_cost[amount_tax]"], "-26");
+                (
+                    "tax_ScopedShipping",
+                    json!([]),
+                    json!({"amount":-200,"amount_tax":-26,"tax_behavior":"exclusive"}),
+                )
+            } else {
+                assert_eq!(
+                    fields["line_items[0][original_line_item]"],
+                    "tax_li_ScopedItem"
+                );
+                assert_eq!(fields["line_items[0][amount]"], "-500");
+                assert_eq!(fields["line_items[0][amount_tax]"], "-65");
+                (
+                    "tax_ScopedLine",
+                    json!([{"amount":-500,"amount_tax":-65,"tax_behavior":"exclusive",
+                "reversal":{"original_line_item":"tax_li_ScopedItem"}}]),
+                    Value::Null,
+                )
+            };
+            Json(
+                json!({"id":id,"object":"tax.transaction","currency":"cad","livemode":false,
+            "type":"reversal","reference":fields["reference"],"posted_at":Utc::now().timestamp(),
+            "reversal":{"original_transaction":"tax_ScopedSale"},"shipping_cost":shipping,
+            "line_items":{"has_more":false,"data":items}}),
+            )
+        }),
+    );
+    let server = tokio::spawn(async move { axum::serve(listener, mock).await.unwrap() });
+    let gateway = stripe::Stripe::fixture(base);
+    for (allocation, gross, tax) in [
+        (json!({"kind":"line","line_id":line,"quantity":1}), 565, -65),
+        (json!({"kind":"shipping"}), 226, -26),
+    ] {
+        let refund = Uuid::new_v4();
+        let input = serde_json::from_value(json!({"key":refund,"amount_cents":gross,
+            "reason":"Fixture scoped return","manual_returned":true,"allocation":allocation}))
+        .unwrap();
+        refunds::prepare_refund(&pool, order, user, input)
+            .await
+            .unwrap();
+        run(&pool, &gateway).await.unwrap();
+        let posted: i64 = sqlx::query_scalar(
+            "SELECT receipt.tax_cents FROM stripe_tax_receipts receipt
+             JOIN stripe_tax_jobs job ON job.id=receipt.job_id WHERE job.refund_id=$1",
+        )
+        .bind(refund)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(posted, tax);
+    }
     server.abort();
 }

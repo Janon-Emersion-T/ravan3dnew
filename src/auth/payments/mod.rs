@@ -66,9 +66,12 @@ fn private(value: Value) -> Response {
     ([("cache-control", "private, no-store")], Json(value)).into_response()
 }
 
+pub(super) fn configured() -> bool {
+    stripe::Stripe::configured().is_some() && stripe::signing_key().is_some()
+}
+
 pub(super) async fn available(db: &PgPool) -> Result<bool> {
-    Ok(stripe::Stripe::configured().is_some()
-        && stripe::signing_key().is_some()
+    Ok(configured()
         && sqlx::query_scalar::<_, bool>("SELECT stripe_enabled FROM payment_settings")
             .fetch_one(db)
             .await?)
@@ -105,7 +108,8 @@ async fn prepare(db: &PgPool, order: Uuid, owner: Uuid, return_url: &str) -> Res
             .fetch_one(&mut *tx)
             .await?;
     let now = Utc::now();
-    let expires = (now + chrono::Duration::hours(1)).timestamp();
+    let latest = now + chrono::Duration::hours(1);
+    let expires = o.expires_at.min(latest).timestamp();
     let expiration = DateTime::from_timestamp(expires, 0).ok_or_else(bad)?;
     if manual::received(&mut tx, order).await? > 0 {
         return Err(CONFLICT);
@@ -115,8 +119,8 @@ async fn prepare(db: &PgPool, order: Uuid, owner: Uuid, return_url: &str) -> Res
     }
     if !matches!(
         o.payment_method.as_str(),
-        "cash_on_collection" | "bank_transfer"
-    ) || o.expires_at < expiration
+        "cash_on_collection" | "bank_transfer" | "stripe"
+    ) || expiration <= now + chrono::Duration::minutes(33)
         || !(50..=99_999_999).contains(&o.total_cents)
     {
         return Err(CONFLICT);
@@ -282,6 +286,9 @@ async fn cancel_stripe(
 ) -> Result<StatusCode> {
     origin(&h)?;
     let user = customer(&db, &h).await?.0;
+    if orders::cancel_unstarted_stripe(&db, id, user).await? {
+        return Ok(StatusCode::NO_CONTENT);
+    }
     let p = payable(&db, id, Some(user)).await?;
     if p.status == "expired" {
         return Ok(StatusCode::NO_CONTENT);

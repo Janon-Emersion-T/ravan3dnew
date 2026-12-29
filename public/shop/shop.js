@@ -321,7 +321,8 @@ function unifiedCheckout(cart, container) {
             codesLabel.append(codes);
             const review = element('button', 'Calculate total');
             const details = element('div');
-            const syncBilling = () => {
+            const syncBilling = event => {
+                if (event && details.contains(event.target)) return;
                 const hasDigital = [...container.querySelectorAll('.saved-checkout-offer:checked')]
                     .some(input => ['public_digital','private_digital'].includes(input.dataset.kind));
                 billingLabel.hidden = !shipping.value && !hasDigital;
@@ -353,12 +354,23 @@ function unifiedCheckout(cart, container) {
                     if (pending?.quote_version !== priced.quote_version) {
                         pending = {choice, quote_version:priced.quote_version, key:crypto.randomUUID()};
                     }
+                    const method = element('select');
+                    const methodNames = {
+                        cash_on_collection:'Cash on collection',
+                        bank_transfer:'Bank transfer',
+                        stripe:priced.stripe_livemode ? 'Pay by card with Stripe' : 'Pay by card with Stripe in test mode'
+                    };
+                    for (const value of priced.payment_methods) {
+                        method.add(new Option(methodNames[value], value));
+                    }
                     const confirm = element('button', 'Place combined order');
                     confirm.type = 'button';
                     confirm.addEventListener('click', async () => {
                         confirm.disabled = true;
                         try {
-                            const order = await request('/api/checkout/unified/confirm', pending);
+                            const order = await request('/api/checkout/unified/confirm', {
+                                ...pending, payment_method:method.value || null
+                            });
                             location.assign('/shop/?order=' + order.id);
                         } catch (error) {
                             message.textContent = error.message;
@@ -367,6 +379,11 @@ function unifiedCheckout(cart, container) {
                     });
                     for (const [label, cents] of [['Subtotal',priced.subtotal_cents],['Delivery',priced.shipping_cents],['Tax',priced.tax_cents],['Total',priced.total_cents]]) {
                         details.append(element('p', label + ' ' + money.format(cents/100)));
+                    }
+                    if (method.options.length) {
+                        const methodLabel = element('label', 'Payment method');
+                        methodLabel.append(method);
+                        details.append(methodLabel);
                     }
                     details.append(confirm);
                 } catch (error) {
