@@ -33,6 +33,12 @@
             <label>Show<select id="project-filter"><option value="draft">Active</option><option value="archived">Archived</option><option value="all">All projects</option></select></label>
             <nav id="project-list" aria-label="Your projects"></nav>
             <div id="project-pages" class="actions"></div>
+            <nav aria-label="Studio account" class="actions studio-account">
+                <p id="credits"></p>
+                <a href="/studio/credits/">Credit packages</a>
+                <a href="/studio/digital/">Licensed downloads</a>
+                <a href="/shop/?orders=1">Your orders</a>
+            </nav>
             <details>
                 <summary>Notifications</summary>
                 <div id="notifications"></div>
@@ -53,10 +59,14 @@
             <section id="empty" class="card"><h2>Your design workspace</h2><p id="welcome"></p><p id="start-guidance"></p></section>
             <section id="project" hidden>
                 <header class="project-heading">
-                    <div><h2 id="project-title"></h2><p id="credits"></p><a href="/studio/credits/">Generation credit packages</a> <a href="/studio/digital/">Licensed downloads</a></div>
+                    <h2 id="project-title"></h2>
                     <details class="project-menu"><summary>Project actions</summary><div id="project-actions"></div></details>
                 </header>
                 <a id="catalog-source" hidden></a>
+                <details id="project-orders" class="card">
+                    <summary>Project orders <span id="project-order-count"></span></summary>
+                    <div id="project-order-list"></div>
+                </details>
                 <div class="project-grid">
                     <section class="card thread">
                         <h3 id="assistant-name">Design conversation</h3>

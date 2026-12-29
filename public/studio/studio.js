@@ -1328,6 +1328,29 @@ function services(project){
     });
     $('requests').replaceChildren(...rows);
 }
+function projectOrders(project,fresh){
+    const rows=project.orders;
+    const panel=$('project-orders');
+    if(fresh)panel.open=false;
+    $('project-order-count').textContent=rows.length?'('+rows.length+')':'';
+    const labels={manufacturing:'Manufacturing',digital:'Digital license',design:'Professional design'};
+    const statuses={awaiting_payment:'Awaiting payment',paid:'Paid',fulfilled:'Fulfilled',
+        cancelled:'Cancelled',expired:'Expired',refunded:'Refunded'};
+    const entries=rows.map(order=>{
+        const row=node('div',undefined,'record');
+        const title=node('a',labels[order.kind]??'View order');
+        title.href='/shop/?order='+encodeURIComponent(order.id);
+        const price=new Intl.NumberFormat(undefined,{style:'currency',currency:order.currency}).format(order.total_cents/100);
+        row.append(title,node('p',[statuses[order.status]??order.status,price,
+            new Date(order.created_at).toLocaleDateString()].join(' ? ')));
+        if(order.production){
+            const {ordered,completed,shipped,delivered}=order.production;
+            row.append(node('p',completed+' of '+ordered+' produced ? '+shipped+' shipped ? '+delivered+' delivered'));
+        }
+        return row;
+    });
+    $('project-order-list').replaceChildren(...(entries.length?entries:[node('p','This project has no orders yet.')]));
+}
 function render(fresh) {
     const project=current;
     $('project-title').textContent=project.title;
@@ -1355,7 +1378,7 @@ function render(fresh) {
         $('generation-method').replaceChildren(...options.map(name=>new Option(methods[name],name)));
         if(options.includes(project.method)) $('generation-method').value=project.method;
     }
-    projectActions(project);renderMessages(project);files(project,fresh);jobs(project);versions(project);services(project);
+    projectActions(project);projectOrders(project,fresh);renderMessages(project);files(project,fresh);jobs(project);versions(project);services(project);
     if(fresh)buildViews(project);
 }
 async function notifications(){

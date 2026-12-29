@@ -207,6 +207,26 @@ pub(super) async fn detail(
                            WHERE shared.project_id=x.project_id AND shared.file_id=x.file_id
                              AND r.decision='approved')) AS can_preview
                 FROM studio_versions x JOIN studio_files f ON f.id=x.file_id WHERE x.project_id=p.id) v),'[]'),
+            'orders',coalesce((SELECT jsonb_agg(item ORDER BY item.created_at DESC,item.id) FROM (
+                SELECT o.id,o.status,o.total_cents,o.currency,o.created_at,
+                       CASE WHEN o.delivery_method='studio_design' THEN 'design'
+                            WHEN EXISTS(SELECT 1 FROM commerce_order_lines line JOIN studio_versions version ON version.id=line.studio_version_id
+                                WHERE line.order_id=o.id AND version.project_id=p.id AND line.origin='studio_model') THEN 'manufacturing'
+                            ELSE 'digital' END AS kind,
+                       (SELECT jsonb_build_object('ordered',sum(progress.ordered_quantity),
+                            'completed',sum(progress.completed_quantity),'shipped',sum(progress.shipped_quantity),
+                            'delivered',sum(progress.delivered_quantity))
+                        FROM manufacturing_line_progress progress
+                        JOIN commerce_order_lines line ON line.id=progress.order_line_id
+                        JOIN studio_versions version ON version.id=line.studio_version_id
+                        WHERE line.order_id=o.id AND version.project_id=p.id
+                        HAVING count(*)>0) AS production
+                FROM commerce_orders o WHERE o.user_id=p.user_id AND $2::uuid IS NOT NULL AND (
+                    EXISTS(SELECT 1 FROM studio_quotes q JOIN studio_service_requests r ON r.id=q.request_id
+                           WHERE q.id=o.studio_quote_id AND r.project_id=p.id)
+                    OR EXISTS(SELECT 1 FROM commerce_order_lines line JOIN studio_versions version ON version.id=line.studio_version_id
+                              WHERE line.order_id=o.id AND version.project_id=p.id))
+                ORDER BY o.created_at DESC,o.id LIMIT 20) item),'[]'),
             'requests',coalesce((SELECT jsonb_agg(r ORDER BY r.created_at DESC) FROM (
                 SELECT s.id,s.kind,s.state,s.version_id,s.created_at,
                        s.specification->'manufacturing_options' AS manufacturing_options,

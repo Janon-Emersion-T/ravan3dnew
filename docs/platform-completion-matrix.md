@@ -248,3 +248,5 @@ Version metadata passed authenticated HTTP for customer isolation, competing upd
 | 15. Complete regression | Implemented flows have local tests. The complete platform acceptance suite remains open. |
 
 Local export passed authenticated HTTP for five formats, owner isolation, review gating and completed-design licensing. Rust round trips preserved physical dimensions and closed geometry. All 73 Rust tests passed. Migration 0089 preserved all 28 existing fixture versions and identified 12 eligible exports. Local manufacturing formats are geometry-only and require a verified closed millimetre mesh. Extended 3MF and other formats remain open.
+
+Studio dashboard consolidation now includes persistent account navigation and owner-scoped project orders with production totals and links to the existing order detail. The authenticated fixture verifies manufacturing order association and limits the returned fields. Credit activity history and remaining dashboard acceptance checks are open.

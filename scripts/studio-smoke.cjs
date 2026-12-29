@@ -354,6 +354,8 @@ async function chromium(customer, staff, project, partner, manufacturingOrder, o
         await cdp('Page.navigate', { url: app.origin + '/studio/?project=' + project });
         await waitFor("document.getElementById('project-title')?.textContent === 'Desk tray smoke'");
         await waitFor("Array.from(document.querySelectorAll('button')).some(button => button.textContent === 'Download quotation PDF')");
+        await evaluate("document.querySelector('#project-orders summary').click()");
+        await waitFor("Boolean(document.querySelector('#project-order-list a[href^=\"/shop/?order=\"]'))");
         await evaluate("Array.from(document.querySelectorAll('#versions button')).find(b => b.textContent === 'Preview').click()");
         await waitFor("Boolean(document.querySelector('#viewer canvas')) && document.getElementById('model-status')?.textContent.startsWith('Visual')");
         await evaluate("Array.from(document.querySelectorAll('#version-tools button')).find(b => b.textContent === 'Orthographic view').click()");
@@ -2901,6 +2903,11 @@ async function main() {
     console.log('Studio manufacturing promotion smoke passed for the frozen floor, exact tax, stale reviews and one redemption.');
     await stripeWebhookSmoke(customer,stranger,staff,order.id);
     await call('/api/orders/' + order.id, { cookie: stranger.cookie, status: 404 });
+    const projectOrder=(await call(path,{cookie})).result.orders.find(item=>item.id===order.id);
+    assert.equal(projectOrder.kind,'manufacturing');
+    assert.equal(projectOrder.total_cents,existing.total_cents);
+    assert.deepEqual(Object.keys(projectOrder).sort(),['created_at','currency','id','kind','production','status','total_cents']);
+    await call(path,{cookie:stranger.cookie,status:404});
     const { result: ledger } = await call('/api/studio', { cookie });
     assert.equal(ledger.free, 1);
     await call('/api/admin/studio/customers/' + customer.id, { cookie: admin, method: 'POST', status: 204,
