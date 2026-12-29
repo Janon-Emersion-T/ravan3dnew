@@ -1,1 +1,174 @@
-<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Sign in | Ravan3D</title><link rel="icon" href="/favicon.png"><link rel="stylesheet" href="/auth/auth.css"><script defer src="/auth/auth.js"></script><script defer src="/auth/login-register.js"></script></head><body><main><a href="/"><img src="/images/branding/logo.png" alt="Ravan3D"></a><h1>Sign in</h1><form data-endpoint="login"><label>Email<input name="email" type="email" required></label><label>Password<input name="password" type="password" required></label><button>Sign in</button></form><p role="status" id="message"></p><nav><a href="/forgot-password/">Forgot password?</a> <a href="/resend-verification/">Resend verification</a></nav><hr><details id="rv-registration"><summary>Create an account</summary><form id="rv-register-form" data-endpoint="register"><label>Name<input name="display_name" autocomplete="name" required></label><label>Email<input name="email" type="email" autocomplete="email" required></label><label>Password<input name="password" type="password" autocomplete="new-password" minlength="12" maxlength="128" required></label><button type="submit">Register</button><p role="status" id="rv-register-message"></p></form></details></main></body></html>
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="robots" content="noindex,nofollow">
+<title>Sign in | Ravan3D</title>
+<link rel="icon" href="/favicon.png">
+<link rel="stylesheet" href="/auth/login-premium.css">
+<script defer src="/auth/auth.js"></script>
+<script defer src="/auth/login-register.js"></script>
+<script defer src="/auth/login-premium.js"></script>
+</head>
+<body>
+<main class="auth-layout">
+    <section class="brand-panel" aria-label="About Ravan3D">
+        <a href="/" class="brand-logo">
+            <img src="/images/branding/logo.png" alt="Ravan3D">
+        </a>
+
+        <div class="brand-art" aria-hidden="true">
+            <div class="orbit orbit-one"></div>
+            <div class="orbit orbit-two"></div>
+            <div class="orbit orbit-three"></div>
+            <div class="art-glow"></div>
+            <svg viewBox="0 0 320 320" class="model-art">
+                <defs>
+                    <linearGradient id="top" x2="1" y2="1">
+                        <stop stop-color="#67e8f9"/>
+                        <stop offset="1" stop-color="#2563eb"/>
+                    </linearGradient>
+                    <linearGradient id="left" x2="1" y2="1">
+                        <stop stop-color="#0369a1"/>
+                        <stop offset="1" stop-color="#172554"/>
+                    </linearGradient>
+                    <linearGradient id="right" x2="1" y2="1">
+                        <stop stop-color="#6366f1"/>
+                        <stop offset="1" stop-color="#581c87"/>
+                    </linearGradient>
+                </defs>
+                <g stroke="#67e8f9" stroke-width="1">
+                    <path d="M160 42 262 101 160 160 58 101Z" fill="url(#top)"/>
+                    <path d="M58 101 160 160 160 270 58 211Z" fill="url(#left)"/>
+                    <path d="M160 160 262 101 262 211 160 270Z" fill="url(#right)"/>
+                    <g fill="none" opacity=".35">
+                        <path d="M58 116 160 175 262 116"/>
+                        <path d="M58 131 160 190 262 131"/>
+                        <path d="M58 146 160 205 262 146"/>
+                        <path d="M58 161 160 220 262 161"/>
+                        <path d="M58 176 160 235 262 176"/>
+                        <path d="M58 191 160 250 262 191"/>
+                        <path d="M92 121 92 231"/>
+                        <path d="M126 140 126 250"/>
+                        <path d="M194 140 194 250"/>
+                        <path d="M228 121 228 231"/>
+                    </g>
+                </g>
+            </svg>
+            <span class="art-label">DIGITAL DESIGN / PHYSICAL REALITY</span>
+        </div>
+
+        <div class="brand-copy">
+            <span class="eyebrow"><i></i> THE FUTURE IS THREE-DIMENSIONAL</span>
+            <h2>Imagine it.<br>Design it.<br><span>Make it.</span></h2>
+            <p>Transform your imagination into reality with intelligent
+            3D design and precision manufacturing.</p>
+            <div class="brand-tags">
+                <span>AI-powered design</span>
+                <span>Custom 3D printing</span>
+            </div>
+        </div>
+
+        <footer class="brand-footer">Ravan3D &middot; Built for creators</footer>
+    </section>
+
+    <section class="form-panel">
+        <header class="form-header">
+            <a href="/" class="back-link">&larr; Back to website</a>
+            <img class="mobile-logo" src="/images/branding/logo.png" alt="Ravan3D">
+        </header>
+
+        <div class="form-content">
+            <div class="form-intro">
+                <span class="eyebrow">YOUR CREATIVE WORKSPACE</span>
+                <h1 id="auth-heading">Welcome back.</h1>
+                <p id="auth-description">Sign in to continue creating.</p>
+            </div>
+
+            <div class="auth-tabs" aria-label="Account access">
+                <button type="button" id="login-tab"
+                    aria-pressed="true" aria-controls="login-panel">Sign in</button>
+                <button type="button" id="register-tab"
+                    aria-pressed="false" aria-controls="rv-registration">Create account</button>
+            </div>
+
+            <section id="login-panel">
+                <form data-endpoint="login">
+                    <label for="login-email">Email address</label>
+                    <input id="login-email" name="email" type="email"
+                        autocomplete="email" placeholder="you@example.com" required>
+
+                    <label for="login-password">Password</label>
+                    <div class="password-field">
+                        <input id="login-password" name="password" type="password"
+                            autocomplete="current-password" placeholder="Enter your password" required>
+                        <button type="button" class="password-toggle"
+                            data-password="login-password" aria-label="Show password">Show</button>
+                    </div>
+
+                    <div class="form-links">
+                        <a href="/forgot-password/">Forgot password?</a>
+                    </div>
+
+                    <button type="submit" class="primary-button">Sign in <span>&rarr;</span></button>
+                </form>
+                <p role="status" id="message" class="form-message"></p>
+
+                <p class="verification-link">
+                    Didn't receive your verification email?
+                    <a href="/resend-verification/">Resend verification</a>
+                </p>
+            </section>
+
+            <section id="rv-registration" hidden>
+                <form id="rv-register-form" data-endpoint="register">
+                    <label for="register-name">Full name</label>
+                    <input id="register-name" name="display_name"
+                        autocomplete="name" placeholder="Your full name" required>
+
+                    <label for="register-email">Email address</label>
+                    <input id="register-email" name="email" type="email"
+                        autocomplete="email" placeholder="you@example.com" required>
+
+                    <label for="register-password">Password</label>
+                    <div class="password-field">
+                        <input id="register-password" name="password" type="password"
+                            autocomplete="new-password" minlength="12" maxlength="128"
+                            placeholder="Create a strong password" required>
+                        <button type="button" class="password-toggle"
+                            data-password="register-password" aria-label="Show password">Show</button>
+                    </div>
+
+                    <div class="strength-track" aria-hidden="true">
+                        <span id="strength-bar"></span>
+                    </div>
+                    <p id="strength-label" class="field-hint">Use at least 12 characters.</p>
+
+                    <button type="submit" class="primary-button">
+                        Create my account <span>&rarr;</span>
+                    </button>
+
+                    <p role="status" id="rv-register-message" class="form-message"></p>
+                </form>
+            </section>
+
+            <noscript>
+                <p class="form-message">Please enable JavaScript to access your account.</p>
+            </noscript>
+
+            <div class="security-note">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor"
+                    stroke-width="1.5" aria-hidden="true">
+                    <path d="M12 3 21 7v5c0 5-5 8-9 10-4-2-9-5-9-10V7Z"/>
+                    <path d="m8 12 3 3 5-6"/>
+                </svg>
+                Secure account access
+            </div>
+        </div>
+
+        <footer class="form-footer">Ravan3D &middot; Your ideas. Your creations.</footer>
+    </section>
+</main>
+</body>
+</html>
