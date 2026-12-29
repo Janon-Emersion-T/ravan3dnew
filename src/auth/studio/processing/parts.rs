@@ -47,7 +47,29 @@ pub(in crate::auth::studio) async fn completion_source<'e>(
         .ok_or(COMPLETION_SOURCE_UNAVAILABLE)
 }
 
+pub(super) fn valid_name(name: &str) -> bool {
+    name.strip_prefix("tripo_part_").is_some_and(|id| {
+        !id.is_empty() && id.len() <= 10 && id.bytes().all(|c| c.is_ascii_digit())
+    })
+}
+
+pub(super) async fn available_names<'e>(
+    executor: impl sqlx::Executor<'e, Database = sqlx::Postgres>,
+    project: Uuid,
+    version: Uuid,
+) -> Result<Vec<String>> {
+    let bytes:Vec<u8>=sqlx::query_scalar(
+        "SELECT f.contents FROM studio_versions v JOIN studio_files f ON f.project_id=v.project_id AND f.id=v.file_id
+         WHERE v.project_id=$1 AND v.id=$2 AND f.mime='model/gltf-binary'",
+    ).bind(project).bind(version).fetch_optional(executor).await?.ok_or(INVALID_RESULT)?;
+    names_in_glb(&bytes)
+}
+
 pub(super) fn validate_segmented_glb(bytes: &[u8]) -> Result<()> {
+    names_in_glb(bytes).map(|_| ())
+}
+
+fn names_in_glb(bytes: &[u8]) -> Result<Vec<String>> {
     let glb = gltf::Glb::from_slice(bytes).map_err(|_| INVALID_RESULT)?;
     let document: Value = serde_json::from_slice(&glb.json).map_err(|_| INVALID_RESULT)?;
     let nodes = document["nodes"].as_array().ok_or(INVALID_RESULT)?;
@@ -66,11 +88,8 @@ pub(super) fn validate_segmented_glb(bytes: &[u8]) -> Result<()> {
         let node = nodes.get(index).ok_or(INVALID_RESULT)?;
         if node["mesh"].as_u64().is_some()
             && let Some(name) = node["name"].as_str()
-            && let Some(id) = name.strip_prefix("tripo_part_")
-            && !id.is_empty()
-            && id.len() <= 10
-            && id.bytes().all(|c| c.is_ascii_digit())
-            && !names.insert(name)
+            && valid_name(name)
+            && !names.insert(name.to_owned())
         {
             return Err(INVALID_RESULT);
         }
@@ -81,5 +100,7 @@ pub(super) fn validate_segmented_glb(bytes: &[u8]) -> Result<()> {
     if !(1..=1000).contains(&names.len()) {
         return Err(INVALID_RESULT);
     }
-    Ok(())
+    let mut names = names.into_iter().collect::<Vec<_>>();
+    names.sort();
+    Ok(names)
 }

@@ -56,6 +56,8 @@ pub(super) enum Operation {
     },
     MeshCompletion {
         mode: parts::Mode,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        part_names: Vec<String>,
     },
     Retopology {
         face_limit: i32,
@@ -98,8 +100,17 @@ impl Operation {
             Self::Retopology { .. }
             | Self::FormatConversion { .. }
             | Self::SmartUv { .. }
-            | Self::MeshSegmentation { .. }
-            | Self::MeshCompletion { .. } => Ok(()),
+            | Self::MeshSegmentation { .. } => Ok(()),
+            Self::MeshCompletion { part_names, .. } => {
+                if part_names.len() > 16 || part_names.iter().any(|name| !parts::valid_name(name)) {
+                    return Err(bad());
+                }
+                part_names.sort();
+                if part_names.windows(2).any(|pair| pair[0] == pair[1]) {
+                    return Err(bad());
+                }
+                Ok(())
+            }
             Self::Texturing { texture_prompt } => {
                 *texture_prompt = clean(texture_prompt, 500, false)?.to_owned();
                 Ok(())
@@ -168,10 +179,14 @@ impl Operation {
                 json!({"input":token,"model":parts::SEGMENTATION_MODEL,"segmentation_mode":"part",
                     "segmentation_granularity":granularity,"split_by_connectivity":split_by_connectivity}),
             ),
-            Self::MeshCompletion { mode } => (
-                "/mesh/complete",
-                json!({"input":token,"model":parts::COMPLETION_MODEL,"completion_mode":mode}),
-            ),
+            Self::MeshCompletion { mode, part_names } => {
+                let mut body =
+                    json!({"input":token,"model":parts::COMPLETION_MODEL,"completion_mode":mode});
+                if !part_names.is_empty() {
+                    body["part_names"] = json!(part_names);
+                }
+                ("/mesh/complete", body)
+            }
             Self::Retopology { face_limit } => (
                 "/mesh/decimate",
                 json!({
@@ -263,8 +278,20 @@ pub(super) async fn approved(tx: &mut Tx<'_>, project: Uuid, model: &Model) -> R
             "Segmentation needs an approved triangle mesh",
         ));
     }
-    if matches!(model.operation, Operation::MeshCompletion { .. }) {
+    if let Operation::MeshCompletion { part_names, .. } = &model.operation {
         parts::completion_source(&mut **tx, project, model.version, None).await?;
+        if !part_names.is_empty() {
+            let names = parts::available_names(&mut **tx, project, model.version).await?;
+            if part_names
+                .iter()
+                .any(|name| names.binary_search(name).is_err())
+            {
+                return Err(Error(
+                    StatusCode::UNPROCESSABLE_ENTITY,
+                    "Choose parts from the approved segmentation.",
+                ));
+            }
+        }
     }
     Ok(())
 }
@@ -327,9 +354,25 @@ async fn download(
         .into_response())
 }
 
+async fn completion_parts(
+    State(db): State<PgPool>,
+    h: HeaderMap,
+    Path((project, version)): Path<(Uuid, Uuid)>,
+) -> Result<Response> {
+    let user = owner(&db, &h).await?;
+    projects::owned(&db, project, user).await?;
+    parts::completion_source(&db, project, version, None).await?;
+    let names = parts::available_names(&db, project, version).await?;
+    Ok(private(json!({"parts":names})))
+}
+
 pub(super) fn routes() -> Router<PgPool> {
     Router::new()
         .route("/api/studio/projects/{project}/processing", post(submit))
+        .route(
+            "/api/studio/projects/{project}/versions/{version}/completion-parts",
+            get(completion_parts),
+        )
         .route(
             "/api/studio/projects/{project}/versions/{version}/conversion",
             get(download),
@@ -339,6 +382,32 @@ pub(super) fn routes() -> Router<PgPool> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mesh_completion_preserves_all_parts_and_validates_selected_names() {
+        let mut all = Operation::MeshCompletion {
+            mode: parts::Mode::QuickCap,
+            part_names: vec![],
+        };
+        all.validate().unwrap();
+        let (path, payload) = all.payload("source_task");
+        assert_eq!(path, "/mesh/complete");
+        assert!(payload.get("part_names").is_none());
+        let mut selected = Operation::MeshCompletion {
+            mode: parts::Mode::AiCompletion,
+            part_names: vec!["tripo_part_5".into(), "tripo_part_3".into()],
+        };
+        selected.validate().unwrap();
+        assert_eq!(
+            selected.payload("source_task").1["part_names"],
+            json!(["tripo_part_3", "tripo_part_5"])
+        );
+        let mut invalid = Operation::MeshCompletion {
+            mode: parts::Mode::QuickCap,
+            part_names: vec!["anything".into()],
+        };
+        assert!(invalid.validate().is_err());
+    }
 
     #[test]
     fn smart_uv_submits_a_private_token_and_bake_preference() {

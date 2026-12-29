@@ -164,6 +164,10 @@ Studio can turn an approved, axis-aligned rectangular solid into a shell with a 
 
 For SVG, PNG, and JPEG contour relief, preview the extracted outlines before placing the logo. PNG and JPEG support luminance thresholding, inversion and removal of small connected foreground regions. Simplification and minimum-feature filtering apply in millimetres after scaling. Choose one numbered disconnected component to apply its outline and holes independently. Numbering runs left to right, then bottom to top. Selection preserves the component's scale. SVG authoring layers and photographs remain review-assisted.
 
+### Selected mesh parts
+
+Tripo mesh completion can process all parts or up to 16 named parts from an eligible reviewed segmentation. Studio lists part names from the stored GLB, validates each selection against that version, and submits the original segmentation task ID with the selected part names. AI completion and quick hole filling retain the existing completion price, customer price overrides, budget and credit controls. Results become a private child model awaiting review. Expired segmentation tasks require a fresh segmentation. [Tripo Mesh Complete](https://developers.tripo3d.ai/en/docs/mesh-complete)
+
 ### Automatic reference generation
 
 Manual mode requires the normal generation confirmation. Hybrid mode guides the customer to confirm after the assistant finds the design ready. In automatic mode, an opted-in image or multiview project can request generation from the design conversation. The customer selects the generation views and explicitly requests generation with that message. Image generation needs one uploaded reference. Multiview generation needs a front view and at least one other distinct view.

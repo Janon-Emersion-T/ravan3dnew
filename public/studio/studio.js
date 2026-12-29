@@ -280,6 +280,17 @@ function processingForm(project,version){
     const [connectivityBox,connectivity]=input('Split disconnected parts','checkbox',{checked:true});
     const [completionBox,completion]=input('Completion method','select');
     completion.replaceChildren(new Option('AI completion','ai_completion'),new Option('Quick hole fill','quick_cap'));
+    const [partBox,parts]=input('Parts to complete (select none for all)','select',{
+        multiple:true,size:5
+    });
+    partBox.hidden=true;
+    const loadParts=button('Choose specific parts',async()=>{
+        const result=await api(path(project.id,'/versions/'+version.id+'/completion-parts'));
+        parts.replaceChildren(...result.parts.map(name=>new Option(name.replace('tripo_part_','Part '),name)));
+        loadedParts=true;
+        sync();
+    });
+    let loadedParts=false;
     const [codeBox,code]=input('Promotion codes, separated by commas (optional)','text',{maxLength:168});
     const [consentBox,consent]=input('Send this approved model to the processing provider','checkbox',{required:true});
     const submit=node('button');
@@ -295,7 +306,8 @@ function processingForm(project,version){
         submit.textContent=operation.value==='print_check'?'Run printability check':'Review credit price';
         bakeBox.hidden=operation.value!=='smart_uv';
         granularityBox.hidden=connectivityBox.hidden=operation.value!=='mesh_segmentation';
-        completionBox.hidden=operation.value!=='mesh_completion';
+        completionBox.hidden=loadParts.hidden=operation.value!=='mesh_completion';
+        partBox.hidden=completionBox.hidden||!loadedParts;
         consentBox.firstChild.textContent=operation.value==='mesh_completion'
             ?'Use this segmentation task for Tripo mesh completion':'Send this approved model to the processing provider';
     };
@@ -303,10 +315,12 @@ function processingForm(project,version){
     form.addEventListener('input',()=>{key=crypto.randomUUID();sync();});
     sync();
     form.append(operationBox,facesBox,textureBox,formatBox,sizeBox,bakeBox,granularityBox,connectivityBox,
-        completionBox,codeBox,consentBox,submit);
+        completionBox,loadParts,partBox,codeBox,consentBox,submit);
     formAction(form,async()=>{
         if(editDirty)throw new Error('Save the specification before processing.');
         const name=operation.value;
+        const partNames=name==='mesh_completion'?[...parts.selectedOptions].map(option=>option.value):[];
+        if(partNames.length>16)throw new Error('Choose up to 16 parts or leave the selection empty to complete all parts.');
         const promo=name==='print_check'?'':code.value.trim();
         const id=key;
         const query=new URLSearchParams({operation:name});
@@ -322,7 +336,7 @@ function processingForm(project,version){
             ...(name==='format_conversion'?{format:format.value,longest_side_mm:Number(size.value)}:{}),
             ...(name==='smart_uv'?{bake:bake.checked}:{}),
             ...(name==='mesh_segmentation'?{granularity:granularity.value,split_by_connectivity:connectivity.checked}:{}),
-            ...(name==='mesh_completion'?{mode:completion.value}:{}),
+            ...(name==='mesh_completion'?{mode:completion.value,part_names:partNames}:{}),
             ...(name==='print_check'||name==='print_repair'?{longest_side_mm:Number(size.value)}:{}),
             promo_code:promo||null,promotion_version:quote.promotion_version,authorized_units:quote.authorized_units,
         }});

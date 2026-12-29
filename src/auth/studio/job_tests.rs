@@ -1241,6 +1241,7 @@ async fn mesh_parts_use_private_input_and_reviewed_upstream_task(pool: PgPool) {
             body["split_by_connectivity"] = json!(true);
         } else {
             body["mode"] = json!("quick_cap");
+            body["part_names"] = json!(["tripo_part_1"]);
         }
         serde_json::from_value::<processing::Request>(body).unwrap()
     };
@@ -1292,7 +1293,7 @@ async fn mesh_parts_use_private_input_and_reviewed_upstream_task(pool: PgPool) {
             Json(json!({"code":0,"data":{"task_id":segment_task}}))
         }))
         .route("/mesh/complete",post(move |Json(body):Json<Value>| async move {
-            assert_eq!(body,json!({"input":segment_task,"model":"v1.0-20250506","completion_mode":"quick_cap"}));
+            assert_eq!(body,json!({"input":segment_task,"model":"v1.0-20250506","completion_mode":"quick_cap","part_names":["tripo_part_1"]}));
             Json(json!({"code":0,"data":{"task_id":complete_task}}))
         }))
         .route("/tasks/{id}",get(move |Path(id):Path<Uuid>| {
@@ -1351,6 +1352,10 @@ async fn mesh_parts_use_private_input_and_reviewed_upstream_task(pool: PgPool) {
         assert!(enqueue_processing(&pool,user,project,queue(Uuid::new_v4(),segmented,revision,"mesh_completion",3)).await.is_err());
         sqlx::query("UPDATE studio_jobs SET created_at=now() WHERE id=$1")
             .bind(segment).execute(&pool).await.unwrap();
+        let forged=serde_json::from_value::<processing::Request>(json!({"id":Uuid::new_v4(),
+            "version":segmented,"revision":revision,"operation":"mesh_completion","mode":"quick_cap",
+            "part_names":["tripo_part_88"],"authorized_units":3,"consent":true})).unwrap();
+        assert!(matches!(enqueue_processing(&pool,user,project,forged).await,Err(Error(StatusCode::UNPROCESSABLE_ENTITY,_))));
         let complete=enqueue_processing(&pool,user,project,queue(Uuid::new_v4(),segmented,revision,"mesh_completion",3)).await.unwrap();
         drive(complete).await;
         drive(complete).await;
