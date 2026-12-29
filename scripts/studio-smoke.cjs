@@ -163,10 +163,10 @@ async function chromium(customer, staff, project, partner, manufacturingOrder, o
             form.querySelector('textarea').value='Browser fixture revision';
             form.requestSubmit(form.querySelector('button[type=submit]'));
         })()`);
-        await waitFor("document.querySelector('#assignment').textContent.includes('Browser fixture revision')");
+        await waitFor("document.querySelector('#assignment')?.textContent.includes('Browser fixture revision')");
         for(const [width,height,mobile] of [[1280,900,false],[820,1000,true],[390,844,true]]){
             await cdp('Emulation.setDeviceMetricsOverride',{width,height,deviceScaleFactor:1,mobile});
-            await waitFor(`document.querySelector('#assignment').textContent.includes('Browser fixture revision') &&
+            await waitFor(`document.querySelector('#assignment')?.textContent.includes('Browser fixture revision') &&
                 document.documentElement.scrollWidth<=${width}`);
         }
         await cdp('Emulation.clearDeviceMetricsOverride');
@@ -2764,6 +2764,28 @@ async function main() {
     assert.notEqual(scaled.version, upload.version);
     await call(path + '/versions/' + upload.version + '/restore', { cookie, method: 'POST', status: 204 });
     const { result: afterRestore } = await call(path, { cookie });
+    const namedVersion=afterRestore.versions.find(row=>row.id===upload.version);
+    const metadata=path+'/versions/'+upload.version+'/metadata';
+    const rename={revision:namedVersion.metadata_revision,name:'Original fixture model',description:'First reviewed geometry'};
+    await call(metadata,{cookie:stranger.cookie,method:'PATCH',body:rename,status:404});
+    const beforeBytes=sql("SELECT md5(contents) FROM studio_files WHERE id='"+namedVersion.file_id+"'");
+    const requestName=name=>fetch(new URL(metadata,app),{method:'PATCH',
+        headers:{Cookie:cookie,Origin:app.origin,'Content-Type':'application/json'},body:JSON.stringify({...rename,name})});
+    const racing=await Promise.all([requestName(rename.name),requestName('Fixture source model')]);
+    assert.deepEqual(racing.map(reply=>reply.status).sort(),[200,409]);
+    const {result:renamed}=await call(path,{cookie});
+    const updatedVersion=renamed.versions.find(row=>row.id===upload.version);
+    assert.ok([rename.name,'Fixture source model'].includes(updatedVersion.display_name));
+    assert.equal(updatedVersion.metadata_revision,namedVersion.metadata_revision+1);
+    assert.equal(updatedVersion.description,rename.description);
+    assert.equal(renamed.revision,afterRestore.revision);
+    assert.deepEqual(updatedVersion.geometry,namedVersion.geometry);
+    assert.deepEqual(updatedVersion.review,namedVersion.review);
+    assert.equal(sql("SELECT md5(contents) FROM studio_files WHERE id='"+namedVersion.file_id+"'"),beforeBytes);
+    await call(path+'/versions/'+upload.version+'/restore',{cookie,method:'POST',status:409,
+        body:{revision:renamed.revision-1}});
+    console.log('Version metadata passed for scoped updates, concurrent edits, stale restoration and preserved geometry.');
+
     const unusedVersion = afterRestore.versions.find(version => version.id === scaled.version);
     assert.equal(unusedVersion.can_delete, true);
     await call(path + '/versions/' + scaled.version, { cookie: stranger.cookie, method: 'DELETE', status: 404 });

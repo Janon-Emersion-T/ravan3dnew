@@ -174,6 +174,10 @@ Manual mode requires the normal generation confirmation. Hybrid mode guides the 
 
 Automatic submission needs fulfilled readiness questions, an available free allowance, enabled providers, available budgets and moderation approval. Paid credits still require manual confirmation. Repeated inputs reuse the matching job, and ambiguous submissions stay in staff reconciliation. Staff can define global or creation-method-specific readiness questions. The method-specific wording takes precedence for a shared specification field.
 
+### Version labels and history
+
+An editable project can assign names and descriptions to visible versions. Compare operations and versions using their source lineage, timestamp and review status. Version details are updated separately from the model file and its approval record. A stale version-details editor must reload after another update. The Studio also checks the current project revision when restoring from the workspace. Duplicating as a branch shares the immutable model file and starts a separate review history.
+
 ### Model preview controls
 
 Use the standard camera views, projection, wireframe, grid and bounds independently. A saved millimetre model can show physical dimensions and a configurable centered build plate for the preview. Preview appearance has its own undo, redo and restore controls. Preview colour, finish and plate settings do not update the model or its manufacturing specification.

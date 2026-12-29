@@ -424,18 +424,25 @@ async fn restore(
     State(db): State<PgPool>,
     h: HeaderMap,
     Path((project, id)): Path<(Uuid, Uuid)>,
+    input: Option<Json<Branch>>,
 ) -> Result<StatusCode> {
     origin(&h)?;
     let user = owner(&db, &h).await?;
+    let mut tx = db.begin().await?;
+    let current = projects::lock(&mut tx, project, user).await?;
+    if input.is_some_and(|Json(request)| request.revision != current.revision) {
+        return Err(CHANGED);
+    }
     let changed=sqlx::query(
         "UPDATE studio_projects p SET active_version=v.id,
            specification=coalesce(v.snapshot->'specification',v.snapshot),revision=revision+1,updated_at=now()
          FROM studio_versions v WHERE p.id=$1 AND p.user_id=$2 AND p.state='draft'
            AND v.project_id=p.id AND v.id=$3",
-    ).bind(project).bind(user).bind(id).execute(&db).await?;
+    ).bind(project).bind(user).bind(id).execute(&mut *tx).await?;
     if changed.rows_affected() != 1 {
         return Err(MISSING);
     }
+    tx.commit().await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -468,7 +475,15 @@ async fn branch(
     ).bind(project).bind(id).fetch_optional(&mut *tx).await?.ok_or(MISSING)?;
     let geometry = serde_json::from_str(&geometry).map_err(|_| UNAVAILABLE)?;
     p.active_version = Some(id);
-    let branched = version(&mut tx, &p, file, None, parse(&snapshot)?, &geometry).await?;
+    let branched = version(
+        &mut tx,
+        &p,
+        file,
+        None,
+        json!({"specification":parse(&snapshot)?,"operation":"Branch model"}),
+        &geometry,
+    )
+    .await?;
     sqlx::query(
         "UPDATE studio_projects SET specification=$2::jsonb,revision=revision+1 WHERE id=$1",
     )
@@ -690,11 +705,10 @@ async fn derive_geometry_from(
         }
     }
     p.active_version = Some(id);
-    let snapshot = if let Some(operand) = operand {
-        json!({"specification":spec,"geometry_operand":operand})
-    } else {
-        spec.clone()
-    };
+    let mut snapshot = json!({"specification":spec,"operation":name.trim_end_matches(".glb")});
+    if let Some(operand) = operand {
+        snapshot["geometry_operand"] = json!(operand);
+    }
     let oriented = version(&mut tx, &p, file, None, snapshot, &geometry).await?;
     sqlx::query(
         "UPDATE studio_projects SET specification=$2::jsonb,revision=revision+1 WHERE id=$1",
@@ -960,7 +974,15 @@ async fn resize(
         },
     )
     .await?;
-    let version = version(&mut tx, &p, file, None, spec.clone(), &geometry).await?;
+    let version = version(
+        &mut tx,
+        &p,
+        file,
+        None,
+        json!({"specification":spec,"operation":"Scale model"}),
+        &geometry,
+    )
+    .await?;
     sqlx::query(
         "UPDATE studio_projects SET specification=$2::jsonb,revision=revision+1 WHERE id=$1",
     )

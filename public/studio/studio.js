@@ -897,7 +897,7 @@ function printableReliefForm(project, version, logo=false){
 function versionLabel(project,version){
     const number=project.versions.length-project.versions.indexOf(version);
     const suffix=version.id===project.active_version?' (current)':'';
-    return 'Version '+number+suffix;
+    return (version.display_name||'Version '+number)+suffix;
 }
 function comparisonMetrics(base,target){
     const table=node('table');
@@ -974,6 +974,28 @@ async function compareVersions(project,baseline,selected,revisionPreviews){
         }
     }
 }
+function versionMetadataForm(project,version){
+    const panel=node('details');
+    panel.dataset.versionMetadata=version.id;
+    panel.append(node('summary','Edit version details'));
+    const form=node('form');
+    const [nameLabel,name]=input('Version name','text',{value:version.display_name,maxLength:120});
+    const [descriptionLabel,description]=input('Version description','textarea',{
+        value:version.description,maxLength:1200,rows:3
+    });
+    form.append(nameLabel,descriptionLabel,node('button','Save version details'));
+    formAction(form,async()=>{
+        if(editDirty)throw new Error('Save the project specification before updating version details.');
+        await api(path(project.id,'/versions/'+version.id+'/metadata'),{method:'PATCH',body:{
+            revision:version.metadata_revision,name:name.value,description:description.value
+        }});
+        await refresh();
+        show('Version details saved.');
+    });
+    panel.append(form);
+    return panel;
+}
+
 function versions(project){
     const comparable=project.versions.filter(version=>version.can_preview);
     const rows=project.versions.map(version=>{
@@ -983,6 +1005,9 @@ function versions(project){
         const parent=project.versions.find(candidate=>candidate.id===version.parent_id);
         const source=parent?' · From '+versionLabel(project,parent):'';
         entry.append(node('p',versionLabel(project,version)+' · '+date+(version.review?' · '+version.review.decision:'')+source));
+        if(version.operation)entry.append(node('p',processingNames[version.operation]??version.operation.replaceAll('_',' ')));
+        if(version.description)entry.append(node('p',version.description));
+        if(version.can_preview&&project.state==='draft')entry.append(versionMetadataForm(project,version));
         if(version.geometry)entry.append(...geometryDetails(version.geometry));
         if(version.geometry?.coordinate_units==='mm'&&version.can_preview){
             entry.append(wallThicknessPanel(path(project.id,'/versions/'+version.id+'/wall-thickness')));
@@ -1029,14 +1054,14 @@ function versions(project){
             await preview(path(project.id,'/files/'+version.file_id),
                 'Visual preview. Review the version status for manufacturing approval.',version.id);
         }));
-        if(version.can_preview&&version.geometry&&project.state==='draft') entry.append(button('Start a branch',async()=>{
+        if(version.can_preview&&version.geometry&&project.state==='draft') entry.append(button('Duplicate as branch',async()=>{
             if(editDirty)throw new Error('Save the specification before starting a branch.');
             await api(path(project.id,'/versions/'+version.id+'/branch'),{method:'POST',body:{revision:project.revision}});
             await refresh();
             show('Branch created from '+versionLabel(project,version)+'.');
         }));
         if(!active&&project.state==='draft') entry.append(button('Restore specification and version',async()=>{
-            await api(path(project.id,'/versions/'+version.id+'/restore'),{method:'POST'});
+            await api(path(project.id,'/versions/'+version.id+'/restore'),{method:'POST',body:{revision:project.revision}});
             editDirty=false;await refresh();
         }));
         if(version.can_delete&&project.state==='draft') entry.append(button('Delete version',async()=>{

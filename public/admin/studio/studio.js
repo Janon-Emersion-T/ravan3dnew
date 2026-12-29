@@ -139,6 +139,9 @@ async function openProject(item){
     for(const version of project.versions){
         const card=node('article');
         card.append(node('h3','Model '+version.id),node('p',version.review?.decision??'Awaiting review'));
+        if(version.display_name)card.append(node('p',version.display_name));
+        if(version.operation)card.append(node('p',title(version.operation)));
+        if(version.description)card.append(node('p',version.description));
         if(version.geometry)card.append(...geometryDetails(version.geometry));
         if(version.geometry?.coordinate_units==='mm'){
             card.append(wallThicknessPanel(root+'/projects/'+project.id+'/versions/'+version.id+'/wall-thickness',true));

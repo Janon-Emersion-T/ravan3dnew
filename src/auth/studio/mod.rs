@@ -30,6 +30,7 @@ pub(super) mod services;
 mod slicer;
 mod spec;
 mod talk;
+mod version_metadata;
 
 type Tx<'a> = Transaction<'a, Postgres>;
 
@@ -121,6 +122,7 @@ pub(super) fn routes(db: PgPool) -> Router<PgPool> {
         .merge(revision_allowances::routes())
         .merge(professional_digital::routes())
         .merge(print_diagnostics::routes())
+        .merge(version_metadata::routes())
         .merge(talk::routes())
         .merge(assistant_budget::routes())
         .merge(credit_sales::routes())

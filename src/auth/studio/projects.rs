@@ -167,7 +167,9 @@ pub(super) async fn detail(
                        u.provider_cost,u.provider_currency FROM studio_jobs j JOIN studio_usage u ON u.id=j.usage_id
                 WHERE j.project_id=p.id ORDER BY j.created_at DESC,j.id LIMIT 30) j),'[]'),
             'versions',coalesce((SELECT jsonb_agg(v ORDER BY v.created_at DESC) FROM (
-                SELECT x.id,x.parent_id,x.file_id,x.snapshot,x.geometry,x.created_at,
+                SELECT x.id,x.parent_id,x.file_id,x.snapshot,x.geometry,x.created_at,x.display_name,x.description,x.metadata_revision,
+                       coalesce(x.snapshot->>'operation',(SELECT operation FROM studio_jobs WHERE id=x.job_id),
+                           CASE WHEN f.kind='uploaded' THEN 'Model upload' END) AS operation,
                        (SELECT m.snapshot FROM studio_manufacturing_selections m WHERE m.project_id=p.id AND m.version_id=x.id)
                            AS manufacturing_options,
                        EXISTS(SELECT 1 FROM studio_jobs j JOIN studio_usage u ON u.id=j.usage_id AND u.provider='tripo'
