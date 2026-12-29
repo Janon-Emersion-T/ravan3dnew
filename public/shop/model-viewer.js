@@ -25,7 +25,7 @@ export async function mount(container, url, signal) {
     const response = await fetch(url, { signal });
     if (!response.ok) throw new Error('Model preview is unavailable.');
     const model = (await new GLTFLoader().parseAsync(await response.arrayBuffer(), '')).scene;
-    let renderer, controls, observer, grid, bounds;
+    let renderer, controls, observer, grid, plate, bounds;
     try {
         signal.throwIfAborted();
         renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
@@ -48,9 +48,12 @@ export async function mount(container, url, signal) {
         grid = new THREE.GridHelper(3, 12, 0x526477, 0xa3b0bd);
         grid.position.y = -span.y / (2 * max);
         grid.visible = false;
+        plate = new THREE.GridHelper(1, 10, 0x116cab, 0x84aac9);
+        plate.position.y = grid.position.y - 0.002;
+        plate.visible = false;
         bounds = new THREE.BoxHelper(framed, 0x1379b3);
         bounds.visible = false;
-        scene.add(grid, bounds);
+        scene.add(grid, plate, bounds);
 
         const perspective = new THREE.PerspectiveCamera(42, 1, 0.01, 300);
         const ortho = new THREE.OrthographicCamera(-1, 1, 1, -1, 0.01, 300);
@@ -100,6 +103,7 @@ export async function mount(container, url, signal) {
             controls.dispose();
             release(model);
             grid.dispose();
+            plate.dispose();
             bounds.geometry.dispose();
             bounds.material.dispose();
             renderer.dispose();
@@ -114,6 +118,7 @@ export async function mount(container, url, signal) {
                     controls.update();
                 }
                 grid.position.y = -height * span.y / (2 * max);
+                plate.position.y = grid.position.y - 0.002;
                 bounds.update();
                 draw();
             },
@@ -126,14 +131,15 @@ export async function mount(container, url, signal) {
                 controls.update();
                 draw();
             },
-            projection() {
-                const next = camera === perspective ? ortho : perspective;
+            projection(orthographic = camera === perspective) {
+                const next = orthographic ? ortho : perspective;
                 next.position.copy(camera.position);
                 next.lookAt(controls.target);
                 camera = next;
                 controls.object = next;
                 controls.update();
                 size();
+                return orthographic;
             },
             pickSurface(onPick) {
                 let start;
@@ -160,10 +166,15 @@ export async function mount(container, url, signal) {
                     onPick(point.toArray(), normal.toArray());
                 }, { signal });
             },
-            grid() { grid.visible = !grid.visible; draw(); },
-            measurements() { bounds.visible = !bounds.visible; draw(); },
-            wireframe() {
-                wireframe = !wireframe;
+            grid(visible = !grid.visible) { grid.visible = visible; draw(); return visible; },
+            measurements(visible = !bounds.visible) { bounds.visible = visible; draw(); return visible; },
+            buildPlate(widthMm, depthMm, visible) {
+                plate.scale.set(widthMm / max, 1, depthMm / max);
+                plate.visible = visible;
+                draw();
+            },
+            wireframe(visible = !wireframe) {
+                wireframe = visible;
                 for (const [material, initial] of originalMaterials) {
                     if (typeof initial[3] === 'boolean') {
                         material.wireframe = wireframe || initial[3];
@@ -196,6 +207,7 @@ export async function mount(container, url, signal) {
         observer?.disconnect();
         controls?.dispose();
         grid?.dispose();
+        plate?.dispose();
         bounds?.geometry.dispose();
         bounds?.material.dispose();
         release(model);

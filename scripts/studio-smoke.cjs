@@ -218,6 +218,28 @@ async function chromium(customer, staff, project, partner, manufacturingOrder, o
         await cdp('Page.navigate',{url:app.origin+'/studio/?project='+reliefProject.project});
         await waitFor("document.getElementById('project-title')?.textContent === 'Fixture printable text'");
         await waitFor("[...document.querySelectorAll('#versions summary')].some(item=>item.textContent==='Printable text')");
+        await evaluate(`(()=> {
+            const row=document.querySelector('[data-printable-version="${reliefProject.version}"]').parentElement;
+            [...row.querySelectorAll('button')].find(button=>button.textContent==='Preview').click();
+        })()`);
+        await waitFor("document.querySelector('#viewer canvas') && [...document.querySelectorAll('#version-tools summary')].some(item=>item.textContent==='Preview build plate')");
+        await evaluate(`(()=>{
+            const controls=document.querySelector('#version-tools');
+            const click=label=>[...controls.querySelectorAll('button')].find(button=>button.textContent===label).click();
+            click('Model bounds');click('Orthographic view');
+            const plate=[...controls.querySelectorAll('details')].find(item=>item.querySelector('summary').textContent==='Preview build plate');
+            plate.open=true;plate.querySelector('input[type=checkbox]').click();
+            const appearance=[...controls.querySelectorAll('details')].find(item=>item.querySelector('summary').textContent==='Preview appearance');
+            appearance.open=true;
+            const finish=appearance.querySelector('select');
+            finish.value='metal';finish.dispatchEvent(new Event('change',{bubbles:true}));
+            click('Undo appearance');
+            if(finish.value!=='')throw new Error('Preview appearance undo did not restore the original finish');
+            click('Redo appearance');
+            if(finish.value!=='metal')throw new Error('Preview appearance redo did not restore the edited finish');
+        })()`);
+        await waitFor("document.querySelector('#version-tools output:not([hidden])')?.textContent.includes('60 ? 8 ? 35 mm')");
+
         const manufacturingPanel='[data-manufacturing-options-version="'+reliefProject.manufacturingVersion+'"]';
         await waitFor(`document.querySelector(${JSON.stringify(manufacturingPanel)})?.textContent.includes('Fixture filament profile')`);
         await cdp('Emulation.setDeviceMetricsOverride',{width:390,height:844,deviceScaleFactor:1,mobile:true});
@@ -334,7 +356,7 @@ async function chromium(customer, staff, project, partner, manufacturingOrder, o
         await waitFor("Array.from(document.querySelectorAll('button')).some(button => button.textContent === 'Download quotation PDF')");
         await evaluate("Array.from(document.querySelectorAll('#versions button')).find(b => b.textContent === 'Preview').click()");
         await waitFor("Boolean(document.querySelector('#viewer canvas')) && document.getElementById('model-status')?.textContent.startsWith('Visual')");
-        await evaluate("Array.from(document.querySelectorAll('#version-tools button')).find(b => b.textContent === 'Projection').click()");
+        await evaluate("Array.from(document.querySelectorAll('#version-tools button')).find(b => b.textContent === 'Orthographic view').click()");
         await evaluate("Array.from(document.querySelectorAll('#versions button')).find(b => b.textContent === 'Compare models').click()");
         await waitFor("document.querySelectorAll('#version-comparison canvas').length === 2 && document.getElementById('model-status').textContent === 'Model comparison ready.'");
         await waitFor("document.querySelector('#version-comparison table').textContent.includes('Boundary edges') && document.querySelector('#versions').textContent.includes('From Version')");

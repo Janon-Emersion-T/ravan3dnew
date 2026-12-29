@@ -137,7 +137,7 @@ export function input(label, type, options={}) {
     box.append(field);
     return [box,field];
 }
-export async function modelViewer(container, url, controls, signal) {
+export async function modelViewer(container, url, controls, signal, dimensionsMm) {
     const { mount } = await import('/shop/model-viewer.js');
     const viewer = await mount(container, url, signal);
     const tools = [button('Reset view', () => viewer.reset()),
@@ -146,19 +146,78 @@ export async function modelViewer(container, url, controls, signal) {
         for (const view of ['Front','Back','Left','Right','Top','Bottom']) {
             tools.push(button(view, () => viewer.direction(view.toLowerCase())));
         }
-        const wire=button('Wireframe',()=>{
-            wire.setAttribute('aria-pressed',String(viewer.wireframe()));
+        const toggle=(label,change)=>{
+            const control=button(label,()=>control.setAttribute('aria-pressed',String(change())));
+            control.setAttribute('aria-pressed','false');
+            return control;
+        };
+        const grid=toggle('Grid',()=>viewer.grid());
+        const projection=toggle('Orthographic view',()=>viewer.projection());
+        const precision=new Intl.NumberFormat(undefined,{maximumFractionDigits:3});
+        const dimensions=node('output',dimensionsMm?dimensionsMm.map(size=>precision.format(size)).join(' ? ')+' mm':'');
+        dimensions.hidden=true;
+        const bounds=toggle('Model bounds',()=>{
+            const visible=viewer.measurements();
+            dimensions.hidden=!visible||!dimensionsMm;
+            return visible;
         });
-        wire.setAttribute('aria-pressed','false');
-        tools.push(button('Grid', () => viewer.grid()),button('Projection', () => viewer.projection()),
-            button('Model bounds', () => viewer.measurements()),wire);
-        const [colorLabel, color] = input('Preview colour','color',{value:'#e2e8f0'});
-        const [finishLabel, finish] = input('Visual finish','select');
+        const wire=toggle('Wireframe',()=>viewer.wireframe());
+        tools.push(grid,projection,bounds,wire);
+        if(dimensionsMm)tools.push(dimensions);
+        if(dimensionsMm&&viewer.buildPlate){
+            const plate=node('details');
+            plate.append(node('summary','Preview build plate'));
+            const dimensions={min:20,max:2000,step:1,value:220};
+            const [widthLabel,width]=input('Plate width (mm)','number',dimensions);
+            const [depthLabel,depth]=input('Plate depth (mm)','number',dimensions);
+            const [visibleLabel,visible]=input('Show build plate','checkbox');
+            const update=()=>{
+                if(width.validity.valid&&depth.validity.valid&&width.value&&depth.value){
+                    viewer.buildPlate(width.valueAsNumber,depth.valueAsNumber,visible.checked);
+                }
+            };
+            visible.onchange=width.oninput=depth.oninput=update;
+            plate.append(widthLabel,depthLabel,visibleLabel);
+            tools.push(plate);
+        }
+        const appearance=node('details');
+        appearance.append(node('summary','Preview appearance'));
+        const [colorLabel,color]=input('Preview colour','color',{value:'#e2e8f0'});
+        const [finishLabel,finish]=input('Visual finish','select');
         for(const [label,value] of [['Model finish',''],['Matte','matte'],['Gloss','gloss'],['Metallic','metal']]){
             finish.add(new Option(label,value));
         }
-        color.oninput = finish.onchange = () => viewer.appearance(color.value,finish.value);
-        tools.push(colorLabel,finishLabel);
+        const history=[{color:null,finish:''}];
+        let position=0;
+        const applyAppearance=()=>{
+            const value=history[position];
+            color.value=value.color??'#e2e8f0';
+            finish.value=value.finish;
+            viewer.appearance(value.color,value.finish);
+            undo.disabled=position===0;
+            redo.disabled=position===history.length-1;
+        };
+        const saveAppearance=value=>{
+            const previous=history[position];
+            if(previous.color===value.color&&previous.finish===value.finish)return;
+            history.splice(position+1,history.length,value);
+            if(history.length>32)history.shift();
+            position=history.length-1;
+            applyAppearance();
+        };
+        const undo=node('button','Undo appearance');
+        undo.type='button';
+        undo.onclick=()=>{if(position>0){position--;applyAppearance();}};
+        const redo=node('button','Redo appearance');
+        redo.type='button';
+        redo.onclick=()=>{if(position<history.length-1){position++;applyAppearance();}};
+        color.oninput=()=>viewer.appearance(color.value,finish.value);
+        color.onchange=()=>saveAppearance({color:color.value,finish:finish.value});
+        finish.onchange=()=>saveAppearance({color:history[position].color,finish:finish.value});
+        appearance.append(colorLabel,finishLabel,undo,redo,button('Restore original appearance',
+            ()=>saveAppearance({color:null,finish:''})));
+        tools.push(appearance);
+        undo.disabled=redo.disabled=true;
     }
     controls.replaceChildren(...tools);
     return viewer;

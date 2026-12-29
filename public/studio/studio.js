@@ -245,7 +245,10 @@ async function preview(url, description, version){
     $('viewer').hidden=false;
     $('model-status').textContent='Loading model…';
     try{
-        const viewer=await modelViewer($('viewer'),url,$('version-tools'),controller.signal);
+        const saved=current?.versions.find(item=>item.id===version);
+        const dimensions=saved?.geometry?.coordinate_units==='mm'&&url===path(current.id,'/files/'+saved.file_id)
+            ?saved.geometry.dimensions:undefined;
+        const viewer=await modelViewer($('viewer'),url,$('version-tools'),controller.signal,dimensions);
         if(viewing===controller){
             $('model-status').textContent=description;
             return viewer;

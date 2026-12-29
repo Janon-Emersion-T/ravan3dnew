@@ -174,6 +174,10 @@ Manual mode requires the normal generation confirmation. Hybrid mode guides the 
 
 Automatic submission needs fulfilled readiness questions, an available free allowance, enabled providers, available budgets and moderation approval. Paid credits still require manual confirmation. Repeated inputs reuse the matching job, and ambiguous submissions stay in staff reconciliation. Staff can define global or creation-method-specific readiness questions. The method-specific wording takes precedence for a shared specification field.
 
+### Model preview controls
+
+Use the standard camera views, projection, wireframe, grid and bounds independently. A saved millimetre model can show physical dimensions and a configurable centered build plate for the preview. Preview appearance has its own undo, redo and restore controls. Preview colour, finish and plate settings do not update the model or its manufacturing specification.
+
 ### Manufacturing estimates
 
 Catalog customization and Studio use the same estimation module. Catalog customization uses the configured reference weight, duration, and retail price scaled to the requested dimensions. The catalog preview file is not assumed to be manufacturing geometry. Studio uses mesh volume, surface area, material parameters, and the selected options. Versions normalized to millimetres supply their physical bounds. Other versions need target dimensions.
