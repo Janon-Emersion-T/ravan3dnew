@@ -7,6 +7,11 @@
     const status = document.getElementById('stock-exception-status');
     const reportList = document.getElementById('finished-stock-report');
     const thresholdForm = document.getElementById('finished-stock-threshold');
+    const locationCreate = document.getElementById('finished-stock-location-create');
+    const locationForm = document.getElementById('finished-stock-location-assignment');
+    const locationQuantity = document.getElementById('finished-stock-location-quantity');
+    let locationData;
+    let expectedQuantity = 0;
     let summary = [];
     let product;
     let key = crypto.randomUUID();
@@ -48,6 +53,8 @@
         if (rows.some(row => (row.variant_id ?? '') === previous)) thresholdForm.elements.variant_id.value = previous;
         thresholdValue();
         thresholdForm.hidden = !rows.length;
+        await loadLocations(id);
+        if (product !== id) return;
         reportList.replaceChildren(...rows.map(row => {
             const item = document.createElement('li');
             item.textContent = [row.name,'Available '+row.available,'Reserved '+row.reserved,
@@ -56,6 +63,73 @@
             return item;
         }));
     }
+
+    function locationBalance() {
+        const {variant_id,location_id,quantity} = locationForm.elements;
+        const matchesItem = row => (row.variant_id ?? '') === variant_id.value;
+        const balance = locationData.balances.find(row => matchesItem(row) && row.location_id === location_id.value);
+        const reserved = locationData.reserved.find(row => matchesItem(row) && row.location_id === location_id.value);
+        const total = summary.find(matchesItem)?.available ?? 0;
+        const assigned = locationData.balances.filter(matchesItem).reduce((sum,row) => sum+row.quantity,0);
+        expectedQuantity = balance?.quantity ?? 0;
+        quantity.value = expectedQuantity;
+        locationQuantity.textContent = (total-assigned) + ' unassigned units. ' +
+            (reserved?.quantity ?? 0) + ' units held for unpaid orders at this location.';
+    }
+
+    async function loadLocations(id) {
+        const data = await api(id,'stock-locations');
+        if (id !== product) return;
+        locationData = data;
+        const {variant_id,location_id} = locationForm.elements;
+        const currentVariant = variant_id.value;
+        const currentLocation = location_id.value;
+        variant_id.replaceChildren(...summary.map(row => new Option(row.name,row.variant_id ?? '')));
+        location_id.replaceChildren(...data.locations.map(row => new Option(row.name,row.id)));
+        if (summary.some(row => (row.variant_id ?? '') === currentVariant)) variant_id.value = currentVariant;
+        if (data.locations.some(row => row.id === currentLocation)) location_id.value = currentLocation;
+        locationForm.hidden = !summary.length || !data.locations.length;
+        if (!locationForm.hidden) locationBalance();
+    }
+
+    locationForm.elements.variant_id.addEventListener('change',locationBalance);
+    locationForm.elements.location_id.addEventListener('change',locationBalance);
+    locationCreate.addEventListener('submit',async event => {
+        event.preventDefault();
+        const id = product;
+        const button = event.submitter;
+        button.disabled = true;
+        try {
+            const response = await fetch('/api/admin/catalog/stock-locations',{
+                method:'POST',headers:{'Content-Type':'application/json'},
+                body:JSON.stringify({id:crypto.randomUUID(),name:locationCreate.elements.name.value})
+            });
+            if (!response.ok) throw new Error((await response.json()).error ?? 'Could not create location.');
+            if (id === product) locationCreate.reset();
+            await loadLocations(id);
+        } catch (error) {
+            if (id === product) status.textContent = error.message;
+        } finally {
+            button.disabled = false;
+        }
+    });
+    locationForm.addEventListener('submit',async event => {
+        event.preventDefault();
+        const id = product;
+        const button = event.submitter;
+        const values = Object.fromEntries(new FormData(locationForm));
+        button.disabled = true;
+        try {
+            await api(id,'stock-locations',{...values,variant_id:values.variant_id || null,
+                quantity:Number(values.quantity),expected_quantity:expectedQuantity});
+            await report(id);
+            if (id === product) status.textContent = 'Location quantity saved.';
+        } catch (error) {
+            if (id === product) status.textContent = error.message;
+        } finally {
+            button.disabled = false;
+        }
+    });
 
     thresholdForm.elements.variant_id.addEventListener('change',thresholdValue);
     thresholdForm.addEventListener('submit',async event => {

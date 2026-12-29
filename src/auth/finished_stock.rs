@@ -1,5 +1,6 @@
 use super::*;
 use axum::extract::Path;
+mod locations;
 
 const UNAVAILABLE: Error = Error(
     StatusCode::CONFLICT,
@@ -88,9 +89,13 @@ async fn record(
     } else {
         input.quantity
     };
+    let assigned: i64 = sqlx::query_scalar(
+        "SELECT coalesce(sum(quantity),0) FROM finished_stock_location_balances
+         WHERE product_id=$1 AND variant_id IS NOT DISTINCT FROM $2",
+    ).bind(product).bind(input.variant_id).fetch_one(&mut *tx).await?;
     let after = before
         .checked_add(adjustment)
-        .filter(|n| *n >= 0)
+        .filter(|n| i64::from(*n) >= assigned)
         .ok_or(UNAVAILABLE)?;
     let saved=sqlx::query(
         "INSERT INTO finished_stock_exceptions(id,product_id,variant_id,order_line_id,actor,kind,quantity,before_stock,after_stock,reason)
@@ -223,6 +228,7 @@ async fn threshold(
 
 pub(super) fn routes() -> Router<PgPool> {
     Router::new()
+        .merge(locations::routes())
         .route(
             "/api/admin/catalog/products/{product}/stock-report",
             get(report).post(threshold),

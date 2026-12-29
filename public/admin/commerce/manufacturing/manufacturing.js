@@ -104,6 +104,11 @@ function assignmentDetail(row){
     if(comparison && (comparison.estimated_unit_weight_g!=null || comparison.estimated_unit_print_seconds!=null || comparison.staff_measurement)){
         const measured=comparison.staff_measurement;
         section.append(node('h4','Estimated and verified production measurements'));
+        if(comparison.estimated_batch_cost_cents!=null) section.append(node('p',
+            'Frozen production estimate: '+money(comparison.estimated_batch_cost_cents)+
+            ' for '+comparison.estimated_batch_quantity+' quoted items'));
+        if(comparison.approved_assignment_cost_cents!=null) section.append(node('p',
+            'Approved assignment expense: '+money(comparison.approved_assignment_cost_cents)+' for '+row.quantity+' items'));
         if(comparison.estimated_unit_weight_g!=null) section.append(node('p',
             'Quoted weight estimate: '+comparison.estimated_unit_weight_g+' g per item'));
         if(comparison.estimated_unit_print_seconds!=null) section.append(node('p',

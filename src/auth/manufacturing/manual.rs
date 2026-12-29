@@ -134,6 +134,7 @@ async fn lines(
     Path(order): Path<Uuid>,
 ) -> Result<Response> {
     let actor = staff::permission(&db, &h, ASSIGN).await?;
+    let can_manage_finance = staff::permission(&db, &h, "manufacturing.finance.manage").await.is_ok();
     let data:String=sqlx::query_scalar("SELECT jsonb_build_object('status',o.status,
         'held',EXISTS(SELECT 1 FROM commerce_fulfillment_holds WHERE order_id=o.id),
         'items',(SELECT coalesce(jsonb_agg(jsonb_build_object('id',l.id,'quantity',coalesce((l.specification->>'manufacturing_quantity')::integer,l.quantity),
@@ -164,6 +165,13 @@ async fn lines(
                     'estimated_unit_print_seconds',quote.snapshot#>'{manufacturing_estimate,print_seconds}',
                     'weight_basis',quote.snapshot#>'{manufacturing_estimate,weight_source}',
                     'duration_basis',quote.snapshot#>'{manufacturing_estimate,source}',
+                    'estimated_batch_cost_cents',CASE WHEN $3::boolean
+                        THEN quote.snapshot#>'{manufacturing_estimate,production_cost_cents}' END,
+                    'estimated_batch_quantity',CASE WHEN $3::boolean THEN quote.snapshot->'quantity' END,
+                    'approved_assignment_cost_cents',CASE WHEN $3::boolean THEN (
+                        SELECT sum(i.total_cents-i.credits_cents)
+                        FROM manufacturing_invoice_balances i WHERE i.assignment_id=a.id AND i.state='approved'
+                    ) END,
                     'staff_measurement',(SELECT jsonb_build_object('inspection',i.id,'cycle',i.inspection_cycle,
                         'weight_g',i.weight_g,'sample_quantity',i.sample_quantity,'production_seconds',i.production_seconds,
                         'recorded_at',i.created_at)
@@ -194,7 +202,7 @@ async fn lines(
          ORDER BY l.id),'[]') FROM commerce_order_lines l
          LEFT JOIN manufacturing_line_progress progress ON progress.order_line_id=l.id WHERE l.order_id=o.id
          AND (l.origin IN ('catalog_customized','studio_model') OR (l.origin IN ('catalog_product','catalog_variant') AND l.specification->>'made_to_order'='true')))
-        )::text FROM commerce_orders o WHERE o.id=$1").bind(order).bind(actor).fetch_optional(&db).await?.ok_or(MISSING)?;
+        )::text FROM commerce_orders o WHERE o.id=$1").bind(order).bind(actor).bind(can_manage_finance).fetch_optional(&db).await?.ok_or(MISSING)?;
     Ok(delivery::private(delivery::decode(&data)?))
 }
 

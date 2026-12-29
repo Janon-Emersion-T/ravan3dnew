@@ -653,6 +653,10 @@ struct Quote {
     fees: Option<design_payments::Fees>,
     partner_price: Option<pricing::Inputs>,
     pricing: Option<service_pricing::Pricing>,
+    #[serde(default)]
+    components: Vec<estimate::Component>,
+    #[serde(default)]
+    assembly_unit_cents: i64,
 }
 #[derive(sqlx::FromRow)]
 struct QuoteRequest {
@@ -792,7 +796,17 @@ async fn quote(
         1
     };
     let geometry_snapshot = geometry.as_deref().map(parse).transpose()?;
-    let manufacturing_estimate = if kind == "manufacturing" {
+    if (!input.components.is_empty() && kind != "manufacturing")
+        || (input.components.is_empty() && input.assembly_unit_cents != 0)
+    {
+        return Err(bad());
+    }
+    let manufacturing_estimate = if !input.components.is_empty() {
+        Some(estimate::assembly(
+            &mut tx, project, version.ok_or(MISSING)?, quantity, &specification,
+            &input.components, input.assembly_unit_cents,
+        ).await?)
+    } else if kind == "manufacturing" {
         if let Some((version, shape)) = version.zip(geometry_snapshot.as_ref()) {
             let shape = serde_json::from_value(shape.clone()).map_err(|_| UNAVAILABLE)?;
             match estimate::from_geometry(
@@ -805,7 +819,7 @@ async fn quote(
             )
             .await
             {
-                Ok(estimate) => Some(estimate),
+                Ok(estimate) => Some(json!(estimate)),
                 Err(error)
                     if matches!(
                         error.0,

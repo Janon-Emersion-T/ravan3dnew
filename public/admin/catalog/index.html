@@ -70,6 +70,19 @@
     </label>
     <button>Save threshold</button>
   </form>
+  <h3>Stock locations</h3>
+  <form id="finished-stock-location-create">
+    <label>New location name <input name="name" required maxlength="100"></label>
+    <button>Create location</button>
+  </form>
+  <form id="finished-stock-location-assignment" hidden>
+    <label>Stock item <select name="variant_id"></select></label>
+    <label>Location <select name="location_id"></select></label>
+    <output id="finished-stock-location-quantity"></output>
+    <label>Available quantity at this location <input name="quantity" type="number" min="0" step="1" required></label>
+    <label>Assignment reason <input name="reason" maxlength="500" required></label>
+    <button>Save location quantity</button>
+  </form>
   <h3>Exception history</h3>
   <ul id="stock-exception-history"></ul>
 </section>

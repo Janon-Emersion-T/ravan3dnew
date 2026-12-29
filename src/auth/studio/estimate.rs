@@ -109,3 +109,68 @@ async fn evidence(
         slice,
     })
 }
+
+#[derive(Deserialize)]
+pub(super) struct Component {
+    version: Uuid,
+    quantity: i32,
+}
+
+pub(super) async fn assembly(
+    tx: &mut Tx<'_>,
+    project: Uuid,
+    assembled_version: Uuid,
+    quantity: i32,
+    specification: &Value,
+    components: &[Component],
+    assembly_unit_cents: i64,
+) -> Result<Value> {
+    if components.is_empty() || components.len() > 32 || !(0..=100_000_000).contains(&assembly_unit_cents) {
+        return Err(bad());
+    }
+    let mut seen = std::collections::BTreeSet::new();
+    let mut component_evidence = Vec::with_capacity(components.len());
+    let (mut weight, mut consumption, mut seconds) = (0_i128, 0_i128, 0_i128);
+    let (mut components_cost, mut premiums) = (0_i128, 0_i128);
+    for component in components {
+        if component.version == assembled_version || !seen.insert(component.version) {
+            return Err(bad());
+        }
+        let count = i128::from(component.quantity);
+        let batch = component.quantity.checked_mul(quantity)
+            .filter(|units| (1..=100_000).contains(units)).ok_or_else(bad)?;
+        let geometry: Value = sqlx::query_scalar(
+            "SELECT v.geometry FROM studio_versions v
+             WHERE v.id=$1 AND v.project_id=$2 AND v.geometry IS NOT NULL
+               AND (SELECT decision FROM studio_reviews WHERE version_id=v.id ORDER BY id DESC LIMIT 1)='approved'
+             FOR SHARE OF v",
+        ).bind(component.version).bind(project).fetch_optional(&mut **tx).await?.ok_or(MISSING)?;
+        let shape: geometry::Geometry = serde_json::from_value(geometry).map_err(|_| UNAVAILABLE)?;
+        if shape.coordinate_units != "mm" {
+            return Err(Error(StatusCode::UNPROCESSABLE_ENTITY, "Assembly components require millimetre geometry"));
+        }
+        let options = materials::selection(tx, project, component.version).await?;
+        let mut spec = specification.clone();
+        spec["quantity"] = json!(batch);
+        let estimate = from_geometry(tx, project, component.version, shape, &spec, options.as_ref()).await?;
+        weight += count * i128::from(estimate.estimated_weight_g);
+        consumption += count * i128::from(estimate.material_consumption_g);
+        seconds += count * i128::from(estimate.print_seconds);
+        components_cost += i128::from(estimate.production_cost_cents);
+        premiums += i128::from(estimate.option_premium_cents);
+        component_evidence.push(json!({"version":component.version,"quantity_per_assembly":component.quantity,"estimate":estimate}));
+    }
+    let assembly_cost = i128::from(quantity) * i128::from(assembly_unit_cents);
+    let combined = components_cost + assembly_cost;
+    if combined > 100_000_000 {
+        return Err(bad());
+    }
+    let integer = |amount| i64::try_from(amount).map_err(|_| bad());
+    Ok(json!({
+        "source":"component_assembly","weight_source":"component_assembly","quantity":quantity,
+        "estimated_weight_g":integer(weight)?,"material_consumption_g":integer(consumption)?,
+        "print_seconds":integer(seconds)?,"option_premium_cents":integer(premiums)?,
+        "components_cost_cents":integer(components_cost)?,"assembly_cost_cents":integer(assembly_cost)?,
+        "production_cost_cents":integer(combined)?,"components":component_evidence
+    }))
+}

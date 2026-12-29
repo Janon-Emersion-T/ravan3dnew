@@ -3331,6 +3331,30 @@ async function main() {
     });
     await call(path+'/files/'+oriented.file_id,{cookie});
     console.log('Studio rotation smoke passed for dimension changes, source lineage, stale revisions and review gating.');
+    const assemblyService=(await call(path+'/services',{cookie,method:'POST',body:{kind:'manufacturing'}})).result;
+    const assemblyPath='/api/admin/studio/services/'+assemblyService.id+'/quote';
+    const assemblyInput={cents:4100,days:14,note:'Fixture assembly quotation',version:dimensioned.version,
+        components:[{version:rotation.version,quantity:3}],assembly_unit_cents:90};
+    await call(assemblyPath,{cookie:admin,method:'POST',body:{...assemblyInput,components:[
+        {version:dimensioned.version,quantity:3}]},status:400});
+    const assemblyQuote=(await call(assemblyPath,{cookie:admin,method:'POST',body:assemblyInput})).result;
+    const assemblySnapshot=()=>JSON.parse(sql("SELECT snapshot->'manufacturing_estimate' FROM studio_quotes WHERE id='"+assemblyQuote.id+"'"));
+    const frozenAssembly=assemblySnapshot();
+    assert.equal(frozenAssembly.source,'component_assembly');
+    assert.equal(frozenAssembly.components[0].quantity_per_assembly,3);
+    assert.equal(frozenAssembly.components[0].estimate.quantity,3*frozenAssembly.quantity);
+    assert.equal(frozenAssembly.assembly_cost_cents,90*frozenAssembly.quantity);
+    assert.equal(frozenAssembly.production_cost_cents,
+        frozenAssembly.components[0].estimate.production_cost_cents+frozenAssembly.assembly_cost_cents);
+    await call('/api/admin/studio/projects/'+created.id+'/versions/'+rotation.version+'/review',{
+        cookie:admin,method:'POST',status:204,body:{decision:'approved',note:'Component weight revision.',approved_weight_g:72},
+    });
+    assert.deepEqual(assemblySnapshot(),frozenAssembly);
+    const customerAssembly=(await call(path,{cookie})).result.requests.find(item=>item.id===assemblyService.id).quote;
+    assert.equal(customerAssembly.amount_cents,4100);
+    assert.equal(customerAssembly.assembly_cost,null);
+    console.log('Assembly costing smoke passed for reviewed components, exact batch costs, private evidence and frozen quotes.');
+
     if(['true','operational'].includes(process.env.STUDIO_SMOKE_SLICER_FIXTURE)){
         const operational=process.env.STUDIO_SMOKE_SLICER_FIXTURE==='operational';
         const slicer='/api/admin/studio/slicer';

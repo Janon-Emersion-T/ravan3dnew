@@ -80,7 +80,10 @@ async function showOrder(id) {
             const label = [spec.name, spec.variant_name, spec.sku].filter(Boolean).join(' · ');
             const fulfillment = item.origin==='studio_credits' ? spec.credits+' generation credits'
                 : spec.made_to_order ? 'Make to order' : 'Reserved stock';
-            items.append(element('li', item.quantity + ' × ' + label + ' · ' + fulfillment));
+            const locations = (item.stock_locations ?? []).map(stock => stock.quantity + ' from ' + stock.name);
+            const remaining = item.quantity - (item.stock_locations ?? []).reduce((total,stock) => total + stock.quantity,0);
+            if (item.stock_locations && remaining > 0) locations.push(remaining + ' from unassigned stock');
+            items.append(element('li', item.quantity + ' × ' + label + ' · ' + fulfillment + (locations.length ? ' ? ' + locations.join(', ') : '')));
         }
         const manufacturing=element('a','Manufacturing assignments');
         manufacturing.href='/admin/commerce/manufacturing/?order='+encodeURIComponent(order.id);

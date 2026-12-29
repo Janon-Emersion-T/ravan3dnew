@@ -240,6 +240,8 @@ pub(super) async fn detail(
                     'deposit_cents',q.deposit_cents,'fees',q.snapshot->'fees','approved_weight_g',q.snapshot->'approved_weight_g',
                     'promotion_eligible',EXISTS (SELECT 1 FROM studio_manufacturing_prices p WHERE p.quote_id=q.id),
                     'quantity',coalesce(q.snapshot->'quantity','1'::jsonb),
+                    'assembly_cost',CASE WHEN $2::uuid IS NULL AND q.snapshot#>>'{manufacturing_estimate,source}'='component_assembly'
+                        THEN q.snapshot#>'{manufacturing_estimate,production_cost_cents}' END,
                     'decision',(SELECT decision FROM studio_quote_decisions WHERE quote_id=q.id))
                     FROM studio_quotes q WHERE q.request_id=s.id AND q.extra_revision_units IS NULL ORDER BY q.created_at DESC LIMIT 1) quote
                 FROM studio_service_requests s WHERE s.project_id=p.id ORDER BY s.created_at DESC LIMIT 30) r),'[]')

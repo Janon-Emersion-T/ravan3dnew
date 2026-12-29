@@ -103,6 +103,7 @@ pub(super) struct Estimate {
     pub print_minutes: i64,
     pub quantity: i32,
     pub total_cents: i64,
+    pub production_cost_cents: i64,
     pub option_premium_cents: i64,
 }
 
@@ -265,6 +266,7 @@ pub(super) fn mesh(
         material: material.clone(),
         quantity: quantity as i32,
         total_cents: to_i64(total)?,
+        production_cost_cents: to_i64(cost + option_premium)?,
         option_premium_cents: to_i64(option_premium)?,
     })
 }

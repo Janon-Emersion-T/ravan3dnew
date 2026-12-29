@@ -84,7 +84,13 @@ pub(super) async fn order_detail(
                 SELECT jsonb_agg(jsonb_build_object(
                     'id', l.id, 'quote_purchase_id', l.quote_purchase_id, 'checkout_tax_evidence', l.checkout_tax_evidence,
                     'product_id', l.product_id, 'variant_id', l.variant_id, 'origin', l.origin,
-                    'unit_cents', l.unit_cents, 'quantity', l.quantity, 'specification', l.specification
+                    'unit_cents', l.unit_cents, 'quantity', l.quantity, 'specification', l.specification,
+                    'stock_locations', CASE WHEN $2::uuid IS NULL AND l.stock_reserved THEN (
+                        SELECT coalesce(jsonb_agg(jsonb_build_object('name',s.name,'quantity',r.quantity)
+                            ORDER BY s.name,s.id),'[]')
+                        FROM finished_stock_location_reservations r JOIN finished_stock_locations s ON s.id=r.location_id
+                        WHERE r.order_line_id=l.id
+                    ) END
                 ) ORDER BY l.id)
                 FROM commerce_order_lines l WHERE l.order_id = o.id
             ), '[]'::jsonb)
@@ -219,6 +225,17 @@ async fn restore(tx: &mut Transaction<'_, Postgres>, order: Uuid) -> Result<()> 
          FROM (SELECT variant_id,sum(quantity)::integer AS quantity FROM commerce_order_lines
                WHERE order_id=$1 AND stock_reserved AND variant_id IS NOT NULL GROUP BY variant_id) l
          WHERE l.variant_id = v.id",
+    )
+    .bind(order)
+    .execute(&mut **tx)
+    .await?;
+    sqlx::query(
+        "INSERT INTO finished_stock_location_balances(location_id,product_id,variant_id,quantity)
+         SELECT r.location_id,l.product_id,l.variant_id,sum(r.quantity)::integer
+         FROM finished_stock_location_reservations r JOIN commerce_order_lines l ON l.id=r.order_line_id
+         WHERE l.order_id=$1 GROUP BY r.location_id,l.product_id,l.variant_id
+         ON CONFLICT(location_id,product_id,variant_id)
+         DO UPDATE SET quantity=finished_stock_location_balances.quantity+excluded.quantity",
     )
     .bind(order)
     .execute(&mut **tx)

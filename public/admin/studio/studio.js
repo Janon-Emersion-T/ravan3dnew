@@ -198,6 +198,7 @@ async function openProject(item){
         if(req.professional_reference_id)block.append(link('Design reference',root+'/projects/'+id+'/files/'+req.professional_reference_id));
         if(req.kind==='professional')block.append(designRevisionPanel(req,project));
         if(req.quote)block.append(node('p',money(req.quote.amount_cents)+' · '+req.quote.note));
+        if(req.quote?.assembly_cost!=null)block.append(node('p','Frozen assembly production estimate '+money(req.quote.assembly_cost)));
         if(req.kind==='professional'&&['requested','assigned','changes','quoted','accepted'].includes(req.state))block.append(quickForm([
             ['staff_id','text'],['note','textarea'],
         ],async body=>{await api(root+'/services/'+req.id+'/assign',{method:'POST',body:{...body,note:body.note??'',assignment_token:req.assignment_token}});await refreshProject();},
@@ -230,8 +231,22 @@ async function openProject(item){
                 }:{}),
             }));
             block.append(partnerQuote);
-            block.append(quickForm([['cents','number'],['note','textarea'],['days','number'],['version','text']],
-                async body=>{await api(root+'/services/'+req.id+'/quote',{method:'POST',body});await refreshProject();},
+            block.append(quickForm([['cents','number'],['note','textarea'],['days','number'],['version','text'],
+                ['component_version_and_quantity_per_line','textarea'],['assembly_unit_cents','number']],
+                async data=>{
+                    const {component_version_and_quantity_per_line,assembly_unit_cents,...body}=data;
+                    const components=(component_version_and_quantity_per_line??'').split(/\r?\n/)
+                        .filter(line=>line.trim()).map(line=>{
+                            const [version,quantity,...extra]=line.trim().split(/\s+/);
+                            if(!quantity || extra.length || !/^\d+$/.test(quantity)) {
+                                throw Error('Enter each component version ID followed by its quantity, one component per line.');
+                            }
+                            return {version,quantity:Number(quantity)};
+                        });
+                    await api(root+'/services/'+req.id+'/quote',{method:'POST',
+                        body:{...body,components,assembly_unit_cents:assembly_unit_cents??0}});
+                    await refreshProject();
+                },
                 'Issue quotation',{days:14,version:req.version_id??project.active_version}));
         }
         area.append(block);

@@ -257,28 +257,14 @@ pub(super) async fn store_lines(
 ) -> Result<()> {
     for item in items {
         let reserve = item.made_to_order != Some(true);
-        if reserve {
-            if let Some(variant) = item.variant_id {
-                sqlx::query("UPDATE catalog_product_variants SET stock = stock - $2 WHERE id = $1")
-                    .bind(variant)
-                    .bind(item.quantity)
-                    .execute(&mut **tx)
-                    .await?;
-            } else {
-                sqlx::query("UPDATE catalog_products SET stock = stock - $2 WHERE id = $1")
-                    .bind(item.product_id)
-                    .bind(item.quantity)
-                    .execute(&mut **tx)
-                    .await?;
-            }
-        }
+        let line = Uuid::new_v4();
         sqlx::query(
             "INSERT INTO commerce_order_lines (
                 id, order_id, product_id, variant_id, origin, quantity, unit_cents,
                 stock_reserved, specification
              ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9::jsonb)",
         )
-        .bind(Uuid::new_v4())
+        .bind(line)
         .bind(order)
         .bind(item.product_id)
         .bind(item.variant_id)
@@ -293,6 +279,25 @@ pub(super) async fn store_lines(
         .bind(item.specification)
         .execute(&mut **tx)
         .await?;
+        if reserve {
+            sqlx::query("SELECT reserve_finished_stock_at_locations($1)")
+                .bind(line)
+                .execute(&mut **tx)
+                .await?;
+            if let Some(variant) = item.variant_id {
+                sqlx::query("UPDATE catalog_product_variants SET stock = stock - $2 WHERE id = $1")
+                    .bind(variant)
+                    .bind(item.quantity)
+                    .execute(&mut **tx)
+                    .await?;
+            } else {
+                sqlx::query("UPDATE catalog_products SET stock = stock - $2 WHERE id = $1")
+                    .bind(item.product_id)
+                    .bind(item.quantity)
+                    .execute(&mut **tx)
+                    .await?;
+            }
+        }
     }
     sqlx::query("DELETE FROM cart_lines WHERE user_id = $1")
         .bind(user)
@@ -406,6 +411,17 @@ mod tests {
                 made_to_order, published, material, color, height_mm, width_mm, depth_mm, weight_g
              ) VALUES ($1,$2,'Stand','stand','','STAND',2000,1,false,true,'PLA','Blue',120,55,80,105)",
         ).bind(product).bind(category).execute(&pool).await.unwrap();
+        let location = Uuid::new_v4();
+        sqlx::query("INSERT INTO finished_stock_locations VALUES($1,'Fixture shelf')")
+            .bind(location).execute(&pool).await.unwrap();
+        sqlx::query("INSERT INTO finished_stock_location_balances VALUES($1,$2,NULL,1)")
+            .bind(location).bind(product).execute(&pool).await.unwrap();
+        let location_stock = || async {
+            sqlx::query_scalar::<_, i32>("SELECT quantity FROM finished_stock_location_balances WHERE location_id=$1")
+                .bind(location).fetch_one(&pool).await.unwrap()
+        };
+        assert!(sqlx::query("UPDATE catalog_products SET stock=0 WHERE id=$1")
+            .bind(product).execute(&pool).await.is_err());
         for user in [first, second] {
             sqlx::query(
                 "INSERT INTO cart_lines(id,user_id,product_id,quantity) VALUES($1,$2,$3,1)",
@@ -455,6 +471,11 @@ mod tests {
         );
         let Json(unpaid) = orders::order_detail(&pool, Some(winner), id).await.unwrap();
         assert_eq!(unpaid["status"], "awaiting_payment");
+        assert_eq!(location_stock().await, 0);
+        assert!(unpaid["items"][0]["stock_locations"].is_null());
+        let Json(staff_view) = orders::order_detail(&pool, None, id).await.unwrap();
+        assert_eq!(staff_view["items"][0]["stock_locations"][0]["name"], "Fixture shelf");
+        assert_eq!(staff_view["items"][0]["stock_locations"][0]["quantity"], 1);
         assert_eq!(unpaid["tax_cents"], 260);
         assert_eq!(unpaid["items"][0]["specification"]["color"], "Blue");
 
@@ -476,6 +497,7 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(stock, 1);
+        assert_eq!(location_stock().await, 1);
 
         let next = confirmation(&pool, loser).await;
         let overdue = place(&pool, loser, next).await.unwrap();
@@ -499,5 +521,6 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(expired["status"], "expired");
+        assert_eq!(location_stock().await, 1);
     }
 }
