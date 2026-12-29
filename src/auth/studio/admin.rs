@@ -654,6 +654,17 @@ struct Quote {
     partner_price: Option<pricing::Inputs>,
     pricing: Option<service_pricing::Pricing>,
 }
+#[derive(sqlx::FromRow)]
+struct QuoteRequest {
+    project: Uuid,
+    customer: Uuid,
+    title: String,
+    kind: String,
+    snapshot: String,
+    prior_version: Option<Uuid>,
+    requested_quantity: Option<i32>,
+}
+
 async fn quote(
     State(db): State<PgPool>,
     h: HeaderMap,
@@ -670,15 +681,23 @@ async fn quote(
         staff::permission(&db, &h, "manufacturing.quotes.manage").await?;
     }
     let mut tx = db.begin().await?;
-    let row:Option<(Uuid,Uuid,String,String,String,Option<Uuid>)>=sqlx::query_as(
-        "SELECT p.id,p.user_id,p.title,r.kind,
+    let row: Option<QuoteRequest> = sqlx::query_as(
+        "SELECT p.id AS project,p.user_id AS customer,p.title,r.kind,
              (CASE WHEN r.specification ?| ARRAY['manufacturing_options','professional_source']
-                    THEN r.specification ELSE p.specification END)::text,
-             r.version_id
+                    THEN r.specification ELSE p.specification END)::text AS snapshot,
+             r.version_id AS prior_version,(r.specification->>'quantity')::integer AS requested_quantity
          FROM studio_service_requests r JOIN studio_projects p ON p.id=r.project_id
          WHERE r.id=$1 AND r.state IN ('requested','assigned','changes','quoted') AND p.state<>'deleted' FOR UPDATE OF r",
     ).bind(id).fetch_optional(&mut *tx).await?;
-    let (project, user, title, kind, snapshot, prior) = row.ok_or(CHANGED)?;
+    let QuoteRequest {
+        project,
+        customer: user,
+        title,
+        kind,
+        snapshot,
+        prior_version: prior,
+        requested_quantity,
+    } = row.ok_or(CHANGED)?;
     let supplier = if let Some(details) = input.partner_price.as_ref() {
         if kind != "manufacturing" || input.fees.is_some() {
             return Err(bad());
@@ -700,7 +719,7 @@ async fn quote(
         .map(|price| price.version)
         .or(input.version)
         .or(prior);
-    let specification = parse(&snapshot)?;
+    let mut specification = parse(&snapshot)?;
     if (specification.get("manufacturing_options").is_some()
         || specification.get("professional_source").is_some())
         && version != prior
@@ -763,19 +782,25 @@ async fn quote(
     if input.pricing.is_some() && (amount <= deposit || amount == 0) {
         return Err(bad());
     }
-    let quantity = supplier.as_ref().map_or(1, |price| price.quantity);
+    let quantity = if kind == "manufacturing" {
+        let quantity = supplier
+            .as_ref()
+            .map_or_else(|| requested_quantity.unwrap_or(1), |price| price.quantity);
+        specification["quantity"] = json!(quantity);
+        quantity
+    } else {
+        1
+    };
     let geometry_snapshot = geometry.as_deref().map(parse).transpose()?;
     let manufacturing_estimate = if kind == "manufacturing" {
         if let Some((version, shape)) = version.zip(geometry_snapshot.as_ref()) {
-            let mut estimate_spec = specification.clone();
-            estimate_spec["quantity"] = json!(quantity);
             let shape = serde_json::from_value(shape.clone()).map_err(|_| UNAVAILABLE)?;
             match estimate::from_geometry(
                 &mut tx,
                 project,
                 version,
                 shape,
-                &estimate_spec,
+                &specification,
                 specification.get("manufacturing_options"),
             )
             .await

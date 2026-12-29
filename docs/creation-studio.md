@@ -131,7 +131,7 @@ Migrations grant the new Studio permissions to Super Admin. Production roles rec
 Use PostgreSQL 15 or newer and a disposable PostgreSQL database for tests. Studio's database tests enable providers only within isolated fixtures served by a local mock. The test-only endpoints are not compiled into the production Rust build.
 
 1. Run cargo fmt --check, cargo clippy --locked --all-targets and cargo build --locked.
-2. Set DATABASE_URL to isolated PostgreSQL and STUDIO_MASTER_KEY to a disposable test key. Run cargo test --locked -- --include-ignored.
+2. Set DATABASE_URL to isolated PostgreSQL and STUDIO_MASTER_KEY to a Base64-encoded disposable 32-byte test key. Run cargo test --locked -- --include-ignored.
 3. Start the application on 127.0.0.1:43180 against a database named studio_smoke. Bind mail configuration to an isolated local test listener or a closed local port. Do not use live provider keys.
 4. Set STUDIO_SMOKE_PSQL to psql's path and run node scripts/studio-smoke.cjs. It refuses databases outside the expected local smoke fixture. Optionally set STUDIO_SMOKE_MFA_KEY to the same disposable value as the server AUTH_MFA_KEY to exercise staff login, TOTP replay rejection and credential replacement. For the optional browser check, set STUDIO_SMOKE_BROWSER to a loopback Chromium DevTools endpoint started with a disposable browser profile.
 5. Run node --check on project JavaScript and git diff --check.

@@ -3045,7 +3045,11 @@ async function main() {
     sql("INSERT INTO catalog_products(id,category_id,name,slug,description,sku,price_cents,stock,made_to_order,published,material,color,height_mm,width_mm,depth_mm,weight_g) VALUES('"
         +stockItem+"','"+category+"','Fixture finished stock','"+stockItem+"','','"+stockItem+"',1200,2,false,true,'PLA','Blue',120,50,80,100)");
     await call('/api/cart/items/'+stockItem,{cookie,method:'PUT',body:{quantity:1},status:204});
-    const combined=await deliverQuote({manufacturing:shippingQuote.id,include_cart:true},3700,1);
+    const combined=await deliverQuote({manufacturing:shippingQuote.id,include_cart:true},3700,2);
+    const studioLine=combined.items.find(item=>item.origin==='studio_model');
+    assert.equal(studioLine.specification.manufacturing_quantity,2);
+    assert.equal(studioLine.specification.specification.quantity,2);
+    assert.equal(sql("SELECT snapshot->'manufacturing_estimate'->>'quantity' FROM studio_quotes WHERE id='"+shippingQuote.id+"'"),'2');
     assert.equal((await call('/api/cart',{cookie})).result.saved_offers.some(row=>row.source_id===shippingQuote.id),false);
     assert.deepEqual(combined.items.map(item=>item.origin).sort(),['catalog_product','studio_model']);
     assert.equal(sql("SELECT stock FROM catalog_products WHERE id='"+stockItem+"'"),'1');
