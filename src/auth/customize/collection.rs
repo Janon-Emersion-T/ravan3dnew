@@ -138,6 +138,7 @@ async fn place(db: &PgPool, user: Uuid, id: Uuid, request: Confirm) -> Result<Uu
         .bind(policy.revision).bind(policy.tax_basis_points).bind(policy.location)
         .bind(policy.instructions).bind(policy.hold_hours).execute(&mut *tx).await?;
     store_lines(&mut tx, order, id, &quote, subtotal).await?;
+    delivery::record_physical_tax(&mut tx, order, &[("Collection tax", policy.tax_basis_points)], tax).await?;
     promotions::record_redemption(&mut tx, user, order, promotion.as_ref()).await?;
     crate::auth::payments::eligibility::require(&mut tx, order, None).await?;
     if total == 0 {

@@ -483,12 +483,67 @@ async fn place(db: &PgPool, user: Uuid, request: Confirmation) -> Result<Uuid> {
         .bind(quote.shipping_cents).bind(snapshot).bind(quote.revision).bind(policy.transfer_instructions).bind(policy.hold_hours).bind(custom).bind(studio)
         .execute(&mut *tx).await?;
     lines.store(&mut tx, user, order, &quote).await?;
+    let rates = quote.taxes.iter().map(|tax| (tax.name, tax.basis_points)).collect::<Vec<_>>();
+    record_physical_tax(&mut tx, order, &rates, quote.tax_cents).await?;
     crate::auth::payments::eligibility::require(&mut tx, order, None).await?;
     if (custom.is_some() || studio.is_some()) && quote.total_cents == 0 {
         orders::set_status(&mut tx, order, "paid", Some(user)).await?;
     }
     tx.commit().await?;
     Ok(order)
+}
+
+pub(super) async fn allocate_line_tax(
+    tx: &mut Transaction<'_, Postgres>,
+    order: Uuid,
+    rules: &[(&str, i32)],
+) -> Result<i64> {
+    let lines: Vec<(Uuid, i64)> = sqlx::query_as(
+        "SELECT id,quantity*unit_cents FROM commerce_order_lines
+        WHERE order_id=$1 AND origin<>'studio_digital' ORDER BY id",
+    )
+    .bind(order)
+    .fetch_all(&mut **tx)
+    .await?;
+    let mut taxable = 0_i128;
+    let mut total_tax = 0_i64;
+    for (id, amount) in lines {
+        let start = taxable;
+        taxable += i128::from(amount);
+        let components: Vec<Value> = rules
+            .iter()
+            .map(|(name, rate)| {
+                let rate128 = i128::from(*rate);
+                let tax =
+                    ((taxable * rate128 + 5000) / 10000 - (start * rate128 + 5000) / 10000) as i64;
+                total_tax += tax;
+                json!({"name":name,"basis_points":rate,"taxable_cents":amount,"amount_cents":tax})
+            })
+            .collect();
+        sqlx::query("UPDATE commerce_order_lines SET checkout_tax_evidence=$2 WHERE id=$1")
+            .bind(id)
+            .bind(json!(components))
+            .execute(&mut **tx)
+            .await?;
+    }
+    Ok(total_tax)
+}
+
+pub(super) async fn record_physical_tax(
+    tx: &mut Transaction<'_, Postgres>,
+    order: Uuid,
+    rules: &[(&str, i32)],
+    total_tax: i64,
+) -> Result<()> {
+    let physical_tax = allocate_line_tax(tx, order, rules).await?;
+    let shipping_tax = total_tax.checked_sub(physical_tax).filter(|tax| *tax >= 0).ok_or(CONFLICT)?;
+    sqlx::query("UPDATE commerce_orders SET checkout_tax_evidence=$2 WHERE id=$1")
+        .bind(order)
+        .bind(json!({"physical_lines_tax_cents":physical_tax,"digital_lines_tax_cents":0,
+            "shipping_tax_cents":shipping_tax}))
+        .execute(&mut **tx)
+        .await?;
+    Ok(())
 }
 
 async fn confirm(

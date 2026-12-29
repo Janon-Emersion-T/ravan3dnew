@@ -348,43 +348,6 @@ async fn preview(
     ))
 }
 
-async fn tax_evidence(
-    tx: &mut Transaction<'_, Postgres>,
-    order: Uuid,
-    draft: &Review,
-) -> Result<i64> {
-    let lines: Vec<(Uuid, i64)> = sqlx::query_as(
-        "SELECT id,quantity*unit_cents FROM commerce_order_lines
-        WHERE order_id=$1 AND origin<>'studio_digital' ORDER BY id",
-    )
-    .bind(order)
-    .fetch_all(&mut **tx)
-    .await?;
-    let rules = draft.tax_rules();
-    let mut taxable = 0_i128;
-    let mut total_tax = 0_i64;
-    for (id, amount) in lines {
-        let start = taxable;
-        taxable += i128::from(amount);
-        let components: Vec<Value> = rules
-            .iter()
-            .map(|(name, rate)| {
-                let rate128 = i128::from(*rate);
-                let tax =
-                    ((taxable * rate128 + 5000) / 10000 - (start * rate128 + 5000) / 10000) as i64;
-                total_tax += tax;
-                json!({"name":name,"basis_points":rate,"taxable_cents":amount,"amount_cents":tax})
-            })
-            .collect();
-        sqlx::query("UPDATE commerce_order_lines SET checkout_tax_evidence=$2 WHERE id=$1")
-            .bind(id)
-            .bind(json!(components))
-            .execute(&mut **tx)
-            .await?;
-    }
-    Ok(total_tax)
-}
-
 async fn confirm(
     State(db): State<PgPool>,
     h: HeaderMap,
@@ -486,7 +449,7 @@ async fn confirm(
         quote.store(&mut tx, order, subtotal).await?;
     }
     promotions::record_redemption(&mut tx, user, order, draft.service_promotion.as_ref()).await?;
-    let physical_tax = tax_evidence(&mut tx, order, &draft).await?;
+    let physical_tax = allocate_line_tax(&mut tx, order, &draft.tax_rules()).await?;
     let mut digital_tax = 0_i64;
     for license in &draft.digital {
         if digital_sales::previous_purchase(&mut tx, user, license)
@@ -495,12 +458,8 @@ async fn confirm(
         {
             return Err(CONFLICT);
         }
-        let line = digital_sales::store_line(&mut tx, order, license).await?;
+        digital_sales::store_line(&mut tx, order, license).await?;
         digital_tax += license.tax_cents;
-        sqlx::query("UPDATE commerce_order_lines SET checkout_tax_evidence=$2 WHERE id=$1")
-            .bind(line).bind(json!([{"name":"Digital sales tax","basis_points":license.tax_basis_points,
-                "taxable_cents":license.total_cents-license.tax_cents,"amount_cents":license.tax_cents}]))
-            .execute(&mut *tx).await?;
     }
     sqlx::query("UPDATE commerce_orders SET checkout_tax_evidence=$2 WHERE id=$1")
         .bind(order)

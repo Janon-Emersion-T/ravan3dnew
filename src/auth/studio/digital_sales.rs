@@ -187,6 +187,11 @@ async fn place(db: &PgPool, user: Uuid, id: Uuid, public: bool, input: Confirm) 
         .bind(order).bind(user).bind(input.key).bind(subtotal).bind(review.tax_cents).bind(review.total_cents)
         .bind(review.tax_basis_points).bind(&review.instructions).bind(review.hold_hours).execute(&mut *tx).await?;
     store_line(&mut tx, order, &review).await?;
+    sqlx::query("UPDATE commerce_orders SET checkout_tax_evidence=$2 WHERE id=$1")
+        .bind(order)
+        .bind(json!({"physical_lines_tax_cents":0,"digital_lines_tax_cents":review.tax_cents,"shipping_tax_cents":0}))
+        .execute(&mut *tx)
+        .await?;
     promotions::record_redemption(&mut tx, user, order, review.promotion.as_ref()).await?;
     crate::auth::payments::eligibility::require(&mut tx, order, None).await?;
     if review.total_cents == 0 {
@@ -219,10 +224,13 @@ pub(in crate::auth) async fn store_line(
     let version = o.version_id;
     let subtotal = review.total_cents - review.tax_cents;
     let line = Uuid::new_v4();
-    sqlx::query("INSERT INTO commerce_order_lines(id,order_id,studio_version_id,origin,quantity,unit_cents,stock_reserved,specification)
-        VALUES($1,$2,$3,'studio_digital',1,$4,false,$5::jsonb)").bind(line).bind(order).bind(version)
+    sqlx::query("INSERT INTO commerce_order_lines(id,order_id,studio_version_id,origin,quantity,unit_cents,stock_reserved,specification,checkout_tax_evidence)
+        VALUES($1,$2,$3,'studio_digital',1,$4,false,$5::jsonb,$6)").bind(line).bind(order).bind(version)
         .bind(subtotal).bind(encode(&json!({"name":format!("Digital model — {}",o.title),"license":o.license,
-            "max_downloads":o.max_downloads,"entitlement_days":o.entitlement_days}))?).execute(&mut **tx).await?;
+            "max_downloads":o.max_downloads,"entitlement_days":o.entitlement_days}))?)
+        .bind(json!([{"name":"Digital sales tax","basis_points":review.tax_basis_points,
+            "taxable_cents":subtotal,"amount_cents":review.tax_cents}]))
+        .execute(&mut **tx).await?;
     sqlx::query("INSERT INTO studio_digital_sales(order_id,version_id,artifact_id,license,max_downloads,entitlement_days,billing_snapshot,license_terms,listing_id,order_line_id)
         VALUES($1,$2,$3,$4,$5,$6,$7::jsonb,$8,$9,$10)")
         .bind(order).bind(version).bind(o.artifact_id).bind(&o.license).bind(o.max_downloads).bind(o.entitlement_days)

@@ -137,6 +137,8 @@ async fn destination_checkout_freezes_addresses_tax_and_stock(pool: PgPool) {
         "1 Fixture Street"
     );
     assert_eq!(existing["shipping_cents"], 1600);
+    assert_eq!(existing["checkout_tax_evidence"]["shipping_tax_cents"], 208);
+    assert_eq!(existing["items"][0]["checkout_tax_evidence"][0]["amount_cents"], 520);
     assert_eq!(existing["payment_method"], "bank_transfer");
     assert!(
         orders::order_detail(&pool, Some(stranger), order)
