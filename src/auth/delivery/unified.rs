@@ -152,19 +152,16 @@ async fn review(
                 }
             }
             "public_digital" | "private_digital" => {
-                if choice.shipping.is_none() {
-                    return Err(Error(
-                        StatusCode::CONFLICT,
-                        "Combined digital purchases require delivery checkout",
-                    ));
-                }
-                if policy.stripe_tax_check {
+                if choice.shipping.is_some() && policy.stripe_tax_check {
                     return Err(Error(
                         StatusCode::CONFLICT,
                         "Mixed digital delivery requires separate provider tax verification",
                     ));
                 }
-                let billing = choice.billing.or(choice.shipping).ok_or(bad())?;
+                let billing = choice.billing.or(choice.shipping).ok_or(Error(
+                    StatusCode::BAD_REQUEST,
+                    "Select a billing address for the digital items",
+                ))?;
                 let license = digital_sales::quote(
                     tx,
                     user,

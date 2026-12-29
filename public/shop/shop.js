@@ -321,12 +321,20 @@ function unifiedCheckout(cart, container) {
             codesLabel.append(codes);
             const review = element('button', 'Calculate total');
             const details = element('div');
-            billingLabel.hidden = !shipping.value;
-            form.addEventListener('input', () => { billingLabel.hidden = !shipping.value; });
-            container.addEventListener('input', () => details.replaceChildren());
+            const syncBilling = () => {
+                const hasDigital = [...container.querySelectorAll('.saved-checkout-offer:checked')]
+                    .some(input => ['public_digital','private_digital'].includes(input.dataset.kind));
+                billingLabel.hidden = !shipping.value && !hasDigital;
+                billing.required = !shipping.value && hasDigital;
+                billing.options[0].textContent = shipping.value ? 'Same as shipping' : 'Select a billing address';
+                details.replaceChildren();
+            };
+            syncBilling();
+            form.addEventListener('input', syncBilling);
+            container.addEventListener('input', syncBilling);
             const selection = () => ({
                 include_cart:physical.checked, shipping:shipping.value || null,
-                billing:shipping.value ? billing.value || null : null,
+                billing:billingLabel.hidden ? null : billing.value || null,
                 offers:[...container.querySelectorAll('.saved-checkout-offer:checked')]
                     .map(input => ({kind:input.dataset.kind,source_id:input.value})),
                 service_promotion:codes.value.trim() && promotionTarget.value

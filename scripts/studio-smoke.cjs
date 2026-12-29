@@ -2111,6 +2111,7 @@ async function studioServiceSales(customer,stranger,staff,request,project,versio
     assert.equal(sql("SELECT stock FROM catalog_products WHERE id='"+stockItem+"'"),'0');
     await call('/api/orders/'+pickup+'/cancel',{cookie:mixed.cookie,method:'POST',status:204});
     assert.equal(sql("SELECT stock FROM catalog_products WHERE id='"+stockItem+"'"),'1');
+    await mixedCollectionSmoke(admin,published.id,stockItem);
     console.log('Unified checkout passed for exact taxes, physical shipping, concurrent retries, stock and paid digital access.');
     }
     const buyerQuote=(await call(publicSale+'?billing='+buyerBilling,{cookie:buyer.cookie})).result;
@@ -2816,6 +2817,52 @@ async function assignedDesignerSmoke(customer,staff,stranger){
     }
 }
 
+async function mixedCollectionSmoke(admin,listingId,stockItem) {
+    const combined='/api/checkout/unified/';
+    const pickupBuyer=await account();
+    const pickupBilling=(await call('/api/account/addresses',{cookie:pickupBuyer.cookie,method:'POST',body:{
+        label:'Pickup billing',recipient:'Pickup buyer',line1:'3 Test Street',city:'Toronto',province:'ON',postal_code:'M5V 1A1',
+    }})).result.id;
+    const pickupStock=randomUUID();
+    sql("INSERT INTO catalog_products(id,category_id,name,slug,description,sku,price_cents,stock,made_to_order,published,material,color,height_mm,width_mm,depth_mm,weight_g) SELECT '"
+        +pickupStock+"',category_id,'Digital pickup fixture','"+pickupStock+"','','"+pickupStock+"',1200,1,false,true,'PLA','Blue',120,50,80,100 FROM catalog_products WHERE id='"+stockItem+"'");
+    await call('/api/cart/items/'+pickupStock,{cookie:pickupBuyer.cookie,method:'PUT',body:{quantity:1},status:204});
+    await call('/api/cart/offers/public_digital/'+listingId,{cookie:pickupBuyer.cookie,method:'PUT',body:{saved:true},status:204});
+    const digitalPickup={include_cart:true,offers:[{kind:'public_digital',source_id:listingId}],billing:pickupBilling};
+    await call(combined+'review',{cookie:pickupBuyer.cookie,method:'POST',body:{...digitalPickup,billing:null},status:400});
+    const digitalPickupQuote=(await call(combined+'review',{cookie:pickupBuyer.cookie,method:'POST',body:digitalPickup})).result;
+    assert.equal(digitalPickupQuote.subtotal_cents,3200);
+    assert.equal(digitalPickupQuote.shipping_cents,0);
+    const pickupInput={choice:digitalPickup,key:randomUUID(),quote_version:digitalPickupQuote.quote_version};
+    const pickupConfirmed=(await call(combined+'confirm',{cookie:pickupBuyer.cookie,method:'POST',body:pickupInput})).result.id;
+    assert.equal((await call(combined+'confirm',{cookie:pickupBuyer.cookie,method:'POST',body:pickupInput})).result.id,pickupConfirmed);
+    const pickupOrder=(await call('/api/orders/'+pickupConfirmed,{cookie:pickupBuyer.cookie})).result;
+    assert.equal(pickupOrder.delivery_method,'collection');
+    assert.equal(pickupOrder.checkout_tax_evidence.shipping_tax_cents,0);
+    assert.equal(pickupOrder.checkout_tax_evidence.digital_lines_tax_cents,260);
+    assert.equal(pickupOrder.tax_cents,260+pickupOrder.checkout_tax_evidence.physical_lines_tax_cents);
+    const pickupDigitalLine=pickupOrder.items.find(row=>row.origin==='studio_digital');
+    const pickupDownload='/api/studio/digital/downloads/lines/'+pickupDigitalLine.id;
+    await call(pickupDownload,{cookie:pickupBuyer.cookie,method:'POST',status:404});
+    await call('/api/admin/orders/'+pickupConfirmed,{cookie:admin,method:'POST',body:'confirm_payment',status:204});
+    await call(pickupDownload,{cookie:pickupBuyer.cookie,method:'POST'});
+    console.log('Mixed collection passed for separate tax, zero freight, order replay and payment-gated downloads.');
+}
+
+async function runMixedCollectionFixture(listingId) {
+    assert.match(listingId,/^[0-9a-f-]{36}$/i);
+    const source=sql('SELECT id FROM catalog_products ORDER BY id LIMIT 1');
+    assert.match(source,/^[0-9a-f-]{36}$/i);
+    const published=sql("SELECT published FROM studio_public_listings WHERE id='"+listingId+"'");
+    assert.ok(['t','f'].includes(published));
+    if (published==='f') sql("UPDATE studio_public_listings SET published=true WHERE id='"+listingId+"'");
+    try {
+        await mixedCollectionSmoke(staffSession().cookie,listingId,source);
+    } finally {
+        if (published==='f') sql("UPDATE studio_public_listings SET published=false WHERE id='"+listingId+"'");
+    }
+}
+
 async function main() {
     await call('/api/ready', { status: 204 });
     await call('/studio/');
@@ -3443,4 +3490,6 @@ async function main() {
     console.log('Finished stock exceptions passed for authorization, replay, damage, fulfilled returns and unit caps.');
     console.log('Studio HTTP smoke passed with local fixtures. Project ' + created.id);
 }
-main().catch(error => { console.error(error.stack); process.exitCode = 1; });
+const focusListing = process.env.STUDIO_SMOKE_MIXED_COLLECTION_LISTING;
+(focusListing ? runMixedCollectionFixture(focusListing) : main())
+    .catch(error => { console.error(error.stack); process.exitCode = 1; });

@@ -72,6 +72,8 @@ Staff with commerce.digital.publish can publish an approved version with an enab
 
 Buyers review the license, billing address, taxes and any promotions through the existing Studio digital checkout. A paid entitlement retains its original file, license, expiration and download limit after withdrawal. Access remains scoped to the purchaser.
 
+A combined collection order can include saved eligible digital licenses and physical cart items or quotations. Customers select a billing address for the licenses. Collection tax applies to the physical items and the configured destination rule for the billing province applies to the licenses. The order has no freight charge. Verified payment activates digital entitlements independently of collection.
+
 ## Finished-stock exceptions
 
 Migration 0097 adds an append-only exception ledger. In Product Management, select a product to record a base-product or variant movement. With `inventory.adjust`, record a signed stock adjustment, remove damaged available units with a negative quantity, or inspect a return against its fulfilled order-line ID. Resalable returns increase available stock. Damaged returns consume return eligibility without adding available units. The original fulfilled quantity limits total returns across all inspections.
