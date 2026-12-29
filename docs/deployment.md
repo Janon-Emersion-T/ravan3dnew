@@ -24,8 +24,8 @@ set -eu
 revision='<verified-commit-sha>'
 commit=$(git rev-parse --verify "$revision^{commit}")
 work=$(mktemp -d)
-git archive --format=tar --output="$work/source.tar" "$commit" \
-  Cargo.toml Cargo.lock src migrations assets public docs
+git -c core.autocrlf=false archive --format=tar --output="$work/source.tar" "$commit" \
+  .gitattributes Cargo.toml Cargo.lock src migrations assets public docs
 mkdir "$work/source" "$work/runtime"
 tar -xf "$work/source.tar" -C "$work/source"
 (
@@ -40,6 +40,12 @@ tar -czf "$work/ravan3d-$commit-linux.tar.gz" -C "$work/runtime" .
 ```
 
 Review the archive listing and store the checksum with the release record. SQL migrations are compiled into the binary. The runtime bundle contains only the executable, matching public assets, and the revision marker. Keep configuration, customer files, development databases, and credentials outside the bundle.
+
+### Migration checksums on existing databases
+
+Build from a fresh checkout or the source archive so all SQL migrations have canonical LF line endings. Windows checkouts made before the line-ending rule can contain mixed or CRLF migration files. SQLx checks the exact migration bytes that were applied. A restore from such an installation can fail with `VersionMismatch` even if the SQL statements are identical.
+
+Rehearse against a copy of the actual target database before changeover. If SQLx reports a mismatch, preserve the production database and migration ledger, and locate the exact migration files used by that installation. A compatible build must reproduce those previously applied bytes after they are verified against the ledger. If those sources are unavailable, resolve the upgrade with the database owner before scheduling downtime. Keep checksum validation enabled and preserve the original ledger.
 
 For rehearsal, provision PostgreSQL 15 or newer with a dedicated Ravan3D database and role. Start the bundle in its own working directory with the environment described above and disposable credentials. On Linux, install a compatible PrusaSlicer 2.9.4 CLI from the approved distribution for the target architecture. Set the executable path, check its version and headless invocation, then run a bounded private slicer fixture.
 
