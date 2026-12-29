@@ -779,13 +779,13 @@ async fn preview_contours(
             "Studio is processing other contour previews",
         )
     })?;
-    let rings = tokio::task::spawn_blocking(move || {
+    let artwork = tokio::task::spawn_blocking(move || {
         let _permit = permit;
-        geometry::artwork::contours(&input)
+        geometry::artwork::extract(&input)
     })
     .await
     .map_err(|_| UNAVAILABLE)??;
-    Ok(private(json!({"contours":rings})))
+    Ok(private(json!(artwork)))
 }
 
 #[derive(Deserialize)]

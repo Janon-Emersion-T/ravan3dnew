@@ -160,6 +160,10 @@ The wall-thickness panel samples inward rays at up to 128 positions on a closed 
 
 Studio can turn an approved, axis-aligned rectangular solid into a shell with a centered circular opening on its base. Set the wall thickness and opening diameter, preview the shell, and save it as a new version for review. The worker verifies the original shape, remaining wall dimensions, cavity and opening volume, and the exported mesh. The resulting geometry drives subsequent volume, weight and slicing estimates. Review the opening and drainage requirements for the intended production process. Other shapes and custom opening placements go through professional design review.
 
+### Traced artwork controls
+
+For SVG, PNG, and JPEG contour relief, preview the extracted outlines before placing the logo. PNG and JPEG support luminance thresholding, inversion and removal of small connected foreground regions. Simplification and minimum-feature filtering apply in millimetres after scaling. Choose one numbered disconnected component to apply its outline and holes independently. Numbering runs left to right, then bottom to top. Selection preserves the component's scale. SVG authoring layers and photographs remain review-assisted.
+
 ### Manufacturing estimates
 
 Catalog customization and Studio use the same estimation module. Catalog customization uses the configured reference weight, duration, and retail price scaled to the requested dimensions. The catalog preview file is not assumed to be manufacturing geometry. Studio uses mesh volume, surface area, material parameters, and the selected options. Versions normalized to millimetres supply their physical bounds. Other versions need target dimensions.

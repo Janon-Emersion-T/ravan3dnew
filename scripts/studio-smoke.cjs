@@ -2185,6 +2185,21 @@ async function printablePersonalization(customer,stranger,staff){
     assert.equal(planar.geometry.closed_edges,true);
     assert.deepEqual(planar.geometry.dimensions,[60,9,35]);
     assert.ok(Math.abs(planar.geometry.solid_volume-(60*8*35+18*2.25))<0.001);
+    const layers='<svg xmlns="http://www.w3.org/2000/svg"><path fill-rule="evenodd" d="M0 0H20V20H0Z M5 5H15V15H5Z"/><rect x="26" y="4" width="8" height="8"/></svg>';
+    const extraction={format:'svg',file_base64:Buffer.from(layers).toString('base64'),rights_confirmed:true,
+        threshold:128,invert:false,size_mm:30,simplify_mm:0.05,minimum_feature_mm:0.5};
+    const filteredContoursEndpoint='/api/studio/logo-contours';
+    const fullArtwork=(await call(filteredContoursEndpoint,{cookie,method:'POST',body:extraction})).result;
+    const component=(await call(filteredContoursEndpoint,{cookie,method:'POST',body:{...extraction,component:1}})).result;
+    assert.equal(fullArtwork.component_count,2);
+    assert.equal(fullArtwork.contours.length,3);
+    assert.equal(component.contours.length,2);
+    await call(filteredContoursEndpoint,{cookie,method:'POST',body:{...extraction,component:3},status:422});
+    const componentBody={preview_only:true,revision:planarBody.revision+1,edit:{
+        artwork:{...extraction,component:1},surface:planarBody.surface,raised:true,depth_mm:1
+    }};
+    assert.ok((await call(path+'/versions/'+scaled+'/personalize-contours',{cookie,method:'POST',body:componentBody})).result.startsWith('glTF'));
+    console.log('Artwork filtering passed outline preview, holes and isolated component relief.');
     const planarLogo={...logoBody,revision:planarBody.revision+1,surface:planarBody.surface};
     assert.ok((await call(logoEndpoint,{cookie,method:'POST',body:{...planarLogo,preview_only:true}})).result.startsWith('glTF'));
     let fixtureFont;

@@ -690,6 +690,20 @@ function printableReliefForm(project, version, logo=false){
     const [logoSizeLabel,logoSize]=input('Longest side (mm)','number',{min:4,max:180,step:0.1,value:16,required:true});
     const [thresholdLabel,threshold]=input('Image threshold (0–255)','number',{min:0,max:255,step:1,value:128,required:true});
     const [invertLabel,invert]=input('Trace light areas instead of dark','checkbox');
+    const [noiseLabel,noise]=input('Remove raster specks below this pixel count','number',{
+        min:0,max:512,step:1,value:0
+    });
+    const [simplifyLabel,simplify]=input('Outline simplification (mm)','number',{
+        min:0,max:0.5,step:0.005,value:0.025
+    });
+    const [minFeatureLabel,minFeature]=input('Filter features narrower than (mm)','number',{
+        min:0,max:3,step:0.05,value:0
+    });
+    const [componentLabel,component]=input('Component (blank for all, numbered left to right)','number',{
+        min:1,max:64,step:1
+    });
+    const outlineStatus=node('p');
+    outlineStatus.setAttribute('aria-live','polite');
     const contourCanvas=node('canvas');
     contourCanvas.setAttribute('aria-label','Extracted logo contours');
     contourCanvas.hidden=true;
@@ -702,7 +716,9 @@ function printableReliefForm(project, version, logo=false){
         return type==='image/jpeg'||/\.jpe?g$/i.test(file.files[0]?.name??'')?'jpeg':'png';
     };
     const contourValues=()=>({format:artworkFormat(),rights_confirmed:rights.checked,
-        threshold:Number(threshold.value),invert:artworkFormat()!=='svg'&&invert.checked,size_mm:Number(logoSize.value)});
+        threshold:Number(threshold.value),invert:artworkFormat()!=='svg'&&invert.checked,size_mm:Number(logoSize.value),
+        noise_pixels:artworkFormat()==='svg'?0:Number(noise.value),simplify_mm:Number(simplify.value),
+        minimum_feature_mm:Number(minFeature.value),component:component.value?Number(component.value):null});
     const encodedArtwork=async artwork=>{
         if(!artwork || artwork.size>256*1024)throw new Error('Choose an SVG, PNG or JPEG under 256 KiB.');
         const bytes=new Uint8Array(await artwork.arrayBuffer());
@@ -711,11 +727,12 @@ function printableReliefForm(project, version, logo=false){
         return btoa(binary);
     };
     const extract=button('Preview extracted contours',async()=>{
-        if(!file.reportValidity()||!rights.reportValidity()||!logoSize.reportValidity()||!threshold.reportValidity())return;
+        if(!file.reportValidity()||!rights.reportValidity()||!logoSize.reportValidity()||[threshold,noise,simplify,minFeature,component].some(field=>!field.reportValidity()))return;
         const image=file.files[0], settings=contourValues();
         const result=await api(root+'/logo-contours',{method:'POST',body:{...settings,file_base64:await encodedArtwork(image)}});
         if(image===file.files[0]&&traced()&&JSON.stringify(settings)===JSON.stringify(contourValues())){
             drawLogoContours(contourCanvas,result.contours);
+            outlineStatus.textContent=result.component_count+' printable outline component'+(result.component_count===1?'':'s');
         }
     });
     const [surfaceLabel,surfaceMode]=input('Placement','select');
@@ -753,6 +770,9 @@ function printableReliefForm(project, version, logo=false){
         logoSizeLabel.hidden=logoSize.disabled=!vector;
         extract.hidden=!vector;
         thresholdLabel.hidden=threshold.disabled=invertLabel.hidden=!vector||artworkFormat()==='svg';
+        noiseLabel.hidden=noise.disabled=!vector||artworkFormat()==='svg';
+        simplifyLabel.hidden=simplify.disabled=minFeatureLabel.hidden=minFeature.disabled=
+            componentLabel.hidden=component.disabled=outlineStatus.hidden=!vector;
         if(!vector)contourCanvas.hidden=true;
         for(const [label,field] of vectorFields)label.hidden=field.disabled=!outline;
         textLabel.hidden=text.disabled=outline;
@@ -790,6 +810,7 @@ function printableReliefForm(project, version, logo=false){
     const invalidate=()=>{save.disabled=true;reviewed=undefined;};
     invalidate();
     form.oninput=()=>{
+        if(traced()){contourCanvas.hidden=true;outlineStatus.textContent='';}
         invalidate();
         contourCanvas.hidden=true;
     };
@@ -820,7 +841,7 @@ function printableReliefForm(project, version, logo=false){
         }
     });
     form.append(...(logo?[logoModeLabel,fileLabel,rightsLabel,rotationLabel,logoSizeLabel,
-        thresholdLabel,invertLabel,extract,contourCanvas]:
+        thresholdLabel,invertLabel,noiseLabel,simplifyLabel,minFeatureLabel,componentLabel,extract,outlineStatus,contourCanvas]:
         [fontLabel,textLabel,...vectorFields.map(([label])=>label)]),reliefLabel,sizeLabel,depthLabel,
         surfaceLabel,xLabel,zLabel,angleLabel,pick,selection,
         node('button','Preview printable '+subject),save);

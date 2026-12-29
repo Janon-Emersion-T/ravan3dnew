@@ -21,6 +21,14 @@ pub(in crate::auth::studio) struct Input {
     threshold: u8,
     invert: bool,
     size_mm: f64,
+    #[serde(default)]
+    noise_pixels: u16,
+    #[serde(default = "default_simplification")]
+    simplify_mm: f64,
+    #[serde(default)]
+    minimum_feature_mm: f64,
+    #[serde(default)]
+    component: Option<u8>,
 }
 
 #[derive(Clone, Copy, Deserialize)]
@@ -40,9 +48,23 @@ pub(in crate::auth::studio) struct Relief {
     raised: bool,
 }
 
-pub(in crate::auth::studio) fn contours(input: &Input) -> Result<font_outline::Rings> {
+fn default_simplification() -> f64 {
+    0.025
+}
+
+#[derive(Serialize)]
+pub(in crate::auth::studio) struct Contours {
+    contours: font_outline::Rings,
+    component_count: usize,
+}
+
+pub(in crate::auth::studio) fn extract(input: &Input) -> Result<Contours> {
     if !input.rights_confirmed
         || !(4. ..=180.).contains(&input.size_mm)
+        || input.noise_pixels > 512
+        || !((0. ..=0.5).contains(&input.simplify_mm))
+        || !((0. ..=3.).contains(&input.minimum_feature_mm))
+        || input.component.is_some_and(|value| value == 0)
         || input.file_base64.len() > MAX_BYTES.div_ceil(3) * 4
     {
         return Err(bad());
@@ -61,12 +83,14 @@ pub(in crate::auth::studio) fn contours(input: &Input) -> Result<font_outline::R
             image::ImageFormat::Png,
             input.threshold,
             input.invert,
+            input.noise_pixels,
         )?,
         Format::Jpeg => trace(
             bytes,
             image::ImageFormat::Jpeg,
             input.threshold,
             input.invert,
+            input.noise_pixels,
         )?,
     };
     let mut low = [f64::INFINITY; 2];
@@ -90,15 +114,53 @@ pub(in crate::auth::studio) fn contours(input: &Input) -> Result<font_outline::R
                 .collect()
         })
         .collect();
-    let section = CrossSection::new(polygon).simplify(0.025);
+    let mut section = CrossSection::new(polygon).simplify(input.simplify_mm);
+    if input.minimum_feature_mm > 0. {
+        let radius = input.minimum_feature_mm / 2.;
+        section = section
+            .offset(-radius)
+            .offset(radius)
+            .intersection(&section);
+    }
     if section.is_empty() || section.num_vert() > MAX_POINTS {
         return Err(UNSUPPORTED);
     }
-    Ok(section
+    let mut components = section.decompose();
+    if components.len() > 64 {
+        return Err(UNSUPPORTED);
+    }
+    let component_count = components.len();
+    if let Some(component) = input.component {
+        let position = |shape: &CrossSection| {
+            shape
+                .to_polygons()
+                .iter()
+                .flatten()
+                .fold([f64::INFINITY; 2], |min, p| {
+                    [min[0].min(p.x), min[1].min(p.y)]
+                })
+        };
+        components.sort_by_cached_key(|shape| {
+            let [x, y] = position(shape);
+            (
+                (x * 1_000_000.).round() as i64,
+                (y * 1_000_000.).round() as i64,
+            )
+        });
+        section = components
+            .into_iter()
+            .nth(usize::from(component - 1))
+            .ok_or(UNSUPPORTED)?;
+    }
+    let contours = section
         .to_polygons()
         .into_iter()
         .map(|ring| ring.into_iter().map(|v| [v.x, v.y]).collect())
-        .collect())
+        .collect();
+    Ok(Contours {
+        contours,
+        component_count,
+    })
 }
 
 fn trace(
@@ -106,6 +168,7 @@ fn trace(
     format: image::ImageFormat,
     threshold: u8,
     invert: bool,
+    noise_pixels: u16,
 ) -> Result<Polygons> {
     if image::guess_format(&bytes).ok() != Some(format) {
         return Err(UNSUPPORTED);
@@ -126,20 +189,28 @@ fn trace(
         let luma = (54 * u32::from(r) + 183 * u32::from(g) + 19 * u32::from(b)) / 256;
         a >= 128 && ((luma <= u32::from(threshold)) != invert)
     };
+    let width = frame.width() as usize;
+    let height = frame.height() as usize;
+    let mut mask = (0..width * height)
+        .map(|index| marked((index % width) as u32, (index / width) as u32))
+        .collect::<Vec<_>>();
+    if noise_pixels > 1 {
+        remove_specks(&mut mask, width, height, usize::from(noise_pixels));
+    }
     let mut strips = Vec::new();
-    for row in 0..frame.height() {
-        let y = f64::from(frame.height() - row - 1);
+    for (row, mask) in mask.chunks_exact(width).enumerate() {
+        let y = (height - row - 1) as f64;
         let mut column = 0;
-        while column < frame.width() {
-            if !marked(column, row) {
+        while column < width {
+            if !mask[column] {
                 column += 1;
                 continue;
             }
             let left = column;
-            while column < frame.width() && marked(column, row) {
+            while column < width && mask[column] {
                 column += 1;
             }
-            let [a, b] = [left, column].map(f64::from);
+            let [a, b] = [left, column].map(|value| value as f64);
             strips.push(vec![
                 Vec2::new(a, y),
                 Vec2::new(b, y),
@@ -154,12 +225,51 @@ fn trace(
     Ok(CrossSection::new(strips).to_polygons())
 }
 
+fn remove_specks(mask: &mut [bool], width: usize, height: usize, minimum: usize) {
+    let mut seen = vec![false; mask.len()];
+    let mut region = Vec::new();
+    for start in 0..mask.len() {
+        if !mask[start] || seen[start] {
+            continue;
+        }
+        region.clear();
+        region.push(start);
+        seen[start] = true;
+        let mut cursor = 0;
+        while cursor < region.len() {
+            let i = region[cursor];
+            cursor += 1;
+            let x = i % width;
+            let y = i / width;
+            for next in [
+                (x > 0).then(|| i - 1),
+                (x + 1 < width).then(|| i + 1),
+                (y > 0).then(|| i - width),
+                (y + 1 < height).then(|| i + width),
+            ]
+            .into_iter()
+            .flatten()
+            {
+                if mask[next] && !seen[next] {
+                    seen[next] = true;
+                    region.push(next);
+                }
+            }
+        }
+        if region.len() < minimum {
+            for &index in &region {
+                mask[index] = false;
+            }
+        }
+    }
+}
+
 pub(in crate::auth::studio) fn apply(
     bytes: &[u8],
     units: &str,
     edit: &Relief,
 ) -> Result<(Vec<u8>, Geometry)> {
-    let rings = contours(&edit.artwork)?;
+    let rings = extract(&edit.artwork)?.contours;
     solid::apply_contours(
         bytes,
         units,
@@ -182,7 +292,15 @@ mod tests {
             threshold: 128,
             invert: false,
             size_mm: 20.,
+            noise_pixels: 0,
+            simplify_mm: default_simplification(),
+            minimum_feature_mm: 0.,
+            component: None,
         }
+    }
+
+    fn contours(input: &Input) -> Result<font_outline::Rings> {
+        Ok(extract(input)?.contours)
     }
 
     fn area(rings: &font_outline::Rings) -> f64 {
@@ -213,6 +331,36 @@ mod tests {
         ] {
             assert!(contours(&input(fixture.as_bytes(), Format::Svg)).is_err());
         }
+    }
+
+    #[test]
+    fn filters_raster_noise_and_selects_a_component_with_its_hole() {
+        let mut image = image::RgbImage::from_pixel(40, 32, image::Rgb([255; 3]));
+        for (x, y, pixel) in image.enumerate_pixels_mut() {
+            let ring = (2..16).contains(&x)
+                && (4..25).contains(&y)
+                && !((5..13).contains(&x) && (8..20).contains(&y));
+            let square = (23..35).contains(&x) && (7..23).contains(&y);
+            if ring || square || (x == 39 && y == 30) {
+                *pixel = image::Rgb([0; 3]);
+            }
+        }
+        let mut png = Cursor::new(Vec::new());
+        image.write_to(&mut png, image::ImageFormat::Png).unwrap();
+        let mut request = input(png.get_ref(), Format::Png);
+        assert_eq!(extract(&request).unwrap().component_count, 3);
+        request.noise_pixels = 2;
+        request.minimum_feature_mm = 0.75;
+        request.simplify_mm = 0.1;
+        let filtered = extract(&request).unwrap();
+        assert_eq!(filtered.component_count, 2);
+        request.component = Some(1);
+        let selected = extract(&request).unwrap();
+        assert_eq!(selected.component_count, 2);
+        assert_eq!(selected.contours.len(), 2);
+        assert!(area(&selected.contours) < area(&filtered.contours));
+        request.component = Some(3);
+        assert!(extract(&request).is_err());
     }
 
     #[test]
