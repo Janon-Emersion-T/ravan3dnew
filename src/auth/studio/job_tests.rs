@@ -344,18 +344,30 @@ async fn mocked_job_lifecycle_credit_budget_and_recovery(pool: PgPool) {
 async fn automatic_generation_requires_opt_in_readiness_and_a_free_allowance(pool: PgPool) {
     let (user, project) = provision(&pool).await;
     let key = Uuid::new_v4();
-    assert!(auto_enqueue(&pool, user, project, key, 1).await.is_err());
+    assert!(
+        auto_enqueue(&pool, user, project, key, 1, "text", vec![])
+            .await
+            .is_err()
+    );
     sqlx::query("UPDATE studio_settings SET generation_mode='automatic'")
         .execute(&pool)
         .await
         .unwrap();
-    assert!(auto_enqueue(&pool, user, project, key, 1).await.is_err());
+    assert!(
+        auto_enqueue(&pool, user, project, key, 1, "text", vec![])
+            .await
+            .is_err()
+    );
     sqlx::query("UPDATE studio_projects SET generation_opt_in=true WHERE id=$1")
         .bind(project)
         .execute(&pool)
         .await
         .unwrap();
-    assert!(auto_enqueue(&pool, user, project, key, 1).await.is_err());
+    assert!(
+        auto_enqueue(&pool, user, project, key, 1, "text", vec![])
+            .await
+            .is_err()
+    );
     sqlx::query("UPDATE studio_projects SET specification=specification || $2::jsonb WHERE id=$1")
         .bind(project).bind(r#"{"purpose":"Store pens","functional_requirements":"Keep three pens from rolling off the desk"}"#)
         .execute(&pool).await.unwrap();
@@ -367,7 +379,7 @@ async fn automatic_generation_requires_opt_in_readiness_and_a_free_allowance(poo
     sqlx::query("INSERT INTO studio_credit_grants(id,user_id,actor,amount,reason) VALUES($1,$2,$2,2,'Fixture')")
         .bind(Uuid::new_v4()).bind(user).execute(&pool).await.unwrap();
     assert!(matches!(
-        auto_enqueue(&pool, user, project, key, 1).await,
+        auto_enqueue(&pool, user, project, key, 1, "text", vec![]).await,
         Err(Error(StatusCode::PAYMENT_REQUIRED, _))
     ));
     sqlx::query("UPDATE studio_settings SET free_allowance=1")
@@ -375,12 +387,201 @@ async fn automatic_generation_requires_opt_in_readiness_and_a_free_allowance(poo
         .await
         .unwrap();
     let (first, duplicate) = tokio::join!(
-        auto_enqueue(&pool, user, project, key, 1),
-        auto_enqueue(&pool, user, project, Uuid::new_v4(), 1)
+        auto_enqueue(&pool, user, project, key, 1, "text", vec![]),
+        auto_enqueue(&pool, user, project, Uuid::new_v4(), 1, "text", vec![])
     );
     assert_eq!(first.unwrap(), duplicate.unwrap());
     let mut tx = pool.begin().await.unwrap();
     assert_eq!(cost::allowance(&mut tx, user).await.unwrap(), (0, 2));
+}
+
+#[sqlx::test(migrations = "./migrations")]
+#[ignore = "requires isolated PostgreSQL and a disposable STUDIO_MASTER_KEY"]
+async fn automatic_reference_generation_enforces_readiness_budget_and_replay(pool: PgPool) {
+    use axum::extract::OriginalUri;
+    async fn create_reference(
+        OriginalUri(uri): OriginalUri,
+        State(f): State<Fixture>,
+        Json(input): Json<Value>,
+    ) -> (StatusCode, Json<Value>) {
+        let task = if uri.path().contains("multiview") {
+            assert_eq!(input["inputs"][0]["front"], "private-fixture-file");
+            assert_eq!(input["inputs"][1]["right"], "private-fixture-file");
+            Uuid::from_u128(2)
+        } else {
+            assert_eq!(input["input"], "private-fixture-file");
+            Uuid::from_u128(1)
+        };
+        f.called.fetch_add(1, Ordering::SeqCst);
+        if f.unknown.load(Ordering::SeqCst) {
+            (StatusCode::BAD_GATEWAY, Json(json!({})))
+        } else {
+            (
+                StatusCode::OK,
+                Json(json!({"code":0,"data":{"task_id":task}})),
+            )
+        }
+    }
+    async fn model_status(State(f): State<Fixture>, Path(id): Path<Uuid>) -> Json<Value> {
+        Json(
+            json!({"code":0,"data":{"task_id":id,"status":"success","progress":100,
+            "output":{"model_url":format!("{}/asset",f.base)}}}),
+        )
+    }
+    let (user, project) = provision(&pool).await;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let (a, b, c, d) = ([0., 0., 0.], [1., 0., 0.], [0., 1., 0.], [0., 0., 1.]);
+    let fixture = Fixture {
+        base: base.clone(),
+        task: Uuid::from_u128(1),
+        asset: geometry::encode_glb(&vec![[a, c, b], [a, b, d], [b, c, d], [c, a, d]]).unwrap(),
+        called: Arc::new(AtomicUsize::new(0)),
+        unknown: Arc::new(AtomicBool::new(false)),
+    };
+    let app = Router::new()
+        .route("/moderations", post(moderation))
+        .route("/responses", post(response))
+        .route(
+            "/files",
+            post(|| async { Json(json!({"code":0,"data":{"file_token":"private-fixture-file"}})) }),
+        )
+        .route("/generation/image-to-model", post(create_reference))
+        .route("/generation/multiview-to-model", post(create_reference))
+        .route("/tasks/{id}", get(model_status))
+        .route("/asset", get(asset))
+        .with_state(fixture.clone());
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    sqlx::query(
+        "UPDATE studio_settings SET generation_mode='automatic',free_allowance=3,
+        required_design_questions_by_method=$1",
+    )
+    .bind(json!({"image":{"width_mm":"How wide?"}}))
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "UPDATE studio_projects SET method='image',generation_opt_in=true,
+        specification=specification || $1",
+    )
+    .bind(json!({"purpose":"Store pens","functional_requirements":"Hold three pens"}))
+    .execute(&pool)
+    .await
+    .unwrap();
+    let references = [Uuid::new_v4(), Uuid::new_v4()];
+    for id in references {
+        sqlx::query(
+            "INSERT INTO studio_files(id,project_id,kind,name,mime,contents)
+            VALUES($1,$2,'reference','fixture.png','image/png',$3)",
+        )
+        .bind(id)
+        .bind(project)
+        .bind(vec![1_u8, 2, 3])
+        .execute(&pool)
+        .await
+        .unwrap();
+    }
+    let selected = |method| {
+        let mut items = vec![Ref {
+            id: references[0],
+            view: "front".into(),
+        }];
+        if method == "multiview" {
+            items.push(Ref {
+                id: references[1],
+                view: "right".into(),
+            });
+        }
+        items
+    };
+    let submit = |method| {
+        auto_enqueue(
+            &pool,
+            user,
+            project,
+            Uuid::new_v4(),
+            1,
+            method,
+            selected(method),
+        )
+    };
+    assert!(matches!(
+        submit("image").await,
+        Err(Error(StatusCode::CONFLICT, _))
+    ));
+    sqlx::query("UPDATE studio_projects SET specification=specification||$1")
+        .bind(json!({"width_mm":50}))
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE studio_providers SET enabled=false WHERE name='tripo'")
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert!(matches!(
+        submit("image").await,
+        Err(Error(StatusCode::SERVICE_UNAVAILABLE, _))
+    ));
+    sqlx::query("UPDATE studio_providers SET enabled=true,daily_micros=1 WHERE name='tripo'")
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert!(matches!(
+        submit("image").await,
+        Err(Error(StatusCode::TOO_MANY_REQUESTS, _))
+    ));
+    sqlx::query("UPDATE studio_providers SET daily_micros=10000 WHERE name='tripo'")
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert!(matches!(
+        auto_enqueue(
+            &pool,
+            user,
+            project,
+            Uuid::new_v4(),
+            1,
+            "image",
+            vec![Ref {
+                id: Uuid::new_v4(),
+                view: "front".into()
+            }]
+        )
+        .await,
+        Err(Error(StatusCode::NOT_FOUND, _))
+    ));
+    provider::MOCK_BASE.scope(base,async{
+        for method in ["image","multiview"] {
+            sqlx::query("UPDATE studio_projects SET method=$1").bind(method).execute(&pool).await.unwrap();
+            let (first,duplicate)=tokio::join!(submit(method),submit(method));
+            let id=first.unwrap();
+            assert_eq!(duplicate.unwrap(),id);
+            process(&pool,&claim(&pool).await.unwrap().unwrap()).await.unwrap();
+            sqlx::query("UPDATE studio_jobs SET next_at=now() WHERE id=$1").bind(id).execute(&pool).await.unwrap();
+            process(&pool,&claim(&pool).await.unwrap().unwrap()).await.unwrap();
+            let state:(String,String,bool)=sqlx::query_as("SELECT status,credit_state,uses_free_allowance FROM studio_jobs WHERE id=$1")
+                .bind(id).fetch_one(&pool).await.unwrap();
+            assert_eq!(state,("review".into(),"spent".into(),true));
+        }
+        sqlx::query("UPDATE studio_settings SET free_allowance=2").execute(&pool).await.unwrap();
+        sqlx::query("INSERT INTO studio_credit_grants(id,user_id,actor,amount,reason) VALUES($1,$2,$2,2,'Fixture')")
+            .bind(Uuid::new_v4()).bind(user).execute(&pool).await.unwrap();
+        sqlx::query("UPDATE studio_projects SET specification=specification||$1").bind(json!({"width_mm":60}))
+            .execute(&pool).await.unwrap();
+        assert!(matches!(submit("multiview").await,Err(Error(StatusCode::PAYMENT_REQUIRED,_))));
+        sqlx::query("UPDATE studio_settings SET free_allowance=3").execute(&pool).await.unwrap();
+        fixture.unknown.store(true,Ordering::SeqCst);
+        let ambiguous=submit("multiview").await.unwrap();
+        process(&pool,&claim(&pool).await.unwrap().unwrap()).await.unwrap();
+        assert_eq!(submit("multiview").await.unwrap(),ambiguous);
+        let status:String=sqlx::query_scalar("SELECT status FROM studio_jobs WHERE id=$1").bind(ambiguous)
+            .fetch_one(&pool).await.unwrap();
+        assert_eq!(status,"reconcile");
+        assert_eq!(fixture.called.load(Ordering::SeqCst),3);
+        let mut tx=pool.begin().await.unwrap();
+        assert_eq!(cost::allowance(&mut tx,user).await.unwrap().1,2);
+    }).await;
+    server.abort();
 }
 
 #[sqlx::test(migrations = "./migrations")]

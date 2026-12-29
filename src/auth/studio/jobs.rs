@@ -4,8 +4,8 @@ use serde::Serialize;
 use sqlx::FromRow;
 
 #[derive(Clone, Deserialize, Serialize)]
-struct Ref {
-    id: Uuid,
+pub(super) struct Ref {
+    pub(super) id: Uuid,
     view: String,
 }
 #[derive(Deserialize)]
@@ -41,37 +41,39 @@ fn validate(input: &mut Generate) -> Result<()> {
     if !input.confirmed {
         return Err(bad());
     }
-    let count = input.references.len();
+    validate_references(&input.operation, &input.references)?;
+    input.references.sort_by(|a, b| a.view.cmp(&b.view));
+    clean(&input.prompt, 900, true)?;
+    Ok(())
+}
+
+pub(super) fn validate_references(method: &str, references: &[Ref]) -> Result<()> {
+    let count = references.len();
     if !matches!(
-        (input.operation.as_str(), count),
+        (method, count),
         ("text", 0) | ("image", 1) | ("multiview", 2..=4)
     ) {
         return Err(bad());
     }
-    if input
-        .references
+    if references
         .iter()
         .map(|r| r.id)
         .collect::<std::collections::HashSet<_>>()
         .len()
         != count
-        || input
-            .references
+        || references
             .iter()
             .any(|r| !provider::VIEWS.contains(&r.view.as_str()))
-        || input
-            .references
+        || references
             .iter()
             .map(|r| &r.view)
             .collect::<std::collections::HashSet<_>>()
             .len()
             != count
-        || (input.operation == "multiview" && !input.references.iter().any(|r| r.view == "front"))
+        || (method == "multiview" && !references.iter().any(|r| r.view == "front"))
     {
         return Err(bad());
     }
-    input.references.sort_by(|a, b| a.view.cmp(&b.view));
-    clean(&input.prompt, 900, true)?;
     Ok(())
 }
 
@@ -105,27 +107,25 @@ pub(super) async fn auto_enqueue(
     project: Uuid,
     conversation: Uuid,
     revision: i64,
+    method: &str,
+    references: Vec<Ref>,
 ) -> Result<Uuid> {
-    enqueue(
-        db,
-        user,
-        project,
-        Generate {
-            id: conversation,
-            revision,
-            operation: "text".into(),
-            prompt: String::new(),
-            references: Vec::new(),
-            confirmed: true,
-            repeat: false,
-            authorized_units: Some(0),
-            promo_code: None,
-            promotion_version: None,
-            automatic: true,
-            processing: None,
-        },
-    )
-    .await
+    let mut request = Generate {
+        id: conversation,
+        revision,
+        operation: method.into(),
+        prompt: String::new(),
+        references,
+        confirmed: true,
+        repeat: false,
+        authorized_units: Some(0),
+        promo_code: None,
+        promotion_version: None,
+        automatic: true,
+        processing: None,
+    };
+    validate(&mut request)?;
+    enqueue(db, user, project, request).await
 }
 
 pub(super) async fn enqueue_processing(
@@ -191,13 +191,23 @@ async fn enqueue(db: &PgPool, user: Uuid, project: Uuid, input: Generate) -> Res
         return Err(MISSING);
     }
     let spec = parse(&p.specification)?;
-    assistant_policy::require_answers(&mut tx, &spec).await?;
+    assistant_policy::require_answers(
+        &mut tx,
+        if input.processing.is_some() {
+            "processing"
+        } else {
+            &input.operation
+        },
+        &spec,
+    )
+    .await?;
     if input.automatic {
         let opted_in: bool = sqlx::query_scalar(
-            "SELECT p.method='text' AND p.generation_opt_in AND s.generation_mode='automatic'
+            "SELECT p.method=$2 AND p.generation_opt_in AND s.generation_mode='automatic'
              FROM studio_projects p CROSS JOIN studio_settings s WHERE p.id=$1",
         )
         .bind(project)
+        .bind(&input.operation)
         .fetch_one(&mut *tx)
         .await?;
         let ready = ["product_name", "purpose", "functional_requirements"]
@@ -270,7 +280,7 @@ async fn enqueue(db: &PgPool, user: Uuid, project: Uuid, input: Generate) -> Res
     )
     .await?;
     let charge = price.charge;
-    if input.automatic && charge > 0 {
+    if input.automatic && (!uses_free || charge > 0) {
         return Err(Error(
             StatusCode::PAYMENT_REQUIRED,
             "Automatic generation requires a free allowance",

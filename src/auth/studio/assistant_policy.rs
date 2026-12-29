@@ -20,6 +20,7 @@ pub(super) struct Policy {
     assistant_language: String,
     assistant_templates: SqlJson<BTreeMap<String, String>>,
     required_design_questions: SqlJson<BTreeMap<String, String>>,
+    required_design_questions_by_method: SqlJson<BTreeMap<String, BTreeMap<String, String>>>,
 }
 
 impl Policy {
@@ -34,8 +35,8 @@ impl Policy {
             self.assistant_language.as_str()
         };
         let missing: BTreeMap<_, _> = self
-            .required_design_questions
-            .iter()
+            .questions(method)
+            .into_iter()
             .filter(|(field, _)| !answered(&specification[*field]))
             .collect();
         format!(
@@ -45,9 +46,20 @@ impl Policy {
         )
     }
 
-    pub(super) fn unanswered<'a>(&'a self, specification: &Value) -> Vec<&'a str> {
-        self.required_design_questions
+    fn questions(&self, method: &str) -> BTreeMap<&String, &String> {
+        let mut questions = self
+            .required_design_questions
             .iter()
+            .collect::<BTreeMap<_, _>>();
+        if let Some(local) = self.required_design_questions_by_method.get(method) {
+            questions.extend(local.iter());
+        }
+        questions
+    }
+
+    pub(super) fn unanswered<'a>(&'a self, method: &str, specification: &Value) -> Vec<&'a str> {
+        self.questions(method)
+            .into_iter()
             .filter_map(|(field, question)| {
                 (!answered(&specification[field])).then_some(question.as_str())
             })
@@ -58,7 +70,7 @@ impl Policy {
 pub(super) async fn read(tx: &mut Tx<'_>) -> Result<Policy> {
     Ok(sqlx::query_as(
         "SELECT instructions,generation_mode,assistant_project_tokens,assistant_output_tokens,
-            assistant_language,assistant_templates,required_design_questions
+            assistant_language,assistant_templates,required_design_questions,required_design_questions_by_method
          FROM studio_settings",
     )
     .fetch_one(&mut **tx)
@@ -70,9 +82,13 @@ fn answered(value: &Value) -> bool {
         || value.as_i64().is_some_and(|number| number > 0)
 }
 
-pub(super) async fn require_answers(tx: &mut Tx<'_>, specification: &Value) -> Result<()> {
+pub(super) async fn require_answers(
+    tx: &mut Tx<'_>,
+    method: &str,
+    specification: &Value,
+) -> Result<()> {
     let policy = read(tx).await?;
-    if !policy.unanswered(specification).is_empty() {
+    if !policy.unanswered(method, specification).is_empty() {
         return Err(Error(
             StatusCode::CONFLICT,
             "Answer the required design questions before generating",
@@ -116,7 +132,22 @@ pub(super) fn validate_settings(input: &Value) -> Result<()> {
     }
     check_map(input, "assistant_templates", METHODS, 1200, METHODS.len())?;
     let fields = spec::assistant_fields();
-    check_map(input, "required_design_questions", &fields, 240, 12)
+    check_map(input, "required_design_questions", &fields, 240, 12)?;
+    if let Some(by_method) = input.get("required_design_questions_by_method") {
+        for (method, questions) in by_method.as_object().ok_or_else(bad)? {
+            if !METHODS.contains(&method.as_str()) {
+                return Err(bad());
+            }
+            check_map(
+                &json!({"questions":questions}),
+                "questions",
+                &fields,
+                240,
+                12,
+            )?;
+        }
+    }
+    Ok(())
 }
 
 fn check_map(
@@ -174,19 +205,23 @@ mod tests {
                 ("material".into(), "What material?".into()),
                 ("width_mm".into(), "What width?".into()),
             ])),
+            required_design_questions_by_method: SqlJson(BTreeMap::from([(
+                "image".into(),
+                BTreeMap::from([("material".into(), "Which material fits the image?".into())]),
+            )])),
         };
         let spec = json!({"width_mm":48});
-        assert_eq!(policy.unanswered(&spec), vec!["What material?"]);
+        assert_eq!(policy.unanswered("text", &spec), vec!["What material?"]);
         let style = policy.style("image", &spec);
         assert!(
             style.contains("fr-CA")
                 && style.contains("Confirm scale.")
-                && style.contains("What material?")
+                && style.contains("Which material fits the image?")
         );
         assert!(!policy.style("text", &spec).contains("Confirm scale."));
         assert!(
             policy
-                .unanswered(&json!({"width_mm":48,"material":"PLA"}))
+                .unanswered("image", &json!({"width_mm":48,"material":"PLA"}))
                 .is_empty()
         );
     }

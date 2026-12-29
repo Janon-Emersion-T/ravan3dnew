@@ -78,6 +78,7 @@ async fn save_settings(
            assistant_language=coalesce(v.assistant_language,s.assistant_language),
            assistant_templates=coalesce(v.assistant_templates,s.assistant_templates),
            required_design_questions=coalesce(v.required_design_questions,s.required_design_questions),
+           required_design_questions_by_method=coalesce(v.required_design_questions_by_method,s.required_design_questions_by_method),
            assistant_project_tokens=coalesce(v.assistant_project_tokens,s.assistant_project_tokens),
            assistant_output_tokens=coalesce(v.assistant_output_tokens,s.assistant_output_tokens)
          FROM jsonb_populate_record(NULL::studio_settings,$1::jsonb) v WHERE v.revision=s.revision

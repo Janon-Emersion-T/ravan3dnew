@@ -1470,7 +1470,8 @@ async function assistantSettingsSmoke(customer, staff) {
     const save=(body,status=204)=>call(path,{cookie:staff.cookie,method:'POST',body,status});
     await save({...settings,assistant_language:'fr-CA',assistant_templates:{unknown:'Unsupported template'}},400);
     await save({...settings,assistant_language:'fr-CA',assistant_templates:{text:'Ask about material first.'},
-        required_design_questions:{material:'Which material should we use?'},assistant_project_tokens:2400,assistant_output_tokens:700});
+        required_design_questions:{material:'Which material should we use?'},
+        required_design_questions_by_method:{image:{width_mm:'How wide should the model be?'}},assistant_project_tokens:2400,assistant_output_tokens:700});
     try{
         const current=(await read()).settings;
         assert.equal(current.assistant_language,'fr-CA');
@@ -1479,6 +1480,16 @@ async function assistantSettingsSmoke(customer, staff) {
         assert.deepEqual(current.assistant_templates,{text:'Ask about material first.'});
         const publicSettings=(await call('/api/studio',{cookie:customer.cookie})).result;
         assert.deepEqual(publicSettings.required_design_questions,{material:'Which material should we use?'});
+        assert.deepEqual(publicSettings.required_design_questions_by_method,{image:{width_mm:'How wide should the model be?'}});
+        await save({...current,required_design_questions_by_method:{invalid:{width_mm:'Invalid method'}}},400);
+        const image=(await call('/api/studio/projects',{cookie:customer.cookie,method:'POST',body:{
+            method:'image',title:'Fixture image consent'
+        }})).result;
+        const project='/api/studio/projects/'+image.id;
+        await call(project,{cookie:customer.cookie,method:'PUT',status:204,body:{
+            title:'Fixture image consent',revision:1,specification:{product_name:'Tray'},generation_opt_in:true
+        }});
+        assert.equal((await call(project,{cookie:customer.cookie})).result.generation_opt_in,true);
         assert.equal(publicSettings.assistant_templates,undefined);
     }finally{
         const {revision}=(await read()).settings;

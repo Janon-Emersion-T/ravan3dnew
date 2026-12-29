@@ -7,6 +7,7 @@ struct Message {
     text: String,
     #[serde(default)]
     references: Vec<Uuid>,
+    generation_references: Option<Vec<jobs::Ref>>,
     revision: i64,
 }
 
@@ -32,7 +33,7 @@ async fn converse(
     }
     projects::owned(&db, project, user).await?;
     let mut images = Vec::new();
-    for id in request.references {
+    for &id in &request.references {
         images.push(files::reference(&db, project, id).await?);
     }
     let mut tx = db.begin().await?;
@@ -52,6 +53,15 @@ async fn converse(
     }
     if p.revision != request.revision {
         return Err(CHANGED);
+    }
+    if let Some(references) = &request.generation_references {
+        jobs::validate_references(&p.method, references)?;
+        if references
+            .iter()
+            .any(|reference| !request.references.contains(&reference.id))
+        {
+            return Err(bad());
+        }
     }
     let available:bool=sqlx::query_scalar(
         "SELECT NOT EXISTS(SELECT 1 FROM studio_usage WHERE project_id=$2 AND operation='conversation' AND status='reserved')
@@ -155,12 +165,14 @@ async fn converse(
             if updated.rows_affected() == 0 {
                 return Ok(private(json!({"saved":true,"specification_conflict":true})));
             }
-            let required_questions = assistant.unanswered(&answer.specification);
+            let required_questions = assistant.unanswered(&p.method, &answer.specification);
             let ready = answer.ready_for_generation && required_questions.is_empty();
+            let requested = request
+                .generation_references
+                .or_else(|| (p.method == "text" && images.is_empty()).then(Vec::new));
             if ready
                 && assistant.generation_mode == "automatic"
-                && images.is_empty()
-                && p.method == "text"
+                && let Some(references) = requested
             {
                 let eligible: bool =
                     sqlx::query_scalar("SELECT generation_opt_in FROM studio_projects WHERE id=$1")
@@ -168,8 +180,16 @@ async fn converse(
                         .fetch_one(&db)
                         .await?;
                 if eligible {
-                    match jobs::auto_enqueue(&db, user, project, request.id, request.revision + 1)
-                        .await
+                    match jobs::auto_enqueue(
+                        &db,
+                        user,
+                        project,
+                        request.id,
+                        request.revision + 1,
+                        &p.method,
+                        references,
+                    )
+                    .await
                     {
                         Ok(job) => return Ok(private(json!({"saved":true,"generation_job":job}))),
                         Err(error) => {

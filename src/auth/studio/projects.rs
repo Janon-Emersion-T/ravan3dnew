@@ -252,7 +252,7 @@ async fn edit(
     let spec = encode(&spec::validate(input.specification)?)?;
     let changed=sqlx::query(
         "UPDATE studio_projects SET title=$3,specification=$4::jsonb,revision=revision+1,updated_at=now(),
-            generation_opt_in=CASE WHEN method='text' THEN coalesce($6,generation_opt_in) ELSE false END
+            generation_opt_in=CASE WHEN method IN ('text','image','multiview') THEN coalesce($6,generation_opt_in) ELSE false END
          WHERE id=$1 AND user_id=$2 AND state='draft' AND revision=$5",
     ).bind(id).bind(user).bind(title).bind(spec).bind(input.revision).bind(input.generation_opt_in).execute(&db).await?;
     if changed.rows_affected() != 1 {
@@ -336,7 +336,7 @@ async fn options(State(db): State<PgPool>, h: HeaderMap) -> Result<Response> {
     let settings:String=sqlx::query_scalar(
         "SELECT jsonb_build_object('enabled',s.enabled,'professional',s.professional,'catalog',s.catalog,
           'uploaded_models',s.uploaded_models,'generation_mode',s.generation_mode,'assistant_name',s.assistant_name,'welcome',s.welcome,'pricing',studio_customer_pricing_visibility($1),'suggested_prompts',s.suggested_prompts,
-          'required_design_questions',s.required_design_questions,
+          'required_design_questions',s.required_design_questions,'required_design_questions_by_method',s.required_design_questions_by_method,
           'free_expires_at',(SELECT expires_at FROM studio_free_allowance_policy WHERE user_id=$1),
           'openai',o.enabled AND o.credential_version IS NOT NULL,
           'tripo',t.enabled AND t.credential_version IS NOT NULL,

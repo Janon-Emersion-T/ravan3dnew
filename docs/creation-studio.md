@@ -164,6 +164,12 @@ Studio can turn an approved, axis-aligned rectangular solid into a shell with a 
 
 For SVG, PNG, and JPEG contour relief, preview the extracted outlines before placing the logo. PNG and JPEG support luminance thresholding, inversion and removal of small connected foreground regions. Simplification and minimum-feature filtering apply in millimetres after scaling. Choose one numbered disconnected component to apply its outline and holes independently. Numbering runs left to right, then bottom to top. Selection preserves the component's scale. SVG authoring layers and photographs remain review-assisted.
 
+### Automatic reference generation
+
+Manual mode requires the normal generation confirmation. Hybrid mode guides the customer to confirm after the assistant finds the design ready. In automatic mode, an opted-in image or multiview project can request generation from the design conversation. The customer selects the generation views and explicitly requests generation with that message. Image generation needs one uploaded reference. Multiview generation needs a front view and at least one other distinct view.
+
+Automatic submission needs fulfilled readiness questions, an available free allowance, enabled providers, available budgets and moderation approval. Paid credits still require manual confirmation. Repeated inputs reuse the matching job, and ambiguous submissions stay in staff reconciliation. Staff can define global or creation-method-specific readiness questions. The method-specific wording takes precedence for a shared specification field.
+
 ### Manufacturing estimates
 
 Catalog customization and Studio use the same estimation module. Catalog customization uses the configured reference weight, duration, and retail price scaled to the requested dimensions. The catalog preview file is not assumed to be manufacturing geometry. Studio uses mesh volume, surface area, material parameters, and the selected options. Versions normalized to millimetres supply their physical bounds. Other versions need target dimensions.

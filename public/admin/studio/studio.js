@@ -356,22 +356,30 @@ function assistantControls(form){
     const questions=node('details');
     const list=node('div');
     questions.append(node('summary','Required design questions'),list);
-    function row(key='',text=''){
+    function row(key='',text='',method=''){
         const entry=node('div');
         entry.dataset.designQuestion='';
+        const [scopeLabel,scope]=input('Creation method','select');
+        scope.dataset.questionScope='';
+        scope.add(new Option('All creation methods',''));
+        for(const name of configuration.assistant_methods)scope.add(new Option(methods[name]??title(name),name));
+        scope.value=method;
         const [fieldLabel,field]=input('Specification field','select',{required:true});
+        field.dataset.questionField='';
         field.add(new Option('Choose a field',''));
         for(const name of configuration.assistant_fields)field.add(new Option(title(name),name));
         field.value=key;
         const [questionLabel,question]=input('Question for the customer','text',{
             value:text,maxLength:240,required:true,
         });
-        entry.append(fieldLabel,questionLabel,button('Remove question',()=>entry.remove()));
+        entry.append(scopeLabel,fieldLabel,questionLabel,button('Remove question',()=>entry.remove()));
         list.append(entry);
     }
     for(const [field,question] of Object.entries(configuration.settings.required_design_questions??{}))row(field,question);
+    for(const [method,questions] of Object.entries(configuration.settings.required_design_questions_by_method??{})){
+        for(const [field,question] of Object.entries(questions))row(field,question,method);
+    }
     questions.append(button('Add required question',()=>{
-        if(list.children.length>=12)throw new Error('Use up to 12 required questions.');
         row();
     }));
     form.lastElementChild.before(templates,questions);
@@ -380,13 +388,16 @@ function assistantControls(form){
 function assistantValues(form){
     const templates=Object.fromEntries([...form.querySelectorAll('[data-template]')]
         .map(field=>[field.dataset.template,field.value.trim()]).filter(([,value])=>value));
-    const questions={};
+    const questions={},byMethod={};
     for(const row of form.querySelectorAll('[data-design-question]')){
-        const field=row.querySelector('select').value;
-        if(Object.hasOwn(questions,field))throw new Error('Use one required question per specification field.');
-        questions[field]=row.querySelector('input').value.trim();
+        const field=row.querySelector('[data-question-field]').value;
+        const scope=row.querySelector('[data-question-scope]').value;
+        const target=scope?(byMethod[scope]??={}):questions;
+        if(Object.hasOwn(target,field))throw new Error('Use one required question per field and creation method.');
+        if(Object.keys(target).length>=12)throw new Error('Use up to 12 required questions per creation method.');
+        target[field]=row.querySelector('input').value.trim();
     }
-    return {assistant_templates:templates,required_design_questions:questions};
+    return {assistant_templates:templates,required_design_questions:questions,required_design_questions_by_method:byMethod};
 }
 
 function designRevisionPanel(request,project){

@@ -215,6 +215,12 @@ function buildViews(project) {
     $('generation-guidance').textContent=operation==='text'
         ? 'Tripo uses the saved specification and any added instructions to create a model.'
         : 'Tripo uses the selected images for geometry. Written instructions are retained for safety review and staff.';
+    const questions=$('required-design-questions');
+    const requirements={...config.required_design_questions,...config.required_design_questions_by_method?.[operation]};
+    const missing=Object.entries(requirements).filter(([field])=>!project.specification?.[field])
+        .map(([,question])=>node('li',question));
+    questions.replaceChildren(...missing);
+    questions.hidden=missing.length===0;
 }
 function jobs(project){
     const rows=project.jobs.map(job=>{
@@ -1274,7 +1280,12 @@ function render(fresh) {
         $('catalog-source').textContent='Original Shop product';
     }
     $('specification').querySelector('button').hidden=project.state!=='draft';
-    $('automatic-consent').hidden=config.generation_mode!=='automatic'||project.method!=='text'||project.state!=='draft';
+    $('automatic-consent').hidden=config.generation_mode!=='automatic'
+        ||!['text','image','multiview'].includes(project.method)||project.state!=='draft';
+    $('automatic-image-request').hidden=config.generation_mode!=='automatic'||!project.generation_opt_in
+        ||!['image','multiview'].includes(project.method)||project.state!=='draft'||Boolean(project.requests.length)
+        ||!config.openai||!config.tripo||!config[project.method];
+    if(fresh||$('automatic-image-request').hidden)$('conversation').elements.auto_generate.checked=false;
     $('upload').hidden=project.state!=='draft';
     $('conversation').hidden=project.state!=='draft'||(!config.openai&&!project.requests.length);
     $('send').textContent=project.requests.length?'Send message to staff':'Send to design assistant';
@@ -1282,11 +1293,6 @@ function render(fresh) {
     const options=generationMethods.filter(name=>config[name]);
     $('generation').hidden=!config.tripo||!config.openai||project.state!=='draft'
         ||!generationMethods.includes(project.method)||!options.length;
-    const questions=$('required-design-questions');
-    const missing=Object.entries(config.required_design_questions??{})
-        .filter(([field])=>!project.specification?.[field]).map(([,question])=>node('li',question));
-    questions.replaceChildren(...missing);
-    questions.hidden=missing.length===0;
     if(fresh){
         $('generation-method').replaceChildren(...options.map(name=>new Option(methods[name],name)));
         if(options.includes(project.method)) $('generation-method').value=project.method;
@@ -1338,23 +1344,40 @@ formAction($('upload'),async form=>{
     await api(path(current.id,'/files'),{method:'PUT',file:$('file').files[0]});
     form.reset();await refresh();show('Attachment uploaded.');
 });
+function selectedGenerationReferences(){
+    return [...$('views').querySelectorAll('select')].filter(field=>field.value)
+        .map(field=>({id:field.value,view:field.name==='reference'?'front':field.name}));
+}
 formAction($('conversation'),async form=>{
     const text=form.elements.text.value;
     if(current.requests.length)await api(path(current.id,'/message'),{method:'POST',body:{body:text}});
     else {
         if(editDirty)throw new Error('Save your specification before sending a design message.');
+        const references=new Set(new FormData(form).getAll('reference'));
+        let generation_references;
+        if(form.elements.auto_generate.checked&&!$('automatic-image-request').hidden){
+            if($('generation-method').value!==current.method)throw new Error('Select the project?s generation method and image views first.');
+            generation_references=selectedGenerationReferences();
+            const minimum=current.method==='image'?1:2;
+            if(generation_references.length<minimum||!generation_references.some(ref=>ref.view==='front')
+                ||new Set(generation_references.map(ref=>ref.id)).size!==generation_references.length){
+                throw new Error('Choose a front view and the required distinct image views.');
+            }
+            for(const reference of generation_references)references.add(reference.id);
+            if(references.size>4)throw new Error('Include up to four reference images.');
+        }
         const result=await api(path(current.id,'/conversation'),{method:'POST',body:{
-            id:conversationKey,revision:current.revision,text,references:new FormData(form).getAll('reference')
+            id:conversationKey,revision:current.revision,text,references:[...references],generation_references
         }});
         if(result.generation_job)show('Automatic generation queued using one free allowance.');
         else if(result.generation_confirmation_required)show('Review the saved specification and confirm generation when ready.');
     }
-    form.elements.text.value='';conversationKey=crypto.randomUUID();await refresh();
+    form.elements.text.value='';form.elements.auto_generate.checked=false;conversationKey=crypto.randomUUID();await refresh();
 });
 formAction($('generate'),async form=>{
     if(editDirty)throw new Error('Save the specification before generating.');
     const operation=form.elements.operation.value;
-    const references=[...$('views').querySelectorAll('select')].filter(s=>s.value).map(s=>({id:s.value,view:s.name==='reference'?'front':s.name}));
+    const references=selectedGenerationReferences();
     const project=current.id;
     const revision=current.revision;
     const key=generateKey;
