@@ -359,7 +359,7 @@ async function chromium(customer, staff, project, partner, manufacturingOrder, o
         await evaluate("Array.from(document.querySelectorAll('#version-tools button')).find(b => b.textContent === 'Orthographic view').click()");
         await evaluate("Array.from(document.querySelectorAll('#versions button')).find(b => b.textContent === 'Compare models').click()");
         await waitFor("document.querySelectorAll('#version-comparison canvas').length === 2 && document.getElementById('model-status').textContent === 'Model comparison ready.'");
-        await waitFor("document.querySelector('#version-comparison table').textContent.includes('Boundary edges') && document.querySelector('#versions').textContent.includes('From Version')");
+        await waitFor("document.querySelector('#version-comparison table')?.textContent.includes('Boundary edges') && /From (Original fixture model|Fixture source model)/.test(document.querySelector('#versions')?.textContent)");
         await evaluate("Array.from(document.querySelectorAll('#version-tools button')).find(b => b.textContent === 'Reset both views').click()");
         await cdp('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 1, mobile: true });
         await waitFor("document.querySelector('.comparison-viewer').getBoundingClientRect().width <= 390 && document.documentElement.scrollWidth <= 390");
@@ -2124,6 +2124,21 @@ async function printablePersonalization(customer,stranger,staff){
     await approve(source);
     const scaled=(await call(path+'/versions/'+source+'/resize',{cookie,method:'POST',body:{width_mm:60,height_mm:8,depth_mm:35}})).result.version;
     await approve(scaled);
+    const exportPath=path+'/versions/'+scaled+'/export/';
+    const pending=(await call('/api/studio/projects',{cookie,method:'POST',body:{title:'Fixture pending export',method:'upload'}})).result.id;
+    const pendingPath='/api/studio/projects/'+pending;
+    const imported=(await call(pendingPath+'/files',{cookie,method:'PUT',file:{name:'unreviewed.stl',bytes:Buffer.from(['solid box',...facets,'endsolid box'].join('\n'))}})).result.version;
+    await call(pendingPath+'/versions/'+imported+'/export/glb',{cookie,status:404});
+    await call(exportPath+'glb',{cookie:stranger.cookie,status:404});
+    for(const [format,mime] of Object.entries({glb:'model/gltf-binary',gltf:'model/gltf+json',stl:'model/stl',obj:'model/obj','3mf':'model/3mf'})){
+        const download=await fetch(new URL(exportPath+format,app),{headers:{Cookie:cookie}});
+        assert.equal(download.status,200,format);
+        assert.equal(download.headers.get('content-type'),mime);
+        assert.equal(download.headers.get('cache-control'),'private, no-store');
+        assert.match(download.headers.get('content-disposition'),/^attachment;/);
+        assert.ok((await download.arrayBuffer()).byteLength>0,format);
+    }
+    console.log('Local model exports passed private review and format checks.');
     const before=(await call(path,{cookie})).result;
     const wall=path+'/versions/'+scaled+'/wall-thickness?threshold_mm=9';
     await call(wall,{cookie:stranger.cookie,status:404});
@@ -2638,6 +2653,7 @@ async function assignedDesignerSmoke(customer,staff,stranger){
     await call(policyPath,{cookie:staff.cookie,method:'POST',status:204,body:{
         enabled:true,price_cents:800,license:'personal',license_terms:'Private fixture licence',max_downloads:1,entitlement_days:30
     }});
+    await call('/api/studio/projects/'+project+'/versions/'+version+'/export/glb',{cookie:customer.cookie,status:404});
     const checkout='/api/studio/versions/'+version+'/digital';
     await call(checkout+'?billing='+billing,{cookie:customer.cookie,status:404});
     await postRights(authorize,staff,false,400);

@@ -18,6 +18,7 @@ mod generation_prices;
 pub(crate) mod geometry;
 mod jobs;
 mod materials;
+mod model_exports;
 mod operations;
 mod print_diagnostics;
 mod processing;
@@ -123,6 +124,7 @@ pub(super) fn routes(db: PgPool) -> Router<PgPool> {
         .merge(professional_digital::routes())
         .merge(print_diagnostics::routes())
         .merge(version_metadata::routes())
+        .merge(model_exports::routes())
         .merge(talk::routes())
         .merge(assistant_budget::routes())
         .merge(credit_sales::routes())

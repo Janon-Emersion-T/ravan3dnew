@@ -178,6 +178,7 @@ pub(super) async fn detail(
                               AND j.status='approved' AND j.provider_task IS NOT NULL
                               AND j.created_at>now()-interval '7 days') AS can_complete_mesh,
                        EXISTS(SELECT 1 FROM studio_removable_versions d WHERE d.id=x.id) AS can_delete,
+                       EXISTS(SELECT 1 FROM studio_local_export_versions e WHERE e.id=x.id) AS can_export,
                        (SELECT jsonb_build_object('price_cents',CASE WHEN d.membership_discount THEN greatest(d.price_floor_cents,membership_unit_cents(d.price_cents,coalesce((SELECT discount_basis_points FROM effective_membership(p.user_id)),0))) ELSE d.price_cents END,'license',d.license)
                         FROM studio_digital_policies d WHERE d.version_id=x.id AND d.enabled AND d.artifact_id IS NOT NULL AND btrim(d.license_terms)<>''
                           AND (SELECT decision FROM studio_reviews WHERE version_id=x.id ORDER BY id DESC LIMIT 1)='approved'

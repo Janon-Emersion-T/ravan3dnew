@@ -5,6 +5,7 @@ use std::collections::HashMap;
 pub(super) mod affine;
 pub(super) mod artwork;
 mod crossings;
+pub(super) mod export;
 pub(super) mod font_outline;
 pub(super) mod gltf_import;
 pub(super) mod personalization;
@@ -467,11 +468,15 @@ pub(in crate::auth) fn binary_stl_in_mm(glb: &[u8]) -> Result<Vec<u8>> {
     if validated.solid_volume.is_none() {
         return Err(INVALID);
     }
+    Ok(encode_stl(&triangles))
+}
+
+fn encode_stl(triangles: &Triangles) -> Vec<u8> {
     let mut stl = vec![0; 80];
     let header = b"Ravan3D approved model - millimetres";
     stl[..header.len()].copy_from_slice(header);
     stl.extend_from_slice(&(triangles.len() as u32).to_le_bytes());
-    for [a, b, c] in triangles {
+    for &[a, b, c] in triangles {
         let normal = cross(delta(b, a), delta(c, a));
         let length = dot(normal, normal).sqrt();
         for value in normal
@@ -483,7 +488,7 @@ pub(in crate::auth) fn binary_stl_in_mm(glb: &[u8]) -> Result<Vec<u8>> {
         }
         stl.extend([0, 0]);
     }
-    Ok(stl)
+    stl
 }
 
 #[derive(Clone, Copy, Deserialize)]

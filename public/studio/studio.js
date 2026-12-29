@@ -1035,6 +1035,22 @@ function versions(project){
             check.append(node('p','Staff review is required for manufacturing approval.'));
             entry.append(check);
         }
+        if(version.can_export){
+            const downloads=node('details');
+            const physical=version.geometry?.coordinate_units==='mm'&&version.geometry?.closed_edges
+                &&version.geometry?.solid_volume&&version.geometry.triangles<=10000;
+            const formats=physical?['glb','gltf','stl','obj','3mf']:['glb','gltf'];
+            downloads.append(node('summary','Export local model'));
+            const list=node('ul');
+            for(const format of formats){
+                const row=node('li');
+                row.append(link('Download '+(format==='gltf'?'embedded glTF':format.toUpperCase()),
+                    path(project.id,'/versions/'+version.id+'/export/'+format)));
+                list.append(row);
+            }
+            downloads.append(list);
+            entry.append(downloads);
+        }
         if(version.conversion_mime)entry.append(link('Download '+(version.conversion_mime==='model/stl'?'STL':'3MF'),
             path(project.id,'/versions/'+version.id+'/conversion')));
         if(version.review?.decision==='approved'&&project.state==='draft'){

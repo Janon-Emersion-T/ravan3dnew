@@ -127,7 +127,7 @@ This matrix tracks the numbered consolidated brief. A partially delivered sectio
 
 ## Resume order
 
-- Verify local exports for GLB, embedded glTF, STL, OBJ and 3MF, then complete dashboard consolidation and remaining format gaps. Continue component cost aggregation and actual production measurements after the bounded geometry work. Preserve professional review for unsupported placements. General payment infrastructure remains paused during the Studio phase. [Manifold geometry library](https://manifoldcad.org/docs/html/)
+- Continue dashboard consolidation and remaining format gaps. Continue component cost aggregation and actual production measurements after the bounded geometry work. Preserve professional review for unsupported placements. General payment infrastructure remains paused during the Studio phase. [Manifold geometry library](https://manifoldcad.org/docs/html/)
 
 - Implement configurable payment eligibility and audited manual partial settlements. Lock the order when recording each verified payment, cap receipts at the outstanding balance, and update aging and fulfillment only from verified amounts. Use payment eligibility to extend mixed digital orders to collection. Add per-category provider tax verification for mixed delivery with configured sandbox credentials. Continue with refund requests and dispute tracking.
 - Verify subscription refund initiation and event delivery externally when Stripe sandbox credentials and the webhook endpoint are configured.
@@ -246,3 +246,5 @@ Version metadata passed authenticated HTTP for customer isolation, competing upd
 | 13. Administrator independence | Studio settings, generation modes, Stripe test toggle and refund actions use staff controls. The remaining platform requires additional controls. |
 | 14. Operational failure | Mocked AI unknown outcomes and checkout replay tests pass. Cross-platform failure recovery remains open. |
 | 15. Complete regression | Implemented flows have local tests. The complete platform acceptance suite remains open. |
+
+Local export passed authenticated HTTP for five formats, owner isolation, review gating and completed-design licensing. Rust round trips preserved physical dimensions and closed geometry. All 73 Rust tests passed. Migration 0089 preserved all 28 existing fixture versions and identified 12 eligible exports. Local manufacturing formats are geometry-only and require a verified closed millimetre mesh. Extended 3MF and other formats remain open.
