@@ -7,6 +7,7 @@ use chrono::{DateTime, Utc};
 use serde_json::Value;
 use sqlx::{FromRow, Postgres, Transaction};
 
+pub(super) mod manual;
 pub(super) mod refunds;
 mod stripe;
 pub(super) mod subscriptions;
@@ -98,6 +99,9 @@ async fn prepare(db: &PgPool, order: Uuid, owner: Uuid, return_url: &str) -> Res
     let now = Utc::now();
     let expires = (now + chrono::Duration::hours(1)).timestamp();
     let expiration = DateTime::from_timestamp(expires, 0).ok_or_else(bad)?;
+    if manual::received(&mut tx, order).await? > 0 {
+        return Err(CONFLICT);
+    }
     if !enabled {
         return Err(OFFLINE);
     }
@@ -492,6 +496,7 @@ pub(super) fn routes() -> Router<PgPool> {
             "/api/admin/orders/{id}/stripe",
             get(inspect).post(reconcile),
         )
+        .merge(manual::routes())
         .merge(refunds::routes())
         .merge(tax_ledger::routes())
 }

@@ -99,3 +99,5 @@ Open Messages on an assignment to communicate with its printing partner. Staff a
 Quality inspections can record a measured weight in grams and the size of the weighed sample. When the sample count is supplied, the inspection shows the computed weight per unit. The count cannot exceed the assigned quantity. Earlier inspection weights without a sample count remain available as recorded.
 
 The staff fulfillment queue on Manufacturing assignments lists paid made-to-order catalog items, customized catalog items and Studio models together. Filter by order type or stage and open the order to manage its allocations. The queue derives assignment, production, handoff and shipment progress from the underlying records. Pending or full refunds place an order on payment hold and prevent new allocations.
+
+Inspections can also record actual production duration for the assignment cycle in whole seconds. Staff can record independently verified measurements in a separate staff inspection. A staff record preserves the original partner report and the customer?s accepted quote.

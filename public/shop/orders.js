@@ -301,7 +301,12 @@ import { stages as manufacturingStages } from '/manufacturing/stages.js';
             }
             if (order.status === 'awaiting_payment') {
                 const stripe = order.payment_method === 'stripe';
-                if (!stripe) orderPane.append(element('p', 'Hold ends ' + new Date(order.expires_at).toLocaleString()));
+                if (order.verified_manual_cents > 0) {
+                    orderPane.append(element('p', 'Verified receipts ' + money(order.verified_manual_cents)),
+                        element('p', 'Outstanding ' + money(order.total_cents - order.verified_manual_cents)));
+                } else if (!stripe) {
+                    orderPane.append(element('p', 'Hold ends ' + new Date(order.expires_at).toLocaleString()));
+                }
                 if (order.stripe_online) {
                     const pay = element('button', stripe ? 'View Stripe test checkout' : 'Pay with Stripe in test mode');
                     pay.addEventListener('click', async () => {
@@ -333,7 +338,7 @@ import { stages as manufacturingStages } from '/manufacturing/stages.js';
                         cancel.disabled = false;
                     }
                 });
-                orderPane.append(cancel);
+                if (!order.verified_manual_cents) orderPane.append(cancel);
             }
             const paid = order.status === 'paid' || order.status === 'fulfilled';
             if (paid) {

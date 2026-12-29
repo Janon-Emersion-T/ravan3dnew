@@ -15,6 +15,7 @@ export function inspections(base, assignment) {
             const average=count?(record.weight_g/count).toLocaleString(undefined,{maximumFractionDigits:2}):'';
             card.append(node('p','Measured weight '+record.weight_g+' g'+(count?' for '+count+(count===1?' item · ':' items · ')+average+' g per item':'')));
         }
+        if(record.production_seconds)card.append(node('p','Measured production duration '+record.production_seconds.toLocaleString()+' s'));
         const list=node('ul');
         for(const [index,id] of record.photos.entries()){
             const row=node('li');
@@ -52,12 +53,14 @@ export function inspections(base, assignment) {
         const [remarks,notes]=input('Inspection notes','textarea',{required:true,maxLength:1500});
         const [measured,weight]=input('Measured sample weight in grams (optional)','number',{min:1,max:1000000,step:1});
         const [sample,count]=input('Items in the weighed sample (optional)','number',{min:1,step:1});
-        form.append(result,remarks,measured,sample,node('button','Record inspection'));
+        const [duration,seconds]=input('Measured production duration for this cycle in seconds (optional)','number',{min:1,max:31536000,step:1});
+        form.append(result,remarks,measured,sample,duration,node('button','Record inspection'));
         let id=crypto.randomUUID();
         form.addEventListener('input',()=>{id=crypto.randomUUID();});
         formAction(form,async()=>{
             await api(base,{method:'POST',body:{id,decision:decision.value,notes:notes.value,
-                weight_g:weight.value?Number(weight.value):null,sample_quantity:count.value?Number(count.value):null}});
+                weight_g:weight.value?Number(weight.value):null,sample_quantity:count.value?Number(count.value):null,
+                production_seconds:seconds.value?Number(seconds.value):null}});
             await load();
             show('Quality inspection saved.');
         });

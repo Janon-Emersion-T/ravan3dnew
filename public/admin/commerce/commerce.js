@@ -94,10 +94,10 @@ async function showOrder(id) {
                 order.delivery_method==='studio_digital'?'Digital model purchase':'Collection '+order.location),
             items,
         );
+        showManualReceipts(order,detail);
         const actions = order.status === 'awaiting_payment'
             ? (order.payment_method === 'stripe' ? [] :
-                [['confirm_payment', order.payment_method==='bank_transfer'?'Confirm bank transfer received':'Confirm cash received'],
-                 ['cancel','Cancel order']])
+                (order.verified_manual_cents ? [] : [['cancel','Cancel order']]))
             : order.status === 'paid' && order.delivery_method==='collection' ? [['fulfill', 'Mark collected']] : [];
         for (const [value, label] of actions) {
             const button = element('button', label);
@@ -122,6 +122,59 @@ async function showOrder(id) {
     } catch (error) {
         $('orders-status').textContent = error.message;
     }
+}
+
+function showManualReceipts(order, detail) {
+    if (!['cash_on_collection','bank_transfer'].includes(order.payment_method)) return;
+    const pending = order.status === 'awaiting_payment';
+    if (!pending && !order.manual_receipts?.length) return;
+    const section = element('section');
+    const endpoint = '/orders/' + order.id + '/manual-receipts';
+    const balance = order.total_cents - order.verified_manual_cents;
+    section.append(element('h4','Verified manual receipts'));
+    if (pending) section.append(element('p', 'Outstanding ' + money(balance)));
+    async function submit(button, path, payload) {
+        button.disabled = true;
+        try {
+            await api(path, payload);
+            await Promise.all([showOrder(order.id), loadOrders(currentPage)]);
+        } catch (error) {
+            $('orders-status').textContent = error.message;
+            button.disabled = false;
+        }
+    }
+    for (const receipt of order.manual_receipts ?? []) {
+        section.append(element('p', money(receipt.amount_cents) + ' ? ' + receipt.reference +
+            (receipt.reversed_at ? ' ? Reversed: ' + receipt.reason : '')));
+        if (!pending || !order.can_verify_payment || receipt.reversed_at) continue;
+        const button = element('button','Reverse receipt');
+        button.addEventListener('click', () => {
+            const reason = window.prompt('Reason for reversing the verified receipt');
+            if (reason?.trim()) submit(button, endpoint + '/' + receipt.id + '/reverse', {reason});
+        });
+        section.append(button);
+    }
+    if (pending && order.can_verify_payment && balance > 0) {
+        const form = element('form');
+        const amount = element('input');
+        Object.assign(amount, {type:'number',min:'1',max:String(balance),step:'1',required:true,value:String(balance)});
+        const reference = element('input');
+        Object.assign(reference, {required:true,maxLength:120});
+        const amountLabel = element('label','Verified amount in CAD cents ');
+        const referenceLabel = element('label','Payment reference ');
+        amountLabel.append(amount);
+        referenceLabel.append(reference);
+        const button = element('button','Record verified receipt');
+        form.append(amountLabel, referenceLabel, button);
+        let id = crypto.randomUUID();
+        form.addEventListener('input', () => { id = crypto.randomUUID(); });
+        form.addEventListener('submit', event => {
+            event.preventDefault();
+            submit(button, endpoint, {id,amount_cents:Number(amount.value),reference:reference.value});
+        });
+        section.append(form);
+    }
+    detail.append(section);
 }
 
 async function loadOrders(page) {

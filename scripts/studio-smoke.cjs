@@ -727,7 +727,7 @@ async function portalSmoke(customer,operator,staff,partner,other,order,project,f
         await staffProgress('rework','',409);
         await staffProgress('rework','Rework requires a staff report',409);
         const inspections=portal+'/'+issued+'/inspections';
-        const report={id:randomUUID(),decision:'rework',notes:'Scoped quality finding',weight_g:18,sample_quantity:1};
+        const report={id:randomUUID(),decision:'rework',notes:'Scoped quality finding',weight_g:18,sample_quantity:1,production_seconds:2400};
         const record=(path,who,body,status=204)=>call(path,{cookie:who.cookie,method:'POST',status,body});
         await record(inspections,outsider,report,404);
         await record(inspections,operator,report);
@@ -735,6 +735,8 @@ async function portalSmoke(customer,operator,staff,partner,other,order,project,f
         await record(inspections,operator,{...report,weight_g:17},409);
         await record(inspections,operator,{...report,sample_quantity:2},409);
         await record(inspections,operator,{...report,id:randomUUID(),sample_quantity:100},400);
+        await record(inspections,operator,{...report,production_seconds:2401},409);
+        await record(inspections,operator,{...report,id:randomUUID(),production_seconds:0},400);
         await staffProgress('rework','Partner report is advisory',409);
         const photo=inspections+'/'+report.id+'/photos/'+randomUUID();
         const picture=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC','base64');
@@ -751,9 +753,13 @@ async function portalSmoke(customer,operator,staff,partner,other,order,project,f
         const reports=(await call(staffInspection,{cookie:staff.cookie})).result;
         assert.equal(reports[0].weight_g,18);
         assert.equal(reports[0].sample_quantity,1);
+        assert.equal(reports[0].production_seconds,2400);
         assert.equal(reports[0].photos.length,1);
-        const review={id:randomUUID(),decision:'rework',notes:'Staff confirmed the defect',weight_g:18};
+        const review={id:randomUUID(),decision:'rework',notes:'Staff confirmed the defect',weight_g:18,production_seconds:2450};
         await record(staffInspection,staff,review);
+        const measured=(await call(staffInspection,{cookie:staff.cookie})).result;
+        assert.equal(measured.find(row=>row.id===review.id).production_seconds,2450);
+        assert.equal(measured.find(row=>row.id===report.id).production_seconds,2400);
         await staffProgress('packaging','Unresolved quality failure',409);
         await staffProgress('rework','Surface review requested a reprint');
         await advance(operator,'printing',(await current()).revision,estimate);
@@ -1705,7 +1711,36 @@ async function canadianDelivery(customer,stranger,staff,product) {
     const path='/api/admin/orders/'+order;
     const shipment={carrier:'Fixture carrier',tracking_number:'LOCAL-ORDER',tracking_url:'https://example.test/track/LOCAL-ORDER'};
     await call(path+'/shipment',{cookie:admin,method:'POST',body:shipment,status:409});
-    await call(path,{cookie:admin,method:'POST',body:'confirm_payment',status:204});
+    const receipts=path+'/manual-receipts';
+    const receipt=(entry,who=admin,status=204)=>call(receipts,{cookie:who,method:'POST',body:entry,status});
+    const first={id:randomUUID(),amount_cents:1000,reference:'Fixture '+randomUUID()};
+    await receipt(first,cookie,401);
+    await Promise.all([receipt(first),receipt(first)]);
+    await receipt({...first,id:randomUUID()},admin,409);
+    const partial=(await call('/api/orders/'+order,{cookie})).result;
+    assert.equal(partial.status,'awaiting_payment');
+    assert.equal(partial.verified_manual_cents,1000);
+    assert.equal(partial.manual_receipts,null);
+    const aging='/api/admin/commerce/financial-activity/aging?side=customer&customer='+customer.id;
+    const entry=(await call(aging,{cookie:admin})).result.entries.find(row=>row.order_id===order);
+    assert.equal(entry.amount_cents,partial.total_cents-1000);
+    assert.equal(entry.payments_cents,1000);
+    await call(path,{cookie:admin,method:'POST',body:'confirm_payment',status:409});
+    await call('/api/orders/'+order+'/cancel',{cookie,method:'POST',body:{},status:409});
+    await call(path+'/shipment',{cookie:admin,method:'POST',body:shipment,status:409});
+    const reverse=()=>call(receipts+'/'+first.id+'/reverse',{cookie:admin,method:'POST',
+        body:{reason:'Fixture receipt correction'},status:204});
+    await reverse();
+    await reverse();
+    assert.equal((await call('/api/orders/'+order,{cookie})).result.verified_manual_cents,0);
+    await receipt({...first,id:randomUUID(),reference:'Fixture '+randomUUID()});
+    const remainder=partial.total_cents-1000;
+    await receipt({id:randomUUID(),amount_cents:remainder+1,reference:'Over '+randomUUID()},admin,409);
+    const settle=()=>call(receipts,{cookie:admin,method:'POST',status:204,
+        body:{id:randomUUID(),amount_cents:remainder,reference:'Balance '+randomUUID()}});
+    const results=await Promise.allSettled([settle(),settle()]);
+    assert.equal(results.filter(result=>result.status==='fulfilled').length,1);
+    assert.match(results.find(result=>result.status==='rejected').reason.message,/outstanding balance/i);
     await call(path+'/shipment',{cookie:admin,method:'POST',body:shipment,status:204});
     await call(path+'/shipment/delivered',{cookie:admin,method:'POST',body:{},status:204});
     const delivered=await call('/api/orders/'+order,{cookie});
@@ -3307,4 +3342,4 @@ async function main() {
     }
     console.log('Studio HTTP smoke passed with local fixtures. Project ' + created.id);
 }
-main().catch(error => { console.error(error.message); process.exitCode = 1; });
+main().catch(error => { console.error(error.stack); process.exitCode = 1; });

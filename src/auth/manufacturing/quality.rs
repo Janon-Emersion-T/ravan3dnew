@@ -44,6 +44,7 @@ struct Inspection {
     notes: String,
     weight_g: Option<i32>,
     sample_quantity: Option<i32>,
+    production_seconds: Option<i32>,
 }
 
 async fn scope(
@@ -88,6 +89,7 @@ async fn list(
     let raw: String = sqlx::query_scalar(
         "SELECT coalesce(jsonb_agg(jsonb_build_object('id',i.id,'source',i.source,'decision',i.decision,
             'notes',i.notes,'weight_g',i.weight_g,'sample_quantity',i.sample_quantity,'created_at',i.created_at,'cycle',i.inspection_cycle,
+            'production_seconds',i.production_seconds,
             'can_upload',i.actor=$2 AND $3 AND i.inspection_cycle=$4,
             'photos',(SELECT coalesce(jsonb_agg(p.id ORDER BY p.created_at), '[]')
               FROM manufacturing_inspection_photos p WHERE p.inspection_id=i.id))
@@ -120,6 +122,9 @@ async fn submit(
         || input
             .sample_quantity
             .is_some_and(|quantity| !(1..=10_000).contains(&quantity) || input.weight_g.is_none())
+        || input
+            .production_seconds
+            .is_some_and(|seconds| !(1..=31_536_000).contains(&seconds))
     {
         return Err(bad());
     }
@@ -127,7 +132,7 @@ async fn submit(
     let work = work(&mut tx, assignment, partner).await?;
     let previous: Option<bool> = sqlx::query_scalar(
         "SELECT assignment_id=$2 AND actor=$3 AND decision=$4 AND notes=$5 AND weight_g IS NOT DISTINCT FROM $6
-            AND sample_quantity IS NOT DISTINCT FROM $7
+            AND sample_quantity IS NOT DISTINCT FROM $7 AND production_seconds IS NOT DISTINCT FROM $8
         FROM manufacturing_inspections WHERE id=$1",
     )
     .bind(input.id)
@@ -137,6 +142,7 @@ async fn submit(
     .bind(&notes)
     .bind(input.weight_g)
     .bind(input.sample_quantity)
+    .bind(input.production_seconds)
     .fetch_optional(&mut *tx)
     .await?;
     if let Some(same) = previous {
@@ -156,8 +162,8 @@ async fn submit(
         return Err(bad());
     }
     let inserted = sqlx::query(
-        "INSERT INTO manufacturing_inspections(id,assignment_id,inspection_cycle,source,decision,notes,weight_g,actor,sample_quantity)
-        SELECT $1,$2,$3,$4,$5,$6,$7,$8,$9
+        "INSERT INTO manufacturing_inspections(id,assignment_id,inspection_cycle,source,decision,notes,weight_g,actor,sample_quantity,production_seconds)
+        SELECT $1,$2,$3,$4,$5,$6,$7,$8,$9,$10
         WHERE (SELECT count(*) FROM manufacturing_inspections WHERE assignment_id=$2)<50
         ON CONFLICT DO NOTHING",
     )
@@ -170,6 +176,7 @@ async fn submit(
     .bind(input.weight_g)
     .bind(actor)
     .bind(input.sample_quantity)
+    .bind(input.production_seconds)
     .execute(&mut *tx)
     .await?;
     if inserted.rows_affected() != 1 {

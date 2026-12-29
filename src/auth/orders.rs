@@ -48,6 +48,12 @@ pub(super) async fn order_detail(
         "SELECT jsonb_build_object(
             'id', o.id, 'status', o.status, 'currency', o.currency, 'payment_method', o.payment_method,
             'delivery_method', o.delivery_method, 'subtotal_cents', o.subtotal_cents,
+            'verified_manual_cents',coalesce((SELECT t.received_cents FROM commerce_manual_payment_totals t WHERE t.order_id=o.id),0),
+            'manual_receipts',CASE WHEN $2::uuid IS NULL THEN (SELECT coalesce(jsonb_agg(jsonb_build_object(
+                'id',r.id,'amount_cents',r.amount_cents,'reference',r.reference,'recorded_at',r.recorded_at,
+                'reversed_at',x.recorded_at,'reason',x.reason) ORDER BY r.recorded_at,r.id),'[]')
+                FROM commerce_manual_receipts r LEFT JOIN commerce_manual_receipt_reversals x ON x.receipt_id=r.id
+                WHERE r.order_id=o.id) END,
             'tax_cents', o.tax_cents, 'total_cents', o.total_cents, 'location', o.location,
             'shipping_cents',o.shipping_cents,'delivery',o.delivery_snapshot,'design_stage',o.design_stage,
             'checkout_tax_evidence',o.checkout_tax_evidence,
@@ -91,6 +97,7 @@ pub(super) async fn order_detail(
     data["stripe_online"] = json!(
         owner.is_some()
             && data["status"] == "awaiting_payment"
+            && data["verified_manual_cents"] == 0
             && data["total_cents"]
                 .as_i64()
                 .is_some_and(|cents| (50..=99_999_999).contains(&cents))
@@ -151,8 +158,14 @@ async fn staff_detail(
 ) -> Result<Response> {
     staff::permission(&db, &h, "orders.manage").await?;
     let Json(mut data) = order_detail(&db, None, id).await?;
+    let can_verify = optional_permission(&db, &h, "payments.confirm").await?;
+    let can_reconcile = optional_permission(&db, &h, "payments.reconcile").await?;
+    data["can_verify_payment"] = json!(can_verify);
     data["can_refund"] = json!(optional_permission(&db, &h, "payments.refund").await?);
-    data["can_reconcile"] = json!(optional_permission(&db, &h, "payments.reconcile").await?);
+    data["can_reconcile"] = json!(can_reconcile);
+    if !can_verify && !can_reconcile {
+        data["manual_receipts"] = Value::Null;
+    }
     Ok(([("cache-control", "no-store")], Json(data)).into_response())
 }
 
@@ -227,6 +240,15 @@ pub(super) async fn transition(
         return Err(Error(
             StatusCode::CONFLICT,
             "Manage this payment through Stripe",
+        ));
+    }
+    if status == "awaiting_payment"
+        && matches!(action, Action::ConfirmPayment | Action::Cancel)
+        && payments::manual::received(&mut tx, id).await? > 0
+    {
+        return Err(Error(
+            StatusCode::CONFLICT,
+            "Review the verified manual receipts first",
         ));
     }
     let next = match (action, status.as_str(), overdue) {
@@ -382,11 +404,15 @@ pub(super) async fn expire_one(db: &PgPool) -> Result<bool> {
     let next: Option<Uuid> = sqlx::query_scalar(
         "SELECT id FROM commerce_orders WHERE status = 'awaiting_payment' AND expires_at <= now()
            AND payment_method IN ('cash_on_collection','bank_transfer')
+           AND NOT EXISTS (SELECT 1 FROM commerce_manual_payment_totals t WHERE t.order_id=commerce_orders.id)
          ORDER BY expires_at, id LIMIT 1 FOR UPDATE SKIP LOCKED",
     )
     .fetch_optional(&mut *tx)
     .await?;
     let Some(id) = next else { return Ok(false) };
+    if payments::manual::received(&mut tx, id).await? > 0 {
+        return Ok(true);
+    }
     set_status(&mut tx, id, "expired", None).await?;
     tx.commit().await?;
     Ok(true)

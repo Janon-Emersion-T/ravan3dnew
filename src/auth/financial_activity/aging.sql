@@ -1,13 +1,14 @@
 WITH current_day AS (SELECT (now() AT TIME ZONE 'UTC')::date AS today),
 outstanding AS (
     SELECT 'customer'::text AS side,o.id::text AS reference,o.user_id AS customer_id,NULL::uuid AS partner_id,
-           (o.expires_at AT TIME ZONE 'UTC')::date AS due_on,o.total_cents AS amount_cents,
-           'payment hold expiry'::text AS due_basis,o.id AS record_id,o.id AS order_id,
-           o.total_cents AS original_cents,0::bigint AS payments_cents,0::bigint AS credits_cents,
+           (o.expires_at AT TIME ZONE 'UTC')::date AS due_on,o.total_cents-coalesce(m.received_cents,0) AS amount_cents,
+           CASE WHEN m.received_cents IS NULL THEN 'payment hold expiry' ELSE 'original payment due date' END AS due_basis,o.id AS record_id,o.id AS order_id,
+           o.total_cents AS original_cents,coalesce(m.received_cents,0) AS payments_cents,0::bigint AS credits_cents,
            0::bigint AS applied_cents,false AS disputed,o.payment_method AS method,p.status AS payable_status
     FROM commerce_orders o LEFT JOIN commerce_payables p ON p.order_id=o.id
+    LEFT JOIN commerce_manual_payment_totals m ON m.order_id=o.id
     WHERE $3::uuid IS NULL AND ($1::text IS NULL OR $1='customer')
-      AND ($2::uuid IS NULL OR o.user_id=$2) AND o.status='awaiting_payment' AND o.total_cents>0
+      AND ($2::uuid IS NULL OR o.user_id=$2) AND o.status='awaiting_payment' AND o.total_cents>coalesce(m.received_cents,0)
       AND p.status IS DISTINCT FROM 'paid'
     UNION ALL
     SELECT 'partner',i.reference,o.user_id,i.partner_id,
@@ -42,6 +43,13 @@ outstanding AS (
         SELECT p.id,e.event_type,e.provider_event_id,NULL,e.received_at
         FROM commerce_payables p JOIN payment_events e ON e.payable_id=p.id
         WHERE page.side='customer' AND p.order_id=page.record_id
+        UNION ALL
+        SELECT r.id,'manual_receipt',r.reference,r.amount_cents,r.recorded_at
+        FROM commerce_manual_receipts r WHERE page.side='customer' AND r.order_id=page.record_id
+        UNION ALL
+        SELECT r.id,'manual_reversal',x.reason,-r.amount_cents,x.recorded_at
+        FROM commerce_manual_receipt_reversals x JOIN commerce_manual_receipts r ON r.id=x.receipt_id
+        WHERE page.side='customer' AND r.order_id=page.record_id
     ) t),'[]') AS transactions FROM page
 )
 SELECT jsonb_build_object('summary',(SELECT coalesce(jsonb_agg(to_jsonb(s) ORDER BY side,bucket),'[]') FROM (
