@@ -412,7 +412,9 @@ import { stages as manufacturingStages } from '/manufacturing/stages.js';
                     orderPane.append(element('p', 'Hold ends ' + new Date(order.expires_at).toLocaleString()));
                 }
                 if (order.stripe_online) {
-                    const pay = element('button', stripe ? 'View Stripe test checkout' : 'Pay with Stripe in test mode');
+                    const pay = element('button', order.stripe_livemode
+                        ? (stripe ? 'View Stripe checkout' : 'Pay with Stripe')
+                        : (stripe ? 'View Stripe test checkout' : 'Pay with Stripe in test mode'));
                     pay.addEventListener('click', async () => {
                         pay.disabled = true;
                         try {

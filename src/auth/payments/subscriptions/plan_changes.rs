@@ -51,7 +51,7 @@ pub(super) async fn verify_price(
         stripe::decode(stripe.request(Method::GET, &format!("/prices/{price}"))?).await?;
     Ok(value["id"] == price
         && value["active"] == true
-        && value["livemode"] == false
+        && value["livemode"] == stripe::livemode()
         && value["currency"] == "cad"
         && value["unit_amount"] == cents
         && (!require_exclusive_tax || value["tax_behavior"] == "exclusive")
@@ -90,7 +90,7 @@ async fn remote_current(stripe: &stripe::Stripe, record: &Enrollment) -> Result<
     let state: Value =
         stripe::decode(stripe.request(Method::GET, &format!("/subscriptions/{remote}"))?).await?;
     validate_subscription(record, string(&state, "/customer")?, string(&state, "/id")?)?;
-    if state["livemode"] != false
+    if state["livemode"] != stripe::livemode()
         || membership_id(&state, "/metadata/ravan_membership")? != Some(record.id)
         || state["status"] != "active"
         || state["collection_method"] != "charge_automatically"
@@ -137,7 +137,7 @@ async fn remote_preview(
         ],
     )?)
     .await?;
-    if result["livemode"] != false
+    if result["livemode"] != stripe::livemode()
         || result["currency"] != "cad"
         || result
             .pointer("/parent/subscription_details/subscription")
@@ -324,7 +324,7 @@ async fn confirm(State(db): State<PgPool>, h: HeaderMap, Path(id): Path<Uuid>) -
         string(&result, "/customer")?,
         string(&result, "/id")?,
     )?;
-    if result["livemode"] != false
+    if result["livemode"] != stripe::livemode()
         || membership_id(&result, "/metadata/ravan_membership")? != Some(record.id)
     {
         return Err(GATEWAY);
@@ -478,7 +478,7 @@ pub(super) async fn record_failure(
     event: &str,
 ) -> Result<()> {
     let id = string(invoice, "/id")?;
-    if !provider_id(id, "in_") || invoice["livemode"] != false || invoice["currency"] != "cad" {
+    if !provider_id(id, "in_") || invoice["livemode"] != stripe::livemode() || invoice["currency"] != "cad" {
         return Err(GATEWAY);
     }
     let subscription = string(invoice, "/parent/subscription_details/subscription")?;
@@ -546,7 +546,7 @@ async fn pay_invoice(State(db): State<PgPool>, h: HeaderMap) -> Result<Response>
         stripe::decode(stripe.request(Method::GET, &format!("/invoices/{id}"))?).await?;
     if invoice["id"] != id
         || invoice["customer"] != customer
-        || invoice["livemode"] != false
+        || invoice["livemode"] != stripe::livemode()
         || invoice["currency"] != "cad"
         || invoice["status"] != "open"
         || string(&invoice, "/parent/subscription_details/subscription")? != subscription

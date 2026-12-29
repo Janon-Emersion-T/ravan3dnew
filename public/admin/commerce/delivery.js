@@ -77,7 +77,7 @@ async function loadDeliveryConfiguration(){
         configForm(document.getElementById('delivery-policy'),[
             ['enabled','Enable Canadian delivery','checkbox'],['transfer_instructions','Bank transfer instructions','text'],
             ['hold_hours','Unpaid hold (hours)','number'],
-            ['stripe_tax_check','Require matching Stripe sandbox tax calculation','checkbox'],
+            ['stripe_tax_check','Require matching Stripe tax calculation','checkbox'],
             ['stripe_product_tax_code','Stripe product tax code','optional_text'],
             ['stripe_shipping_tax_code','Stripe shipping tax code','optional_text'],
         ],policy,'/commerce/delivery',loadDeliveryConfiguration);

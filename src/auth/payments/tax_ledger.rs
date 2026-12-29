@@ -117,7 +117,7 @@ fn validate(job: &Job, receipt: &TransactionResult) -> Result<(i64, i64, DateTim
         .map(|v| v.original_transaction.as_str());
     if !valid_id(&receipt.id, "tax_")
         || receipt.object != "tax.transaction"
-        || receipt.livemode
+        || receipt.livemode != stripe::livemode()
         || receipt.currency != "cad"
         || receipt.reference != job.reference
         || receipt.kind != if reversal { "reversal" } else { "transaction" }

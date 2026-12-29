@@ -28,7 +28,7 @@ pub(super) async fn ingest(
     let Some(intent) = input.payment_intent else {
         return Ok(());
     };
-    if input.livemode
+    if input.livemode != stripe::livemode()
         || input.amount <= 0
         || input.currency != "cad"
         || !input.id.strip_prefix("du_").is_some_and(|id| {

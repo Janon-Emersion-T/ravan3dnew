@@ -15,6 +15,8 @@ mod refund_allocation;
 mod refund_requests;
 pub(super) mod refunds;
 mod stripe;
+pub(crate) use stripe::bind_database as bind_stripe_database;
+pub(super) use stripe::livemode as stripe_livemode;
 pub(super) mod subscriptions;
 pub(super) mod tax;
 pub(super) mod tax_ledger;
@@ -25,7 +27,7 @@ const GATEWAY: Error = Error(
 );
 const OFFLINE: Error = Error(
     StatusCode::SERVICE_UNAVAILABLE,
-    "Stripe test checkout is unavailable",
+    "Stripe checkout is unavailable",
 );
 const CONFLICT: Error = Error(
     StatusCode::CONFLICT,
@@ -146,7 +148,7 @@ async fn payable(db: &PgPool, order: Uuid, owner: Option<Uuid>) -> Result<Payabl
 fn validate(p: &Payable, session: &stripe::Session) -> Result<()> {
     if !stripe::session_id(&session.id)
         || session.mode != "payment"
-        || session.livemode
+        || session.livemode != stripe::livemode()
         || session.currency != "cad"
         || session.amount_total != p.total_cents
         || session.client_reference_id != p.id.to_string()
@@ -315,9 +317,9 @@ struct WebhookData {
 
 async fn webhook(State(db): State<PgPool>, h: HeaderMap, body: Bytes) -> Result<StatusCode> {
     let secret = stripe::signing_key().ok_or(OFFLINE)?;
-    stripe::verify(&h, &body, &secret, Utc::now().timestamp())?;
+    stripe::verify(&h, &body, secret, Utc::now().timestamp())?;
     let event: Webhook = serde_json::from_slice(&body).map_err(|_| bad())?;
-    if event.livemode {
+    if event.livemode != stripe::livemode() {
         return Err(bad());
     }
     if !event.id.starts_with("evt_")
@@ -390,7 +392,7 @@ async fn settings(State(db): State<PgPool>, h: HeaderMap) -> Result<Response> {
         .fetch_one(&db)
         .await?;
     Ok(private(
-        json!({"enabled":enabled,"configured":stripe::Stripe::configured().is_some() && stripe::signing_key().is_some()}),
+        json!({"enabled":enabled,"livemode":stripe::livemode(),"configured":stripe::Stripe::configured().is_some() && stripe::signing_key().is_some()}),
     ))
 }
 

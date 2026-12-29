@@ -15,12 +15,19 @@ Checkout revalidates the selected offers, reserves stock and promotions, and rem
 ## Activate on isolated test data
 
 1. Set up a Stripe sandbox and a dedicated application database with test orders only.
-2. Supply `RAVAN_STRIPE_ISOLATED_TEST_DATA=true`, `RAVAN_STRIPE_TEST_KEY` and `RAVAN_STRIPE_WEBHOOK_SECRET` through the deployment secret store. Supply the externally reachable application origin through `APP_URL`. The adapter accepts test-mode Stripe keys and verifies test-mode responses.
+2. Supply `RAVAN_STRIPE_MODE=test`, `RAVAN_STRIPE_ISOLATED_TEST_DATA=true`, `RAVAN_STRIPE_TEST_KEY` and `RAVAN_STRIPE_TEST_WEBHOOK_SECRET` through the deployment secret store. Supply the externally reachable application origin through `APP_URL`. The adapter accepts test-mode Stripe keys and verifies test-mode responses.
 3. Configure a Stripe event endpoint at `/api/payments/stripe/webhook` for `checkout.session.completed`, `checkout.session.expired`, `checkout.session.async_payment_succeeded`, `refund.created`, `refund.updated` and `refund.failed`. Use its signing secret. When using the Stripe CLI locally, use the secret for that listener.
 4. Open **Collection orders** as a user with `payments.configure`. Test the connection and enable Stripe test checkout. The provider can be disabled without getting in the way of reviewing existing orders.
 5. Create a collection order with at least one hour remaining on its hold and a payable amount from CAD 0.50 to CAD 999,999.99. Open Stripe test checkout from the order page. The payment updates the order only after server validation of the session, payable, customer, price version, amount, currency and provider payment identity.
 
-Credentials are supplied outside the database. The administrator interface reports availability without returning their values. Reserve this feature for isolated test orders. The live gateway, in-app key management and live-mode routing still require implementation.
+## Configure production Stripe
+
+1. Use a dedicated production application database and an HTTPS application origin. Set `RAVAN_STRIPE_MODE=live`, `RAVAN_STRIPE_LIVE_KEY` (a restricted `rk_live_` or secret `sk_live_` API key), and `RAVAN_STRIPE_LIVE_WEBHOOK_SECRET` in the server secret store. Remove all test credential variables, the legacy `RAVAN_STRIPE_WEBHOOK_SECRET`, and `RAVAN_STRIPE_ISOLATED_TEST_DATA` from this deployment.
+2. Configure the live Stripe webhook endpoint for the same payment, membership, refund and dispute event families as the isolated sandbox. Use the live endpoint's signing secret. The adapter checks signed event mode, Checkout Session ID mode and provider object mode where applicable.
+3. Startup binds the database to its first configured mode. Migration 0101 binds databases containing legacy Stripe activity or configured subscription prices to test. Maintain separate databases and backups for the two modes, including separate membership price IDs. A restored database retains its original mode.
+4. After authorized activation, use the staff connection check before enabling payments. This checks the Stripe balance response mode. Verify the provider account and permissions in the Stripe Dashboard and use the isolated sandbox for transaction acceptance.
+
+The administrator interface reports the selected mode and availability without returning credentials.
 
 ## Recover an ambiguous operation
 
@@ -28,7 +35,7 @@ A payment request is saved before it is sent and uses a stable Stripe idempotenc
 
 ## Issue a refund
 
-Staff with `payments.refund` can initiate a full or partial refund by amount. For cash, confirm in the interface that the money was already returned. For Stripe, the refund calls the sandbox against the recorded PaymentIntent. A pending refund reserves the amount against additional refunds. Exact retries use the same refund key. After the retry window, use the recorded or verified Stripe refund ID in **Reconcile refund**. Customers see refund amounts and statuses on their order. Automatic inventory adjustments are limited to unpaid order cancellation and expiry. Track returned stock through the inventory workflow before adjusting availability.
+Staff with `payments.refund` can initiate a full or partial refund by amount. For cash, confirm in the interface that the money was already returned. For Stripe, the refund uses the configured account and mode against the recorded PaymentIntent. A pending refund reserves the amount against additional refunds. Exact retries use the same refund key. After the retry window, use the recorded or verified Stripe refund ID in **Reconcile refund**. Customers see refund amounts and statuses on their order. Automatic inventory adjustments are limited to unpaid order cancellation and expiry. Track returned stock through the inventory workflow before adjusting availability.
 
 Refunds currently apply to order totals. Line-item and shipping refunds, tax adjustment documents, customer refund requests, approval chains and dispute resolution remain open.
 

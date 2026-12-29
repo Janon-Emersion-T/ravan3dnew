@@ -95,6 +95,7 @@ pub(super) async fn order_detail(
     .await?;
     let raw = raw.ok_or(Error(StatusCode::NOT_FOUND, "Order unavailable"))?;
     let mut data: Value = serde_json::from_str(&raw).map_err(|_| bad())?;
+    data["stripe_livemode"] = json!(payments::stripe_livemode());
     data["stripe_online"] = json!(
         owner.is_some()
             && data["status"] == "awaiting_payment"

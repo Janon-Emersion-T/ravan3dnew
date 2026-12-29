@@ -45,7 +45,7 @@ async fn save_policy(
     {
         return Err(Error(
             StatusCode::BAD_REQUEST,
-            "Configure the Stripe sandbox and two valid tax codes first",
+            "Configure Stripe and two valid tax codes first",
         ));
     }
     if (input.enabled && instructions.is_empty())

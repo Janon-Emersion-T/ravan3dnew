@@ -26,7 +26,7 @@ async fn owner(db: &PgPool, user: Uuid, invoice: &str) -> Result<InvoiceOwner> {
 
 fn validated_url(invoice: &Value, id: &str, owner: &InvoiceOwner) -> Result<Url> {
     if invoice["id"] != id
-        || invoice["livemode"] != false
+        || invoice["livemode"] != stripe::livemode()
         || invoice["currency"] != "cad"
         || invoice["status"] != "paid"
         || invoice["amount_paid"] != owner.paid_cents

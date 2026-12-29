@@ -41,10 +41,148 @@ pub(super) struct Metadata {
     pub price_version: Uuid,
 }
 
-pub(super) fn session_id(value: &str) -> bool {
-    value.strip_prefix("cs_test_").is_some_and(|id| {
-        !id.is_empty() && id.len() <= 180 && id.bytes().all(|b| b.is_ascii_alphanumeric())
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Mode {
+    Test,
+    Live,
+}
+
+impl Mode {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Test => "test",
+            Self::Live => "live",
+        }
+    }
+
+    fn live(self) -> bool {
+        self == Self::Live
+    }
+
+    fn accepts_key(self, value: &str) -> bool {
+        ["sk", "rk"].into_iter().any(|kind| {
+            value
+                .strip_prefix(&format!("{kind}_{}_", self.name()))
+                .is_some_and(|suffix| {
+                    !suffix.is_empty() && suffix.bytes().all(|b| b.is_ascii_alphanumeric())
+                })
+        })
+    }
+}
+
+struct Credentials {
+    mode: Mode,
+    api_key: Option<String>,
+    signing_key: String,
+}
+
+static CREDENTIALS: LazyLock<Option<Credentials>> = LazyLock::new(|| {
+    credentials(|name| std::env::var_os(name).map(|value| value.into_string().unwrap_or_default()))
+});
+
+fn credentials(read: impl Fn(&str) -> Option<String>) -> Option<Credentials> {
+    let mode = match read("RAVAN_STRIPE_MODE").as_deref() {
+        None | Some("test") => Mode::Test,
+        Some("live") => Mode::Live,
+        _ => return None,
+    };
+    let api_key;
+    let signing_key;
+    match mode {
+        Mode::Test => {
+            if read("RAVAN_STRIPE_LIVE_KEY").is_some()
+                || read("RAVAN_STRIPE_LIVE_WEBHOOK_SECRET").is_some()
+            {
+                return None;
+            }
+            api_key = read("RAVAN_STRIPE_TEST_KEY");
+            if api_key.is_some()
+                && read("RAVAN_STRIPE_ISOLATED_TEST_DATA").as_deref() != Some("true")
+            {
+                return None;
+            }
+            signing_key = match (
+                read("RAVAN_STRIPE_TEST_WEBHOOK_SECRET"),
+                read("RAVAN_STRIPE_WEBHOOK_SECRET"),
+            ) {
+                (Some(secret), None) | (None, Some(secret)) => secret,
+                _ => return None,
+            };
+        }
+        Mode::Live => {
+            if [
+                "RAVAN_STRIPE_TEST_KEY",
+                "RAVAN_STRIPE_TEST_WEBHOOK_SECRET",
+                "RAVAN_STRIPE_WEBHOOK_SECRET",
+                "RAVAN_STRIPE_ISOLATED_TEST_DATA",
+            ]
+            .into_iter()
+            .any(|name| read(name).is_some())
+            {
+                return None;
+            }
+            api_key = Some(read("RAVAN_STRIPE_LIVE_KEY")?);
+            signing_key = read("RAVAN_STRIPE_LIVE_WEBHOOK_SECRET")?;
+        }
+    }
+    (api_key.as_deref().is_none_or(|key| mode.accepts_key(key))
+        && signing_key.strip_prefix("whsec_").is_some_and(|suffix| {
+            !suffix.is_empty() && suffix.bytes().all(|b| b.is_ascii_alphanumeric())
+        }))
+    .then_some(Credentials {
+        mode,
+        api_key,
+        signing_key,
     })
+}
+
+fn mode() -> Mode {
+    CREDENTIALS
+        .as_ref()
+        .map_or(Mode::Test, |config| config.mode)
+}
+
+pub(in crate::auth) fn livemode() -> bool {
+    mode().live()
+}
+
+pub(super) fn session_id(value: &str) -> bool {
+    session_id_for_mode(value, mode())
+}
+
+fn session_id_for_mode(value: &str, mode: Mode) -> bool {
+    value
+        .strip_prefix(if mode.live() { "cs_live_" } else { "cs_test_" })
+        .is_some_and(|id| {
+            !id.is_empty() && id.len() <= 180 && id.bytes().all(|b| b.is_ascii_alphanumeric())
+        })
+}
+
+pub(crate) async fn bind_database(pool: &PgPool) -> Result<()> {
+    let Some(config) = CREDENTIALS.as_ref() else {
+        if std::env::var_os("RAVAN_STRIPE_MODE").is_some() {
+            return Err(OFFLINE);
+        }
+        return Ok(());
+    };
+    claim_database_mode(pool, config.mode).await
+}
+
+async fn claim_database_mode(pool: &PgPool, mode: Mode) -> Result<()> {
+    let result = sqlx::query(
+        "UPDATE payment_settings SET stripe_mode=$1
+         WHERE stripe_mode IS NULL OR stripe_mode=$1",
+    )
+    .bind(mode.name())
+    .execute(pool)
+    .await?;
+    if result.rows_affected() != 1 {
+        return Err(Error(
+            StatusCode::CONFLICT,
+            "Stripe mode does not match this database",
+        ));
+    }
+    Ok(())
 }
 
 pub(super) fn intent_id(value: &str) -> bool {
@@ -55,15 +193,8 @@ pub(super) fn intent_id(value: &str) -> bool {
 
 impl Stripe {
     pub fn configured() -> Option<Self> {
-        if std::env::var("RAVAN_STRIPE_ISOLATED_TEST_DATA").as_deref() != Ok("true") {
-            return None;
-        }
-        let key = std::env::var("RAVAN_STRIPE_TEST_KEY").ok()?;
-        if !key.starts_with("sk_test_") && !key.starts_with("rk_test_") {
-            return None;
-        }
         Some(Self {
-            key,
+            key: CREDENTIALS.as_ref()?.api_key.clone()?,
             base: "https://api.stripe.com/v1",
         })
     }
@@ -171,7 +302,7 @@ impl Stripe {
     pub async fn connection(&self) -> Result<()> {
         let balance: serde_json::Value =
             decode(self.request(reqwest::Method::GET, "/balance")?).await?;
-        if balance["livemode"] != false {
+        if balance["livemode"] != livemode() {
             return Err(GATEWAY);
         }
         Ok(())
@@ -221,10 +352,8 @@ pub(super) fn checkout_url(session: &Session) -> Option<&str> {
     .then_some(raw)
 }
 
-pub(super) fn signing_key() -> Option<String> {
-    std::env::var("RAVAN_STRIPE_WEBHOOK_SECRET")
-        .ok()
-        .filter(|v| v.starts_with("whsec_") && v.len() > 6)
+pub(super) fn signing_key() -> Option<&'static str> {
+    Some(&CREDENTIALS.as_ref()?.signing_key)
 }
 
 pub(super) fn verify(h: &HeaderMap, body: &[u8], secret: &str, now: i64) -> Result<()> {
@@ -269,4 +398,59 @@ pub(super) fn verify(h: &HeaderMap, body: &[u8], secret: &str, now: i64) -> Resu
         }
     }
     Err(bad())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::BTreeMap;
+
+    #[test]
+    fn credentials_and_checkout_ids_are_mode_scoped() {
+        let mut settings = BTreeMap::from([
+            ("RAVAN_STRIPE_MODE", "live"),
+            ("RAVAN_STRIPE_LIVE_KEY", "rk_live_Fixture"),
+            ("RAVAN_STRIPE_LIVE_WEBHOOK_SECRET", "whsec_LiveFixture"),
+        ]);
+        let load = |settings: &BTreeMap<&str, &str>| {
+            credentials(|name| settings.get(name).map(ToString::to_string))
+        };
+        assert_eq!(load(&settings).unwrap().mode, Mode::Live);
+        settings.insert("RAVAN_STRIPE_LIVE_KEY", "sk_test_Fixture");
+        assert!(load(&settings).is_none());
+        settings.insert("RAVAN_STRIPE_LIVE_KEY", "sk_live_Fixture");
+        settings.insert("RAVAN_STRIPE_WEBHOOK_SECRET", "whsec_TestFixture");
+        assert!(load(&settings).is_none());
+        settings.remove("RAVAN_STRIPE_LIVE_WEBHOOK_SECRET");
+        settings.remove("RAVAN_STRIPE_LIVE_KEY");
+        settings.insert("RAVAN_STRIPE_MODE", "test");
+        assert!(load(&settings).unwrap().api_key.is_none());
+        settings.insert("RAVAN_STRIPE_TEST_KEY", "sk_test_Fixture");
+        assert!(load(&settings).is_none());
+        settings.insert("RAVAN_STRIPE_ISOLATED_TEST_DATA", "true");
+        assert_eq!(load(&settings).unwrap().mode, Mode::Test);
+        settings.insert("RAVAN_STRIPE_TEST_KEY", "sk_live_Fixture");
+        assert!(load(&settings).is_none());
+        assert!(session_id_for_mode("cs_live_Fixture", Mode::Live));
+        assert!(!session_id_for_mode("cs_test_Fixture", Mode::Live));
+        assert!(session_id_for_mode("cs_test_Fixture", Mode::Test));
+        assert!(!session_id_for_mode("cs_live_Fixture", Mode::Test));
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    #[ignore = "requires disposable PostgreSQL"]
+    async fn database_binding_prevents_mode_switches(pool: PgPool) {
+        let (test, live) = tokio::join!(
+            claim_database_mode(&pool, Mode::Test),
+            claim_database_mode(&pool, Mode::Live),
+        );
+        assert_ne!(test.is_ok(), live.is_ok());
+        let mode = if test.is_ok() { Mode::Test } else { Mode::Live };
+        assert!(claim_database_mode(&pool, mode).await.is_ok());
+        let enabled: bool = sqlx::query_scalar("SELECT stripe_enabled FROM payment_settings")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert!(!enabled);
+    }
 }

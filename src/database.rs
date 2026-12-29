@@ -8,5 +8,6 @@ pub async fn connect() -> Result<PgPool, Box<dyn std::error::Error>> {
         .connect(&url)
         .await?;
     sqlx::migrate!("./migrations").run(&pool).await?;
+    crate::auth::bind_stripe_database(&pool).await?;
     Ok(pool)
 }

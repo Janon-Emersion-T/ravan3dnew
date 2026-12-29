@@ -150,7 +150,7 @@ pub(super) async fn coupon(
     .await?;
     if value["id"] != id
         || value["object"] != "coupon"
-        || value["livemode"] != false
+        || value["livemode"] != stripe::livemode()
         || value["amount_off"] != record.purchase_discount_cents
         || value["currency"] != "cad"
         || value["duration"] != "once"

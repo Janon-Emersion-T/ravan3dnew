@@ -321,9 +321,9 @@ async function showRefundRequests(order, detail) {
                 'Approved ' + money(entry.approved_cents) + (entry.refund_status?' ? '+entry.refund_status:'') : 'Declined'));
             if (!entry.approved_cents || entry.refund_status) continue;
             const manual = order.payment_method !== 'stripe';
-            panel.append(action(manual?'Record returned payment':'Issue approved Stripe test refund',async () => {
+            panel.append(action(manual?'Record returned payment':'Issue approved Stripe refund',async () => {
                 const prompt = manual ? 'Confirm ' + money(entry.approved_cents) + ' was already returned' :
-                    'Issue approved Stripe test refund of ' + money(entry.approved_cents);
+                    'Issue approved Stripe refund of ' + money(entry.approved_cents);
                 if (!window.confirm(prompt + '?')) return false;
                 await api('/orders/' + order.id + '/refunds',{key:entry.id,request_id:entry.id,
                     amount_cents:entry.approved_cents,reason:entry.note,manual_returned:manual});
@@ -448,7 +448,7 @@ function showRefunds(order, detail) {
     }
     let key = crypto.randomUUID();
     form.addEventListener('input', () => { key = crypto.randomUUID(); });
-    const button = element('button', manual ? 'Record manual refund' : 'Issue Stripe test refund');
+    const button = element('button', manual ? 'Record manual refund' : 'Issue Stripe refund');
     form.append(button);
     form.addEventListener('submit', async event => {
         event.preventDefault();
@@ -508,7 +508,7 @@ async function showStripeTax(id,detail){
 
 async function showStripe(id, detail) {
     const section = element('section');
-    section.append(element('h4', 'Stripe test payment'));
+    section.append(element('h4', 'Stripe payment'));
     detail.append(section);
     let payment;
     try {
@@ -556,7 +556,9 @@ async function stripeSettings() {
         form.elements.enabled.checked = settings.enabled;
         form.elements.enabled.disabled = !settings.configured && !settings.enabled;
         $('stripe-connection').disabled = !settings.configured;
-        $('stripe-status').textContent = settings.configured ? '' : 'Set the Stripe test key and webhook secret on the server.';
+        $('stripe-status').textContent = settings.configured
+            ? (settings.livemode ? 'Live mode. Stripe payments and refunds move real funds.' : 'Test mode.')
+            : 'Set the Stripe API key and webhook secret on the server.';
         form.hidden = false;
     } catch (error) {
         $('stripe-status').textContent = error.message;
@@ -582,7 +584,7 @@ $('stripe-connection').addEventListener('click', async event => {
     button.disabled = true;
     try {
         await api('/commerce/stripe/connection', {});
-        $('stripe-status').textContent = 'Stripe test connection succeeded.';
+        $('stripe-status').textContent = 'Stripe connection succeeded.';
     } catch (error) {
         $('stripe-status').textContent = error.message;
     } finally {

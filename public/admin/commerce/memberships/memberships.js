@@ -88,7 +88,7 @@ function refundForm(path,payment){
     const [passwordLabel,password]=input('Current staff password','password',{
         autocomplete:'current-password',required:true,
     });
-    const button=node('button',request?'Resume refund':'Issue Stripe sandbox refund');
+    const button=node('button',request?'Resume refund':'Issue Stripe refund');
     form.append(amountLabel,reasonLabel,passwordLabel,button);
     let attempt=request??null;
     formAction(form,async()=>{

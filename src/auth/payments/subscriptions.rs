@@ -262,7 +262,7 @@ async fn record_checkout(db: &PgPool, id: Uuid, session: &Value) -> Result<()> {
     let remote = string(session, "/id")?;
     if !stripe::session_id(remote)
         || session["mode"] != "subscription"
-        || session["livemode"] != false
+        || session["livemode"] != stripe::livemode()
         || session["client_reference_id"] != id.to_string()
         || membership_id(session, "/metadata/ravan_membership")? != Some(id)
         || !matches!(
@@ -319,7 +319,7 @@ async fn invoice_paid(db: &PgPool, id: Uuid, invoice: &Value) -> Result<()> {
     let customer = string(invoice, "/customer")?;
     let invoice_id = string(invoice, "/id")?;
     if !provider_id(invoice_id, "in_")
-        || invoice["livemode"] != false
+        || invoice["livemode"] != stripe::livemode()
         || invoice["currency"] != "cad"
         || invoice["status"] != "paid"
         || invoice["lines"]["has_more"] != false
@@ -389,7 +389,7 @@ async fn update_status(db: &PgPool, id: Uuid, data: &Value, event_time: i64) -> 
     let subscription = string(data, "/id")?;
     let canceled = matches!(string(data, "/status")?, "canceled" | "incomplete_expired");
     let scheduled = data["cancel_at_period_end"].as_bool().ok_or(GATEWAY)?;
-    if data["livemode"] != false {
+    if data["livemode"] != stripe::livemode() {
         return Err(GATEWAY);
     }
     let mut tx = db.begin().await?;

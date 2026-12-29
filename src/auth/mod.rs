@@ -20,6 +20,11 @@ mod order_contribution;
 mod order_expenses;
 mod orders;
 mod payments;
+pub(crate) async fn bind_stripe_database(pool: &PgPool) -> std::io::Result<()> {
+    payments::bind_stripe_database(pool)
+        .await
+        .map_err(|error| std::io::Error::other(error.1))
+}
 mod previews;
 mod promotions;
 pub(crate) use orders::worker as commerce_worker;

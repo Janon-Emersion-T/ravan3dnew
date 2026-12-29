@@ -76,7 +76,7 @@ async fn with_gateway(gateway: &stripe::Stripe, input: Input<'_>) -> Result<TaxC
         .filter(|t| *t > Utc::now())
         .ok_or(GATEWAY)?;
     if response.object != "tax.calculation"
-        || response.livemode
+        || response.livemode != stripe::livemode()
         || response.currency != "cad"
         || !response.id.strip_prefix("taxcalc_").is_some_and(|v| {
             !v.is_empty() && v.len() <= 180 && v.bytes().all(|b| b.is_ascii_alphanumeric())

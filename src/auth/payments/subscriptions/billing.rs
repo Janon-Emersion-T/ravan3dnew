@@ -61,7 +61,7 @@ async fn remote_payments(
             .filter(|amount| *amount > 0)
             .ok_or(UNSUPPORTED_PAYMENT)?;
         if record["invoice"] != invoice_id
-            || record["livemode"] != false
+            || record["livemode"] != stripe::livemode()
             || record["status"] != "paid"
             || record["currency"] != "cad"
             || record["payment"]["type"] != "payment_intent"
@@ -75,7 +75,7 @@ async fn remote_payments(
         let captured: Value =
             stripe::decode(gateway.request(Method::GET, &format!("/payment_intents/{intent}"))?)
                 .await?;
-        if captured["livemode"] != false
+        if captured["livemode"] != stripe::livemode()
             || captured["id"] != intent
             || captured["currency"] != "cad"
             || captured["status"] != "succeeded"
