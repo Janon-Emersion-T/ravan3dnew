@@ -16,6 +16,110 @@ import { stages as manufacturingStages } from '/manufacturing/stages.js';
         cancelled: 'Cancelled',
         expired: 'Expired',
     };
+    async function showRefundRequests(order) {
+        const endpoint = '/api/orders/' + order.id + '/refund-requests';
+        const entries = await request(endpoint);
+        if (!entries) return;
+        const panel = element('section');
+        panel.append(element('h3','Refund requests'));
+        for (const entry of entries) {
+            const decision = entry.decided_at
+                ? (entry.approved_cents ? 'Approved ' + money(entry.approved_cents) : 'Declined')
+                : 'Awaiting review';
+            panel.append(element('p',money(entry.requested_cents) + ' ? ' + decision +
+                (entry.refund_status ? ' ? ' + entry.refund_status.replaceAll('_',' ') : '')));
+            panel.append(element('p',entry.reason));
+            if (entry.note) panel.append(element('p',entry.note));
+        }
+        const remaining = order.total_cents - (order.refunds ?? [])
+            .filter(row => !['failed','canceled'].includes(row.status))
+            .reduce((sum,row) => sum + row.amount_cents,0);
+        if (remaining > 0 && entries.length < 10 &&
+            !entries.some(entry => !entry.decided_at || (entry.approved_cents && !entry.refund_status))) {
+            const form = element('form');
+            const amountLabel = element('label','Requested amount in CAD cents ');
+            const amount = element('input');
+            Object.assign(amount,{type:'number',required:true,min:1,max:remaining,step:1,value:remaining});
+            amountLabel.append(amount);
+            const reasonLabel = element('label','Reason ');
+            const reason = element('textarea');
+            Object.assign(reason,{required:true,maxLength:500});
+            reasonLabel.append(reason);
+            const submit = element('button','Request refund');
+            form.append(amountLabel,reasonLabel,submit);
+            let id = crypto.randomUUID();
+            form.addEventListener('input', () => { id = crypto.randomUUID(); });
+            form.addEventListener('submit',async event => {
+                event.preventDefault();
+                submit.disabled = true;
+                try {
+                    await request(endpoint,{id,amount_cents:Number(amount.value),reason:reason.value});
+                    await viewOrder(order.id);
+                } catch (error) {
+                    status.textContent = error.message;
+                    submit.disabled = false;
+                }
+            });
+            panel.append(form);
+        }
+        orderPane.append(panel);
+    }
+
+    async function paymentEvidence(order) {
+        const path = '/api/orders/' + order.id + '/payment-evidence';
+        const entries = await request(path);
+        if (!entries) return;
+        const panel = element('section');
+        panel.append(element('h3', 'Bank transfer evidence'));
+        for (const entry of entries) {
+            const row = element('p', entry.reference);
+            if (entry.has_photograph) {
+                const link = element('a', 'Download photograph');
+                link.href = path + '/' + entry.id;
+                row.append(' ? ', link);
+            }
+            panel.append(row);
+        }
+        if (order.status === 'awaiting_payment' && entries.length < 8) {
+            const form = element('form');
+            const label = element('label', 'Bank transfer reference ');
+            const reference = element('input');
+            Object.assign(reference, {required:true,maxLength:120});
+            label.append(reference);
+            const upload = element('label', 'Evidence photograph (optional) ');
+            const file = element('input');
+            Object.assign(file, {type:'file',accept:'image/jpeg,image/png'});
+            upload.append(file);
+            const button = element('button', 'Submit for verification');
+            const feedback = element('p');
+            feedback.setAttribute('role','status');
+            form.append(label, upload, button, feedback);
+            let id = crypto.randomUUID();
+            form.addEventListener('input', () => { id = crypto.randomUUID(); });
+            form.addEventListener('submit', async event => {
+                event.preventDefault();
+                button.disabled = true;
+                try {
+                    const selected = file.files[0];
+                    if (selected && selected.size > 2 * 1024 * 1024) throw new Error('Select a photograph no larger than 2 MB.');
+                    const photograph = selected ? await new Promise((resolve,reject) => {
+                        const reader = new FileReader();
+                        reader.onload = () => resolve(reader.result.split(',')[1]);
+                        reader.onerror = () => reject(new Error('Could not read the photograph.'));
+                        reader.readAsDataURL(selected);
+                    }) : null;
+                    await request(path, {id,reference:reference.value,photograph});
+                    await viewOrder(order.id);
+                } catch (error) {
+                    feedback.textContent = error.message;
+                    button.disabled = false;
+                }
+            });
+            panel.append(form);
+        }
+        return panel;
+    }
+
     let attempt;
     let deliveryAttempt;
     let cartRevision=0;
@@ -340,8 +444,13 @@ import { stages as manufacturingStages } from '/manufacturing/stages.js';
                 });
                 if (!order.verified_manual_cents) orderPane.append(cancel);
             }
+            if (order.payment_method === 'bank_transfer') {
+                const panel = await paymentEvidence(order);
+                if (panel) orderPane.append(panel);
+            }
             const paid = order.status === 'paid' || order.status === 'fulfilled';
             if (paid) {
+                await showRefundRequests(order);
                 orderPane.append(
                     element('h3', 'Payment documents'),
                     documentButton(order.id, 'Download invoice PDF', 'invoice'),

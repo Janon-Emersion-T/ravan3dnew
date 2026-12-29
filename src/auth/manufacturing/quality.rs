@@ -186,7 +186,7 @@ async fn submit(
     Ok(StatusCode::NO_CONTENT)
 }
 
-fn normalize_photo(bytes: &Bytes) -> Result<Vec<u8>> {
+pub(in crate::auth) fn normalize_photo(bytes: &Bytes) -> Result<Vec<u8>> {
     let format = image::guess_format(bytes).map_err(|_| INVALID_PHOTO)?;
     if !matches!(format, image::ImageFormat::Jpeg | image::ImageFormat::Png) {
         return Err(INVALID_PHOTO);

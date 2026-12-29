@@ -8,6 +8,7 @@ mod delivery;
 mod discovery;
 mod financial_activity;
 mod finish;
+mod finished_stock;
 pub use finish::worker;
 mod commercial_documents;
 mod management;
@@ -307,6 +308,7 @@ async fn logout(State(db): State<PgPool>, h: HeaderMap) -> Result<Response> {
 pub fn routes(db: PgPool) -> Router {
     Router::new()
         .merge(catalog::routes())
+        .merge(finished_stock::routes())
         .merge(catalog_pricing::routes())
         .merge(discovery::routes())
         .merge(variants::routes())

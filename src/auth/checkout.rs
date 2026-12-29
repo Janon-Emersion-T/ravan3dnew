@@ -244,6 +244,7 @@ async fn place(db: &PgPool, user: Uuid, request: Confirmation) -> Result<Uuid> {
         promotions::priced_lines(items, promo.as_ref()),
     )
     .await?;
+    crate::auth::payments::eligibility::require(&mut tx, order, None).await?;
     tx.commit().await?;
     Ok(order)
 }

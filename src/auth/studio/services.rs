@@ -339,6 +339,7 @@ async fn payable_confirm(
         .execute(&mut *tx).await?;
     store_line(&mut tx, order, id, &price, subtotal).await?;
     promotions::record_redemption(&mut tx, user, order, promotion.as_ref()).await?;
+    crate::auth::payments::eligibility::require(&mut tx, order, None).await?;
     if total == 0 {
         orders::set_status(&mut tx, order, "paid", Some(user)).await?;
     }

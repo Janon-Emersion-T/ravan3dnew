@@ -188,6 +188,7 @@ async fn place(db: &PgPool, user: Uuid, id: Uuid, public: bool, input: Confirm) 
         .bind(review.tax_basis_points).bind(&review.instructions).bind(review.hold_hours).execute(&mut *tx).await?;
     store_line(&mut tx, order, &review).await?;
     promotions::record_redemption(&mut tx, user, order, review.promotion.as_ref()).await?;
+    crate::auth::payments::eligibility::require(&mut tx, order, None).await?;
     if review.total_cents == 0 {
         orders::set_status(&mut tx, order, "paid", Some(user)).await?;
     }
@@ -309,6 +310,26 @@ async fn listing(State(db): State<PgPool>, h: HeaderMap) -> Result<Response> {
 
 async fn consume(db: &PgPool, user: Uuid, id: Uuid, by_line: bool) -> Result<files::File> {
     let mut tx = db.begin().await?;
+    let order: Uuid = sqlx::query_scalar(
+        "SELECT o.id FROM commerce_orders o JOIN studio_digital_sales s ON s.order_id=o.id
+         WHERE o.user_id=$2 AND (CASE WHEN $3 THEN s.order_line_id=$1 ELSE s.order_id=$1 END)
+         FOR UPDATE OF o",
+    )
+    .bind(id)
+    .bind(user)
+    .bind(by_line)
+    .fetch_optional(&mut *tx)
+    .await?
+    .ok_or(MISSING)?;
+    if sqlx::query_scalar::<_, bool>(
+        "SELECT EXISTS(SELECT 1 FROM stripe_order_disputes WHERE order_id=$1 AND status NOT IN ('won','warning_closed','prevented'))",
+    )
+    .bind(order)
+    .fetch_one(&mut *tx)
+    .await?
+    {
+        return Err(MISSING);
+    }
     let file: Uuid = sqlx::query_scalar(
         "UPDATE studio_digital_sales s SET downloads=downloads+1
         WHERE (CASE WHEN $3 THEN s.order_line_id=$1 ELSE s.order_id=$1 END)

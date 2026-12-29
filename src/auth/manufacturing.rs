@@ -8,7 +8,7 @@ mod finance;
 mod manual;
 mod portal;
 pub(super) mod pricing;
-mod quality;
+pub(super) mod quality;
 mod quotes;
 mod shipments;
 mod workflow;

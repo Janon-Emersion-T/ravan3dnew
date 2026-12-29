@@ -7,7 +7,12 @@ use chrono::{DateTime, Utc};
 use serde_json::Value;
 use sqlx::{FromRow, Postgres, Transaction};
 
+mod disputes;
+pub(super) mod eligibility;
+mod evidence;
 pub(super) mod manual;
+mod refund_allocation;
+mod refund_requests;
 pub(super) mod refunds;
 mod stripe;
 pub(super) mod subscriptions;
@@ -92,6 +97,7 @@ async fn prepare(db: &PgPool, order: Uuid, owner: Uuid, return_url: &str) -> Res
         return Ok(p);
     }
 
+    eligibility::require(&mut tx, order, Some("stripe")).await?;
     let enabled =
         sqlx::query_scalar::<_, bool>("SELECT stripe_enabled FROM payment_settings FOR SHARE")
             .fetch_one(&mut *tx)
@@ -325,6 +331,24 @@ async fn webhook(State(db): State<PgPool>, h: HeaderMap, body: Bytes) -> Result<
     }
     if matches!(
         event.kind.as_str(),
+        "charge.dispute.created"
+            | "charge.dispute.updated"
+            | "charge.dispute.closed"
+            | "charge.dispute.funds_withdrawn"
+            | "charge.dispute.funds_reinstated"
+    ) {
+        disputes::ingest(
+            &db,
+            &event.id,
+            &event.kind,
+            event.created,
+            event.data.object,
+        )
+        .await?;
+        return Ok(StatusCode::NO_CONTENT);
+    }
+    if matches!(
+        event.kind.as_str(),
         "refund.created" | "refund.updated" | "refund.failed"
     ) {
         if event
@@ -496,8 +520,12 @@ pub(super) fn routes() -> Router<PgPool> {
             "/api/admin/orders/{id}/stripe",
             get(inspect).post(reconcile),
         )
+        .merge(disputes::routes())
+        .merge(eligibility::routes())
+        .merge(evidence::routes())
         .merge(manual::routes())
         .merge(refunds::routes())
+        .merge(refund_requests::routes())
         .merge(tax_ledger::routes())
 }
 

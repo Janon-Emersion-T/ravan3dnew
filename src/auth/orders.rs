@@ -57,6 +57,7 @@ pub(super) async fn order_detail(
             'tax_cents', o.tax_cents, 'total_cents', o.total_cents, 'location', o.location,
             'shipping_cents',o.shipping_cents,'delivery',o.delivery_snapshot,'design_stage',o.design_stage,
             'checkout_tax_evidence',o.checkout_tax_evidence,
+            'stripe_eligible',o.payment_method='stripe' OR commerce_payment_allowed(o.id,'stripe'),
             'shipment',(SELECT to_jsonb(s)-'order_id' FROM commerce_shipments s WHERE s.order_id=o.id),
             'instructions', CASE WHEN o.payment_method='stripe' AND o.delivery_method<>'collection' THEN '' ELSE o.instructions END, 'expires_at', o.expires_at, 'created_at', o.created_at,
             'partner_shipments', (SELECT coalesce(jsonb_agg(jsonb_build_object('quantity',s.quantity,
@@ -98,6 +99,7 @@ pub(super) async fn order_detail(
         owner.is_some()
             && data["status"] == "awaiting_payment"
             && data["verified_manual_cents"] == 0
+            && data["stripe_eligible"] == true
             && data["total_cents"]
                 .as_i64()
                 .is_some_and(|cents| (50..=99_999_999).contains(&cents))
@@ -108,6 +110,9 @@ pub(super) async fn order_detail(
                     .is_some_and(|v| v > chrono::Utc::now() + chrono::Duration::hours(1)))
             && payments::available(db).await?
     );
+    if let Some(fields) = data.as_object_mut() {
+        fields.remove("stripe_eligible");
+    }
     data["refunds"] = payments::refunds::history(db, id, owner.is_none()).await?;
     Ok(Json(data))
 }

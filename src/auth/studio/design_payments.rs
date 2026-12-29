@@ -310,6 +310,7 @@ async fn place(db: &PgPool, user: Uuid, quote: Uuid, input: Confirm) -> Result<U
         VALUES($1,$2,'studio_design',1,$3,false,$4::jsonb)")
         .bind(Uuid::new_v4()).bind(id).bind(terms.subtotal_cents).bind(encode(&line)?).execute(&mut *tx).await?;
     promotions::record_redemption(&mut tx, user, id, terms.promotion.as_ref()).await?;
+    crate::auth::payments::eligibility::require(&mut tx, id, None).await?;
     if terms.total_cents == 0 {
         orders::set_status(&mut tx, id, "paid", Some(user)).await?;
     }

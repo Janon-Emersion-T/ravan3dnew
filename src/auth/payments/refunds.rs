@@ -10,6 +10,8 @@ pub(super) struct Refund {
     pub stripe_refund: Option<String>,
     pub created_at: DateTime<Utc>,
     reason: String,
+    request_id: Option<Uuid>,
+    allocation: Option<Value>,
 }
 
 #[derive(Deserialize)]
@@ -39,6 +41,9 @@ pub(super) struct Input {
     reason: String,
     #[serde(alias = "cash_returned")]
     manual_returned: bool,
+    #[serde(default)]
+    request_id: Option<Uuid>,
+    allocation: Option<refund_allocation::Selection>,
 }
 
 pub(super) async fn prepare_refund(
@@ -51,6 +56,12 @@ pub(super) async fn prepare_refund(
     if input.amount_cents <= 0 || reason.is_empty() || reason.len() > 500 || reason.contains('\0') {
         return Err(bad());
     }
+    let allocation = input
+        .allocation
+        .as_ref()
+        .map(serde_json::to_value)
+        .transpose()
+        .map_err(|_| bad())?;
     let mut tx = db.begin().await?;
     let o = locked_order(&mut tx, order, None).await?;
     if !matches!(o.status.as_str(), "paid" | "fulfilled") {
@@ -65,19 +76,39 @@ pub(super) async fn prepare_refund(
         if existing.order_id != order
             || existing.amount_cents != input.amount_cents
             || existing.reason != reason
+            || existing.request_id != input.request_id
+            || existing.allocation != allocation
         {
             return Err(CONFLICT);
         }
         return Ok(existing);
     }
-    let committed: i64 = sqlx::query_scalar(
-        "SELECT coalesce(sum(amount_cents),0)::bigint FROM commerce_refunds
-        WHERE order_id=$1 AND status NOT IN ('failed','canceled')",
-    )
-    .bind(order)
-    .fetch_one(&mut *tx)
-    .await?;
-    if input.amount_cents > o.total_cents - committed {
+    if sqlx::query_scalar::<_,bool>(
+        "SELECT EXISTS(SELECT 1 FROM stripe_order_disputes WHERE order_id=$1 AND status NOT IN ('won','warning_closed','prevented'))",
+    ).bind(order).fetch_one(&mut *tx).await? {
+        return Err(Error(StatusCode::CONFLICT,"Resolve the Stripe dispute before issuing a refund"));
+    }
+    if input.amount_cents > refundable_balance(&mut tx, order, o.total_cents).await? {
+        return Err(CONFLICT);
+    }
+    if let Some(request) = input.request_id {
+        let approved: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM commerce_refund_requests r
+             JOIN commerce_refund_request_decisions d ON d.request_id=r.id
+             WHERE r.id=$1 AND r.order_id=$2 AND d.approved_cents=$3
+               AND NOT EXISTS (SELECT 1 FROM commerce_refunds f WHERE f.request_id=r.id))",
+        )
+        .bind(request)
+        .bind(order)
+        .bind(input.amount_cents)
+        .fetch_one(&mut *tx)
+        .await?;
+        if !approved {
+            return Err(CONFLICT);
+        }
+    }
+    let scoped = refund_allocation::price(&mut tx, order, &o, input.allocation.as_ref()).await?;
+    if scoped.is_some_and(|(gross, _)| gross != input.amount_cents) {
         return Err(CONFLICT);
     }
     let status = if matches!(
@@ -95,11 +126,13 @@ pub(super) async fn prepare_refund(
         "initiating"
     };
     studio::design_payments::check_deposit_refund(&mut tx, order, input.amount_cents).await?;
-    studio::digital_sales::hold_for_refund(&mut tx, order, input.amount_cents).await?;
+    if scoped.is_none() {
+        studio::digital_sales::hold_for_refund(&mut tx, order, input.amount_cents).await?;
+    }
     studio::credit_sales::hold_for_refund(&mut tx, order, input.amount_cents).await?;
     let record = sqlx::query_as(
-        "INSERT INTO commerce_refunds(id,order_id,actor,amount_cents,reason,method,status)
-        VALUES($1,$2,$3,$4,$5,$6,$7) RETURNING *",
+        "INSERT INTO commerce_refunds(id,order_id,actor,amount_cents,reason,method,status,request_id,allocation,allocated_tax_cents)
+        VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) RETURNING *",
     )
     .bind(input.key)
     .bind(order)
@@ -108,6 +141,9 @@ pub(super) async fn prepare_refund(
     .bind(reason)
     .bind(o.payment_method)
     .bind(status)
+    .bind(input.request_id)
+    .bind(allocation)
+    .bind(scoped.map(|(_,tax)|tax))
     .fetch_one(&mut *tx)
     .await?;
     if status == "succeeded" {
@@ -127,6 +163,21 @@ pub(super) async fn prepare_refund(
         .bind(actor).bind(order).bind(input.key).bind(input.amount_cents).bind(status).execute(&mut *tx).await?;
     tx.commit().await?;
     Ok(record)
+}
+
+pub(super) async fn refundable_balance(
+    tx: &mut Transaction<'_, Postgres>,
+    order: Uuid,
+    total: i64,
+) -> Result<i64> {
+    let committed: i64 = sqlx::query_scalar(
+        "SELECT coalesce(sum(amount_cents),0)::bigint FROM commerce_refunds
+         WHERE order_id=$1 AND status NOT IN ('failed','canceled')",
+    )
+    .bind(order)
+    .fetch_one(&mut **tx)
+    .await?;
+    Ok(total - committed)
 }
 
 async fn intent(db: &PgPool, order: Uuid) -> Result<String> {
@@ -194,7 +245,9 @@ pub(super) async fn apply_refund(
     if !matches!(record.status.as_str(), "succeeded" | "failed" | "canceled") {
         if matches!(remote.status.as_str(), "failed" | "canceled") {
             studio::credit_sales::release_refund_hold(&mut tx, order).await?;
-            studio::digital_sales::release_refund_hold(&mut tx, order).await?;
+            if record.allocation.is_none() {
+                studio::digital_sales::release_refund_hold(&mut tx, order).await?;
+            }
         }
         sqlx::query(
             "UPDATE commerce_refunds SET stripe_refund=$2,status=$3,updated_at=now() WHERE id=$1",
@@ -312,7 +365,7 @@ async fn reconcile(
 
 pub(crate) async fn history(db: &PgPool, order: Uuid, staff: bool) -> Result<Value> {
     let rows:String=sqlx::query_scalar("SELECT coalesce(jsonb_agg(to_jsonb(r) ORDER BY r.created_at DESC),'[]')::text
-        FROM (SELECT id,amount_cents,method,status,created_at,CASE WHEN $2 THEN stripe_refund END AS stripe_refund
+        FROM (SELECT id,amount_cents,method,status,created_at,allocation,allocated_tax_cents,CASE WHEN $2 THEN stripe_refund END AS stripe_refund
               FROM commerce_refunds WHERE order_id=$1
               ORDER BY created_at DESC LIMIT 100) r").bind(order).bind(staff).fetch_one(db).await?;
     serde_json::from_str(&rows).map_err(|_| bad())

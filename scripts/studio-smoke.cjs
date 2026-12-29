@@ -1675,6 +1675,23 @@ async function stripeWebhookSmoke(customer, stranger, staff, order) {
     assert.equal((await call(target,{cookie:customer.cookie})).result.status,'paid');
     const recorded = await call('/api/admin/orders/' + order + '/stripe',{cookie:staff.cookie});
     assert.equal(recorded.result.events.length,1);
+    const dispute={id:'du_'+payable.replaceAll('-',''),payment_intent:event.data.object.payment_intent,
+        currency:'cad',amount,reason:'general',livemode:false,status:'needs_response',evidence_details:{due_by:expire}};
+    const disputeEvent={id:event.id+'_dispute',type:'charge.dispute.created',livemode:false,created:expire-120,
+        data:{object:dispute}};
+    await deliver(disputeEvent,'invalid-fixture-signature',400);
+    await deliver(disputeEvent,secret,204);
+    await deliver(disputeEvent,secret,204);
+    const disputePath='/api/admin/orders/'+order+'/stripe/disputes';
+    await call(disputePath,{cookie:customer.cookie,status:401});
+    assert.equal((await call(disputePath,{cookie:staff.cookie})).result[0].status,'needs_response');
+    assert.equal(sql("SELECT count(*) FROM commerce_fulfillment_holds WHERE order_id='"+order+"'"),'1');
+    await deliver({...disputeEvent,id:event.id+'_resolved',type:'charge.dispute.closed',created:expire-60,
+        data:{object:{...dispute,status:'won'}}},secret,204);
+    await deliver({...disputeEvent,id:event.id+'_stale',created:expire-90},secret,204);
+    assert.equal((await call(disputePath,{cookie:staff.cookie})).result[0].status,'won');
+    assert.equal(sql("SELECT count(*) FROM commerce_fulfillment_holds WHERE order_id='"+order+"'"),'0');
+
 }
 
 async function canadianDelivery(customer,stranger,staff,product) {
@@ -1703,6 +1720,16 @@ async function canadianDelivery(customer,stranger,staff,product) {
     assert.equal(review.quote.shipping_cents,923);
     assert.equal(review.quote.tax_cents,419);
     const body={key:randomUUID(),shipping:id,quote_version:review.quote_version};
+    const restrictions='/api/admin/commerce/payment-restrictions';
+    const rule={id:randomUUID(),method:'bank_transfer',delivery_method:'shipping',
+        customer_id:customer.id,min_cents:review.quote.total_cents,max_cents:review.quote.total_cents,
+        includes_digital:false,reason:'Fixture restriction'};
+    await call(restrictions,{cookie,method:'POST',body:rule,status:401});
+    await call(restrictions,{cookie:admin,method:'POST',body:rule,status:204});
+    await call('/api/checkout/delivery/quote',{cookie,method:'POST',body,status:409});
+    assert.equal((await call('/api/cart',{cookie})).result.items.length,1);
+    assert.ok((await call(restrictions,{cookie:admin})).result.some(row=>row.id===rule.id));
+    await call(restrictions+'/'+rule.id,{cookie:admin,method:'DELETE',status:204});
     const {result:{id:order}}=await call('/api/checkout/delivery/quote',{cookie,method:'POST',body});
     const retry=await call('/api/checkout/delivery/quote',{cookie,method:'POST',body});
     assert.equal(retry.result.id,order);
@@ -1711,6 +1738,19 @@ async function canadianDelivery(customer,stranger,staff,product) {
     const path='/api/admin/orders/'+order;
     const shipment={carrier:'Fixture carrier',tracking_number:'LOCAL-ORDER',tracking_url:'https://example.test/track/LOCAL-ORDER'};
     await call(path+'/shipment',{cookie:admin,method:'POST',body:shipment,status:409});
+    const evidence='/api/orders/'+order+'/payment-evidence';
+    const claim={id:randomUUID(),reference:'Customer fixture',photograph:logoPng};
+    await call(evidence,{cookie:stranger.cookie,method:'POST',body:claim,status:404});
+    await call(evidence,{cookie,method:'POST',body:claim,status:204});
+    await call(evidence,{cookie,method:'POST',body:claim,status:204});
+    await call(evidence,{cookie,method:'POST',body:{...claim,reference:'Changed'},status:409});
+    assert.equal((await call(path+'/payment-evidence',{cookie:admin})).result.length,1);
+    await call(evidence+'/'+claim.id,{cookie:stranger.cookie,status:404});
+    const proof=await fetch(new URL(evidence+'/'+claim.id,app),{headers:{Cookie:cookie}});
+    assert.equal(proof.status,200);
+    assert.equal(proof.headers.get('cache-control'),'private, no-store');
+    assert.equal(proof.headers.get('content-type'),'image/jpeg');
+    assert.equal((await call('/api/orders/'+order,{cookie})).result.verified_manual_cents,0);
     const receipts=path+'/manual-receipts';
     const receipt=(entry,who=admin,status=204)=>call(receipts,{cookie:who,method:'POST',body:entry,status});
     const first={id:randomUUID(),amount_cents:1000,reference:'Fixture '+randomUUID()};
@@ -1747,7 +1787,23 @@ async function canadianDelivery(customer,stranger,staff,product) {
     assert.equal(delivered.result.status,'fulfilled');
     assert.equal(delivered.result.shipment.status,'delivered');
     assert.equal(delivered.result.delivery.shipping_address.line1,'1 Test Street');
-    console.log('Canadian delivery smoke passed for tax, address privacy, bank transfer and shipment tracking.');
+    const customerRequests='/api/orders/'+order+'/refund-requests';
+    const staffRequests=path+'/refund-requests';
+    const refundRequest={id:randomUUID(),amount_cents:100,reason:'Fixture refund request'};
+    await call(customerRequests,{cookie:stranger.cookie,method:'POST',body:refundRequest,status:404});
+    await call(customerRequests,{cookie,method:'POST',body:refundRequest,status:204});
+    await call(customerRequests,{cookie,method:'POST',body:refundRequest,status:204});
+    const decision={approved_cents:80,note:'Fixture approved partial amount'};
+    const execution={key:randomUUID(),request_id:refundRequest.id,amount_cents:80,reason:decision.note,manual_returned:true};
+    await call(path+'/refunds',{cookie:admin,method:'POST',body:execution,status:409});
+    await call(staffRequests+'/'+refundRequest.id,{cookie,method:'POST',body:decision,status:401});
+    await call(staffRequests+'/'+refundRequest.id,{cookie:admin,method:'POST',body:decision,status:204});
+    assert.equal((await call(customerRequests,{cookie})).result[0].refund_status,null);
+    await call(path+'/refunds',{cookie:admin,method:'POST',body:{...execution,amount_cents:81},status:409});
+    await call(path+'/refunds',{cookie:admin,method:'POST',body:execution,status:204});
+    await call(path+'/refunds',{cookie:admin,method:'POST',body:{...execution,key:randomUUID()},status:409});
+    assert.equal((await call(customerRequests,{cookie})).result[0].refund_status,'succeeded');
+    console.log('Canadian delivery smoke passed for eligibility, private evidence, settlement, shipment and refund review.');
     return id;
 }
 
@@ -2022,6 +2078,22 @@ async function studioServiceSales(customer,stranger,staff,request,project,versio
     assert.equal(sql("SELECT activated_at FROM studio_digital_sales WHERE order_line_id='"+line+"'"),activation);
     await call(mixedDownload,{cookie:stranger.cookie,method:'POST',status:404});
     await call(mixedDownload,{cookie:mixed.cookie,method:'POST'});
+    const physical=combinedOrder.items.find(row=>row.origin==='catalog_product');
+    const physicalTax=physical.checkout_tax_evidence.reduce((sum,row)=>sum+row.amount_cents,0);
+    const refundPath='/api/admin/orders/'+mixedOrder+'/refunds';
+    const refundLine={key:randomUUID(),allocation:{kind:'line',line_id:physical.id,quantity:1},
+        amount_cents:physical.unit_cents+physicalTax,reason:'Fixture line return',manual_returned:true};
+    await call(refundPath,{cookie:admin,method:'POST',body:{...refundLine,amount_cents:refundLine.amount_cents+1},status:409});
+    await call(refundPath,{cookie:admin,method:'POST',body:refundLine,status:204});
+    await call(refundPath,{cookie:admin,method:'POST',body:refundLine,status:204});
+    await call(refundPath,{cookie:admin,method:'POST',body:{...refundLine,key:randomUUID()},status:409});
+    const shippingTax=combinedOrder.checkout_tax_evidence.shipping_tax_cents;
+    const refundShipping={key:randomUUID(),allocation:{kind:'shipping'},amount_cents:combinedOrder.shipping_cents+shippingTax,
+        reason:'Fixture shipping refund',manual_returned:true};
+    await call(refundPath,{cookie:admin,method:'POST',body:refundShipping,status:204});
+    await call(refundPath,{cookie:admin,method:'POST',body:{...refundShipping,key:randomUUID()},status:409});
+    assert.equal(sql("SELECT sum(tax_cents) FROM commerce_order_refund_tax WHERE order_id='"+mixedOrder+"'"),String(physicalTax+shippingTax));
+    assert.equal(sql("SELECT revoked_at IS NULL FROM studio_digital_sales WHERE order_line_id='"+line+"'"),'t');
     const collectionId=randomUUID();
     await call('/api/catalog/customization/'+product+'/requests/'+collectionId,{cookie:mixed.cookie,method:'POST',status:204,body:{scale_percent:100,quantity:1}});
     await call('/api/admin/customization/requests/'+mixed.id+'/'+collectionId,{cookie:admin,method:'POST',status:204,body:{quoted_cents:3555,note:'Combined pickup fixture',validity_days:14}});
@@ -3340,6 +3412,35 @@ async function main() {
         assert.equal(savedLimits.reason,undefined);
         console.log('Studio customer service limits smoke passed for distinct zero quotas and staff-only configuration.');
     }
+    const adjustmentProduct=randomUUID();
+    sql("INSERT INTO catalog_products(id,category_id,name,slug,description,sku,price_cents,stock,made_to_order,published,material,color,height_mm,width_mm,depth_mm,weight_g) VALUES('"
+        +adjustmentProduct+"','"+category+"','Finished stock audit','"+adjustmentProduct+"','','"+adjustmentProduct+"',1200,1,false,true,'PLA','Blue',120,50,80,100)");
+    const exceptions='/api/admin/catalog/products/'+adjustmentProduct+'/stock-exceptions';
+    const movement=(entry,who=admin,status=204)=>call(exceptions,{cookie:who,method:'POST',body:entry,status});
+    const damage={id:randomUUID(),kind:'damage',quantity:-1,reason:'Fixture damaged available unit'};
+    await movement(damage,cookie,401);
+    await movement(damage);
+    await movement(damage);
+    await movement({...damage,id:randomUUID()},admin,409);
+    await movement({id:randomUUID(),kind:'adjustment',quantity:2,reason:'Fixture counted stock'});
+    await call('/api/cart/items/'+adjustmentProduct,{cookie,method:'PUT',body:{quantity:1},status:204});
+    const stockCheckout='/api/checkout/collection';
+    const stockQuote=(await call(stockCheckout,{cookie})).result;
+    const stockOrder=(await call(stockCheckout,{cookie,method:'POST',body:{key:randomUUID(),offer_version:stockQuote.offer_version,
+        total_cents:stockQuote.total_cents,revision:stockQuote.revision}})).result.id;
+    const stockOrderPath='/api/admin/orders/'+stockOrder;
+    const sold=(await call('/api/orders/'+stockOrder,{cookie})).result.items.find(item=>item.product_id===adjustmentProduct);
+    const restock={id:randomUUID(),kind:'return_restock',quantity:1,order_line_id:sold.id,reason:'Fixture inspected return'};
+    await movement(restock,admin,404);
+    await call(stockOrderPath,{cookie:admin,method:'POST',body:'confirm_payment',status:204});
+    await call(stockOrderPath,{cookie:admin,method:'POST',body:'fulfill',status:204});
+    await movement(restock);
+    await movement({...restock,id:randomUUID(),kind:'return_damaged'},admin,409);
+    const stockLedger=(await call(exceptions,{cookie:admin})).result;
+    assert.equal(stockLedger.length,3);
+    assert.equal(stockLedger[0].after_stock-stockLedger[0].before_stock,1);
+    assert.equal(sql("SELECT stock FROM catalog_products WHERE id='"+adjustmentProduct+"'"),'2');
+    console.log('Finished stock exceptions passed for authorization, replay, damage, fulfilled returns and unit caps.');
     console.log('Studio HTTP smoke passed with local fixtures. Project ' + created.id);
 }
 main().catch(error => { console.error(error.stack); process.exitCode = 1; });

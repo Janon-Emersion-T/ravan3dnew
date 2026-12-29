@@ -456,6 +456,7 @@ async fn confirm(
         )
         .execute(&mut *tx)
         .await?;
+    crate::auth::payments::eligibility::require(&mut tx, order, None).await?;
     if draft.total == 0 {
         orders::set_status(&mut tx, order, "paid", Some(user)).await?;
     }

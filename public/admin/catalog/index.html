@@ -47,6 +47,23 @@
   </form>
   <script src="/admin/catalog/pricing.js" defer></script>
 </section>
+<section id="stock-exceptions" hidden>
+  <h2>Finished-stock exceptions</h2>
+  <p id="stock-exception-status" role="status"></p>
+  <form id="stock-exception-form">
+    <label>Stock item <select name="variant_id"></select></label>
+    <label>Movement <select name="kind">
+      <option value="adjustment">Adjustment</option><option value="damage">Remove damaged stock</option>
+      <option value="return_restock">Return to stock</option><option value="return_damaged">Returned damaged</option>
+    </select></label>
+    <label>Quantity <input name="quantity" type="number" step="1" required></label>
+    <label>Fulfilled order line ID (returns only) <input name="order_line_id"></label>
+    <label>Inspection or adjustment reason <textarea name="reason" required maxlength="500"></textarea></label>
+    <button>Record stock exception</button>
+  </form>
+  <ul id="stock-exception-history"></ul>
+</section>
+<script src="/admin/catalog/finished-stock.js" defer></script>
 <section id="variant-section" hidden>
   <h2>Variants for <span id="variant-product"></span></h2>
   <p>Leave overrides blank to inherit the product values.</p>

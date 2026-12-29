@@ -71,3 +71,9 @@ The policy takes precedence over fixed sale prices. A variant with its own polic
 Staff with commerce.digital.publish can publish an approved version with an enabled digital policy, a licensed GLB and license terms. Confirm distribution rights and provide a public title and description. The catalog at /shop/digital/ supports search and license filters. It uses a separate public listing ID. Replacing the deliverable, disabling the policy or withdrawing approval removes the listing. Recheck rights before publishing again.
 
 Buyers review the license, billing address, taxes and any promotions through the existing Studio digital checkout. A paid entitlement retains its original file, license, expiration and download limit after withdrawal. Access remains scoped to the purchaser.
+
+## Finished-stock exceptions
+
+Migration 0097 adds an append-only exception ledger. In Product Management, select a product to record a base-product or variant movement. With `inventory.adjust`, record a signed stock adjustment, remove damaged available units with a negative quantity, or inspect a return against its fulfilled order-line ID. Resalable returns increase available stock. Damaged returns consume return eligibility without adding available units. The original fulfilled quantity limits total returns across all inspections.
+
+Keep settlement and merchandise inspection separate. A refund never adds items to available stock. Record a returned unit only after inspection. Exception history includes the actor, reason, timestamp, and before and after counts. Existing checkout still controls reservation and cancellation release.

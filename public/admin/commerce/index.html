@@ -42,6 +42,28 @@
       </section>
       <section>
         <h2>Stripe test checkout</h2>
+        <details id="payment-restrictions">
+            <summary>Payment method restrictions</summary>
+            <p id="payment-restriction-status" role="status"></p>
+            <ul id="payment-restriction-list"></ul>
+            <form id="payment-restriction-form" hidden>
+                <label>Method
+                    <select name="method"><option value="bank_transfer">Bank transfer</option><option value="cash_on_collection">Cash on collection</option><option value="stripe">Stripe</option></select>
+                </label>
+                <label>Fulfillment
+                    <select name="delivery_method"><option value="">Any</option><option value="collection">Collection</option><option value="shipping">Delivery</option><option value="studio_design">Design</option><option value="studio_digital">Digital</option><option value="studio_credits">Credit package</option></select>
+                </label>
+                <label>Order-line origin (optional) <input name="line_origin" maxlength="80"></label>
+                <label>Category ID (optional) <input name="category_id"></label>
+                <label>Customer ID (optional) <input name="customer_id"></label>
+                <label>Membership tier ID (optional) <input name="tier_id"></label>
+                <label>Minimum order total in CAD cents <input name="min_cents" type="number" min="0"></label>
+                <label>Maximum order total in CAD cents <input name="max_cents" type="number" min="0"></label>
+                <label>Digital items <select name="includes_digital"><option value="">Any</option><option value="true">Present</option><option value="false">Absent</option></select></label>
+                <label>Reason <input name="reason" maxlength="500" required></label>
+                <button>Add restriction</button>
+            </form>
+        </details>
         <p id="stripe-status" role="status"></p>
         <form id="stripe-settings" hidden>
           <label><input name="enabled" type="checkbox"> Enable Stripe test checkout for collection orders</label>

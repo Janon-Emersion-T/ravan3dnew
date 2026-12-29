@@ -139,6 +139,7 @@ async fn place(db: &PgPool, user: Uuid, id: Uuid, request: Confirm) -> Result<Uu
         .bind(policy.instructions).bind(policy.hold_hours).execute(&mut *tx).await?;
     store_lines(&mut tx, order, id, &quote, subtotal).await?;
     promotions::record_redemption(&mut tx, user, order, promotion.as_ref()).await?;
+    crate::auth::payments::eligibility::require(&mut tx, order, None).await?;
     if total == 0 {
         orders::set_status(&mut tx, order, "paid", Some(user)).await?;
     }

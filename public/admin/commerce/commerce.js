@@ -95,6 +95,24 @@ async function showOrder(id) {
             items,
         );
         showManualReceipts(order,detail);
+        if (order.payment_method === 'bank_transfer' && order.can_verify_payment) {
+            const path = '/orders/' + order.id + '/payment-evidence';
+            const evidence = await api(path);
+            if (evidence.length) {
+                const panel = element('section');
+                panel.append(element('h4','Customer-submitted bank transfer evidence'));
+                for (const entry of evidence) {
+                    const row = element('p',entry.reference);
+                    if (entry.has_photograph) {
+                        const link = element('a','Download photograph');
+                        link.href = '/api/admin' + path + '/' + entry.id;
+                        row.append(' ? ',link);
+                    }
+                    panel.append(row);
+                }
+                detail.append(panel);
+            }
+        }
         const actions = order.status === 'awaiting_payment'
             ? (order.payment_method === 'stripe' ? [] :
                 (order.verified_manual_cents ? [] : [['cancel','Cancel order']]))
@@ -116,9 +134,20 @@ async function showOrder(id) {
         }
         detail.hidden = false;
         if (order.delivery) showShipment(order,detail);
-        if (order.payment_method === 'stripe' && order.can_reconcile) await showStripe(id, detail);
+        if (order.payment_method === 'stripe' && order.can_reconcile) {
+            await showStripe(id, detail);
+            const disputes = await api('/orders/' + id + '/stripe/disputes');
+            if (disputes.length) detail.append(element('h4','Stripe disputes'));
+            for (const dispute of disputes) {
+                detail.append(element('p',[dispute.dispute_id,money(dispute.amount_cents),
+                    dispute.status.replaceAll('_',' '),dispute.reason,
+                    dispute.evidence_due_at ? 'Evidence due ' + new Date(dispute.evidence_due_at).toLocaleString() : null]
+                    .filter(Boolean).join(' ? ')));
+            }
+        }
         if (order.delivery?.stripe_tax_calculation && order.can_reconcile) await showStripeTax(id,detail);
         showRefunds(order, detail);
+        if (order.can_refund) await showRefundRequests(order, detail);
     } catch (error) {
         $('orders-status').textContent = error.message;
     }
@@ -254,6 +283,57 @@ function showShipment(order,detail){
     }
 }
 
+async function showRefundRequests(order, detail) {
+    const path = '/orders/' + order.id + '/refund-requests';
+    const requests = await api(path);
+    if (!requests.length) return;
+    const panel = element('section');
+    panel.append(element('h4','Customer refund requests'));
+    function action(label, run) {
+        const button = element('button',label);
+        button.addEventListener('click',async () => {
+            button.disabled = true;
+            try {
+                if (await run()) await showOrder(order.id);
+            } catch (error) {
+                $('orders-status').textContent = error.message;
+            } finally {
+                button.disabled = false;
+            }
+        });
+        return button;
+    }
+    for (const entry of requests) {
+        panel.append(element('p',money(entry.requested_cents) + ' ? ' + entry.reason));
+        if (!entry.decided_at) {
+            for (const approve of [true,false]) {
+                panel.append(action(approve?'Approve request':'Decline request',async () => {
+                    const note = window.prompt('Decision note visible to the customer');
+                    if (!note?.trim()) return false;
+                    const amount = approve ? window.prompt('Approved amount in CAD cents',entry.requested_cents) : null;
+                    if (approve && (!amount || !/^[0-9]+$/.test(amount))) return false;
+                    await api(path + '/' + entry.id,{approved_cents:approve?Number(amount):null,note});
+                    return true;
+                }));
+            }
+        } else {
+            panel.append(element('p',entry.approved_cents ?
+                'Approved ' + money(entry.approved_cents) + (entry.refund_status?' ? '+entry.refund_status:'') : 'Declined'));
+            if (!entry.approved_cents || entry.refund_status) continue;
+            const manual = order.payment_method !== 'stripe';
+            panel.append(action(manual?'Record returned payment':'Issue approved Stripe test refund',async () => {
+                const prompt = manual ? 'Confirm ' + money(entry.approved_cents) + ' was already returned' :
+                    'Issue approved Stripe test refund of ' + money(entry.approved_cents);
+                if (!window.confirm(prompt + '?')) return false;
+                await api('/orders/' + order.id + '/refunds',{key:entry.id,request_id:entry.id,
+                    amount_cents:entry.approved_cents,reason:entry.note,manual_returned:manual});
+                return true;
+            }));
+        }
+    }
+    detail.append(panel);
+}
+
 function showRefunds(order, detail) {
     const section = element('section');
     const refunds = order.refunds ?? [];
@@ -299,6 +379,64 @@ function showRefunds(order, detail) {
     const reason = element('input');
     Object.assign(reason, {required:true, maxLength:500});
     reasonLabel.append(reason);
+    const active = refunds.filter(row => !['failed','canceled'].includes(row.status));
+    const hasScoped = active.some(row => row.allocation);
+    const canAllocate = !active.some(row => !row.allocation) &&
+        !active.some(row => row.allocation && row.status !== 'succeeded') && !order.delivery?.stripe_tax_calculation;
+    const options = new Map();
+    const scope = element('select');
+    if (!hasScoped) scope.append(new Option('Order amount',''));
+    const count = element('input');
+    Object.assign(count,{type:'number',min:1,step:1,value:1});
+    const countLabel = element('label','Units ');
+    countLabel.hidden = true;
+    countLabel.append(count);
+    const scopedPrice = () => {
+        const choice = options.get(scope.value);
+        countLabel.hidden = !choice?.line;
+        count.disabled = !choice?.line;
+        if (!choice) {
+            amount.readOnly = ['studio_credits','studio_digital'].includes(order.delivery_method) || order.design_stage==='deposit';
+            return null;
+        }
+        amount.readOnly = true;
+        if (!choice.line) {
+            amount.value = ((order.shipping_cents+choice.tax)/100).toFixed(2);
+            return {kind:'shipping'};
+        }
+        count.max = choice.line.quantity-choice.used;
+        if (!count.checkValidity()) return null;
+        const units = Number(count.value);
+        const portion = n => Number(BigInt(choice.tax)*BigInt(n)/BigInt(choice.line.quantity));
+        amount.value = ((units*choice.line.unit_cents+portion(choice.used+units)-portion(choice.used))/100).toFixed(2);
+        return {kind:'line',line_id:choice.line.id,quantity:units};
+    };
+    if (canAllocate) {
+        for (const line of order.items) {
+            if (!['catalog_product','catalog_customized','studio_model'].includes(line.origin)) continue;
+            const used = active.filter(row => row.allocation?.line_id===line.id)
+                .reduce((sum,row) => sum+row.allocation.quantity,0);
+            const components = line.checkout_tax_evidence;
+            const tax = order.tax_cents===0 ? 0 : components?.reduce((sum,value)=>sum+value.amount_cents,0);
+            if (used>=line.quantity || tax==null || !line.unit_cents) continue;
+            options.set(line.id,{line,used,tax});
+            scope.append(new Option(line.specification.name ?? line.origin,line.id));
+        }
+        const freightTax = order.tax_cents===0 ? 0 : order.checkout_tax_evidence?.shipping_tax_cents;
+        if (order.shipping_cents>0 && freightTax!=null && !active.some(row=>row.allocation?.kind==='shipping')) {
+            options.set('shipping',{tax:freightTax});
+            scope.append(new Option('Shipping charge','shipping'));
+        }
+    }
+    if (!scope.options.length) return;
+    if (options.size) {
+        const label = element('label','Refund scope ');
+        label.append(scope);
+        form.append(label,countLabel);
+        scope.addEventListener('change', () => { count.value=1; scopedPrice(); });
+        count.addEventListener('input',scopedPrice);
+        scopedPrice();
+    }
     form.append(amountLabel, reasonLabel);
     const manual = order.payment_method !== 'stripe';
     const confirmed = element('input');
@@ -320,6 +458,7 @@ function showRefunds(order, detail) {
             await api('/orders/' + order.id + '/refunds', {
                 key, amount_cents:Math.round(Number(amount.value)*100), reason:reason.value.trim(),
                 manual_returned:manual && confirmed.checked,
+                allocation:scopedPrice(),
             });
             await showOrder(order.id);
         } catch (error) {
@@ -454,3 +593,57 @@ $('stripe-connection').addEventListener('click', async event => {
 loadPolicy();
 loadOrders(1);
 stripeSettings();
+
+
+const restrictionsPath = '/commerce/payment-restrictions';
+const restrictionPanel = $('payment-restrictions');
+const restrictionForm = $('payment-restriction-form');
+const restrictionStatus = $('payment-restriction-status');
+
+async function loadPaymentRestrictions() {
+    const rules = await api(restrictionsPath);
+    $('payment-restriction-list').replaceChildren(...rules.map(rule => {
+        const conditions = Object.entries(rule)
+            .filter(([key,value]) => !['id','method','reason'].includes(key) && value !== null)
+            .map(([key,value]) => key.replaceAll('_',' ') + ' ' + value);
+        const row = element('li',[rule.method.replaceAll('_',' '), ...conditions, rule.reason].join(' ? '));
+        const remove = element('button','Remove');
+        remove.type = 'button';
+        remove.addEventListener('click',async () => {
+            remove.disabled = true;
+            try {
+                const response = await fetch('/api/admin' + restrictionsPath + '/' + rule.id,{method:'DELETE'});
+                if (!response.ok) throw new Error('Could not remove restriction.');
+                await loadPaymentRestrictions();
+            } catch (error) {
+                restrictionStatus.textContent = error.message;
+                remove.disabled = false;
+            }
+        });
+        row.append(' ',remove);
+        return row;
+    }));
+    restrictionForm.hidden = false;
+}
+restrictionPanel.addEventListener('toggle', () => {
+    if (restrictionPanel.open) loadPaymentRestrictions().catch(error => { restrictionStatus.textContent = error.message; });
+});
+restrictionForm.addEventListener('submit',async event => {
+    event.preventDefault();
+    const values = Object.fromEntries(new FormData(restrictionForm));
+    for (const key of Object.keys(values)) if (values[key] === '') values[key] = null;
+    for (const key of ['min_cents','max_cents']) if (values[key] !== null) values[key] = Number(values[key]);
+    if (values.includes_digital !== null) values.includes_digital = values.includes_digital === 'true';
+    const submit = restrictionForm.querySelector('button');
+    submit.disabled = true;
+    try {
+        await api(restrictionsPath,{id:crypto.randomUUID(),...values});
+        restrictionForm.reset();
+        restrictionStatus.textContent = 'Restriction saved.';
+        await loadPaymentRestrictions();
+    } catch (error) {
+        restrictionStatus.textContent = error.message;
+    } finally {
+        submit.disabled = false;
+    }
+});

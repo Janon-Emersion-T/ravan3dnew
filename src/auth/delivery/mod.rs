@@ -479,6 +479,7 @@ async fn place(db: &PgPool, user: Uuid, request: Confirmation) -> Result<Uuid> {
         .bind(quote.shipping_cents).bind(snapshot).bind(quote.revision).bind(policy.transfer_instructions).bind(policy.hold_hours).bind(custom).bind(studio)
         .execute(&mut *tx).await?;
     lines.store(&mut tx, user, order, &quote).await?;
+    crate::auth::payments::eligibility::require(&mut tx, order, None).await?;
     if (custom.is_some() || studio.is_some()) && quote.total_cents == 0 {
         orders::set_status(&mut tx, order, "paid", Some(user)).await?;
     }

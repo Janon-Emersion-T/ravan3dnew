@@ -153,3 +153,17 @@ Digital and credit prices may include a membership discount. Design quotes freez
 ### Verified manual receipts
 
 Staff with order management and payment-confirmation permissions can record a cash collection or bank transfer receipt using the verified amount in CAD cents and a unique reference per method. The order stays awaiting payment until verified receipts cover its total. While a partial balance exists, the order retains its stock reservation, and cancellation and switching to Stripe are blocked. Staff can reverse an unresolved receipt with a reason. The reversal preserves the original receipt. Fully settled orders use the refund workflow. Customers see verified amounts and the balance on their own order.
+
+### Eligibility and customer evidence
+
+In Commerce, staff with payment-configuration permission can add or remove a payment method restriction. The selected filters all have to match for the rule to apply. A rule with no filters applies to every paid order using that method. New checkouts use the existing default method and reject the transaction if it is restricted. Stripe availability is also checked before switching an order online. Existing manual settlements remain available for orders already placed. Rules are audited.
+
+Customers can submit a bank transfer reference and an optional JPEG or PNG photograph from an awaiting bank transfer order. The photograph is limited to 2 MB, normalized on the server, and available only to the order owner and authorized payment-confirmation staff. Submission has no effect on the verified balance. Staff record a receipt separately after verifying actual funds.
+
+### Refund requests, allocations, and disputes
+
+An order owner can request a refund against the outstanding refundable amount. Staff with refund permission can approve an exact amount or decline with a customer-visible decision note. Approval alone does not create a refund. Use the approved request's action to record a confirmed manual return or issue the existing Stripe test refund. Each approved request links to at most one refund.
+
+Order refunds can allocate to a physical line quantity or the entire original shipping charge when the order has exact local checkout tax evidence or zero tax. For repeated line refunds the tax allocation uses the cumulative units refunded so the final unit receives any remaining cent. Orders with prior unallocated refunds or Stripe Tax reversal jobs cannot use allocation until the applicable tax and previous refund evidence can be attributed. Settlement for a physical or shipping adjustment preserves unrelated digital entitlements.
+
+Signed Stripe order-dispute events record the status, disputed CAD amount, reason, and evidence deadline. Open or lost disputes hold fulfillment and digital downloads, and block new refunds. A won dispute or closed inquiry removes the dispute hold. The Commerce Stripe view displays the current status for reconciliation staff. Submit evidence through the Stripe Dashboard. Subscription invoice disputes and external test-account verification remain open. [Stripe dispute object](https://docs.stripe.com/api/disputes/object) · [Stripe event types](https://docs.stripe.com/api/events/types)
