@@ -178,14 +178,14 @@ async fn decide(
         return Err(bad());
     }
     let mut tx = db.begin().await?;
-    let request:Option<Uuid>=sqlx::query_scalar(
-        "SELECT r.id FROM studio_service_requests r JOIN studio_quotes q ON q.request_id=r.id
+    let request:Option<(Uuid,Uuid,String)>=sqlx::query_as(
+        "SELECT r.id,p.id,r.kind FROM studio_service_requests r JOIN studio_quotes q ON q.request_id=r.id
          JOIN studio_projects p ON p.id=r.project_id
          WHERE q.id=$1 AND p.user_id=$2 AND p.state<>'deleted' AND r.state='quoted' AND q.extra_revision_units IS NULL AND q.expires_at>now()
          AND q.id=(SELECT q2.id FROM studio_quotes q2 WHERE q2.request_id=r.id AND q2.extra_revision_units IS NULL ORDER BY q2.created_at DESC LIMIT 1)
          FOR UPDATE OF r",
     ).bind(id).bind(user).fetch_optional(&mut *tx).await?;
-    let request = request.ok_or(CHANGED)?;
+    let (request, project, kind) = request.ok_or(CHANGED)?;
     sqlx::query("INSERT INTO studio_quote_decisions(quote_id,decision) VALUES($1,$2)")
         .bind(id)
         .bind(&input.decision)
@@ -193,9 +193,13 @@ async fn decide(
         .await?;
     sqlx::query("UPDATE studio_service_requests SET state=$2 WHERE id=$1")
         .bind(request)
-        .bind(input.decision)
+        .bind(&input.decision)
         .execute(&mut *tx)
         .await?;
+    if kind == "manufacturing" && input.decision == "accepted" {
+        notify(&mut tx,user,project,"manufacturing_quote_accepted",&format!("manufacturing-accepted:{id}"),
+            "You accepted a manufacturing quotation. Open your Studio project to see the next step.").await?;
+    }
     tx.commit().await?;
     Ok(StatusCode::NO_CONTENT)
 }

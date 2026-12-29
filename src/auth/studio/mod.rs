@@ -109,8 +109,8 @@ async fn notify(
                AND (CASE WHEN $4 IN ('generation_failed','processing_failed') THEN coalesce(preferences.failure_email,true)
                     ELSE coalesce(preferences.completion_email,true) END)
                AND ($4 IN ('generation_completed','print_check_completed','design_approved','quotation','quote_expiring',
-                    'design_request_received','designer_assigned','designer_unassigned','design_revision',
-                    'design_revision_approved','design_revision_feedback','design_revision_rejected','processing_completed')
+                    'design_request_received','designer_assigned','designer_reassigned','designer_unassigned','design_revision',
+                    'design_revision_approved','design_revision_feedback','design_revision_rejected','processing_completed','manufacturing_quote_accepted')
                     OR ($4 IN ('generation_failed','processing_failed') AND s.failure_email))",
         ).bind(id).bind(user).bind(body).bind(event).execute(&mut **tx).await?;
     }

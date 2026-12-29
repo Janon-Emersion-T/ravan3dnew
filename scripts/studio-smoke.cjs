@@ -2607,7 +2607,10 @@ async function assignedDesignerSmoke(customer,staff,stranger){
     const both=await Promise.all([compete(second.id),compete(null)]);
     assert.deepEqual(both.map(result=>result.status).sort(),[204,409]);
     const successor=await requestAdmin();
-    if(!successor.assigned_to)await assignTo(second.id,successor.assignment_token);
+    if(!successor.assigned_to){
+        await assignTo(first.id,successor.assignment_token);
+        await assignTo(second.id,(await requestAdmin()).assignment_token);
+    }
     const next=(await call(endpoint,{cookie:second.cookie})).result;
     await call(endpoint,{cookie:first.cookie,status:404});
     await call(endpoint+'/assets/'+initial.id,{cookie:first.cookie,status:404});
@@ -2655,7 +2658,7 @@ async function assignedDesignerSmoke(customer,staff,stranger){
     await call('/api/admin/studio/services/'+request.id+'/design-completion',{cookie:staff.cookie,method:'POST',status:204,
         body:{revision:final.id}});
     const activity=(await call('/api/studio/notifications',{cookie:customer.cookie})).result.filter(item=>item.project_id===project);
-    for(const event of ['design_request_received','designer_assigned','design_revision','design_revision_approved']){
+    for(const event of ['design_request_received','designer_assigned','designer_reassigned','design_revision','design_revision_approved']){
         assert.ok(activity.some(item=>item.event===event),event);
     }
     const strangerActivity=(await call('/api/studio/notifications',{cookie:stranger.cookie})).result;
@@ -2921,6 +2924,8 @@ async function main() {
     console.log('Studio manufacturing promotion smoke passed for the frozen floor, exact tax, stale reviews and one redemption.');
     await stripeWebhookSmoke(customer,stranger,staff,order.id);
     await call('/api/orders/' + order.id, { cookie: stranger.cookie, status: 404 });
+    const quotationNotices=(await call('/api/studio/notifications',{cookie})).result;
+    assert.equal(quotationNotices.filter(item=>item.project_id===created.id&&item.event==='manufacturing_quote_accepted').length,1);
     const projectOrder=(await call(path,{cookie})).result.orders.find(item=>item.id===order.id);
     assert.equal(projectOrder.kind,'manufacturing');
     assert.equal(projectOrder.total_cents,existing.total_cents);
