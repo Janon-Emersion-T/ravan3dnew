@@ -71,6 +71,35 @@ async fn checkout_reconciles_authenticated_payments_without_double_fulfillment(p
         prepare(&pool, order, other, origin).await,
         Err(Error(StatusCode::NOT_FOUND, _))
     ));
+    let unrestricted_order = seed_order(&pool, user, product).await;
+    let restriction = Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO commerce_payment_restrictions (id,method,order_id,customer_id,reason)
+         VALUES ($1,'stripe',$2,$3,'Fixture order restriction')",
+    )
+    .bind(restriction)
+    .bind(order)
+    .bind(user)
+    .execute(&pool)
+    .await
+    .unwrap();
+    assert!(matches!(
+        prepare(&pool, order, user, origin).await,
+        Err(Error(StatusCode::CONFLICT, _))
+    ));
+    let other_order_eligible: bool =
+        sqlx::query_scalar("SELECT commerce_payment_allowed($1,'stripe')")
+            .bind(unrestricted_order)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert!(other_order_eligible);
+    sqlx::query("DELETE FROM commerce_payment_restrictions WHERE id=$1")
+        .bind(restriction)
+        .execute(&pool)
+        .await
+        .unwrap();
+
     let (first, second) = tokio::join!(
         prepare(&pool, order, user, origin),
         prepare(&pool, order, user, origin)

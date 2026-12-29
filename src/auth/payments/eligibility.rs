@@ -14,6 +14,7 @@ struct Restriction {
     line_origin: Option<String>,
     category_id: Option<Uuid>,
     customer_id: Option<Uuid>,
+    order_id: Option<Uuid>,
     tier_id: Option<Uuid>,
     min_cents: Option<i64>,
     max_cents: Option<i64>,
@@ -79,15 +80,16 @@ async fn save(
     let mut tx = db.begin().await?;
     let saved=sqlx::query(
         "INSERT INTO commerce_payment_restrictions
-         (id,method,delivery_method,line_origin,category_id,customer_id,tier_id,min_cents,max_cents,includes_digital,reason)
-         SELECT $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11
+         (id,method,delivery_method,line_origin,category_id,customer_id,tier_id,min_cents,max_cents,includes_digital,reason,order_id)
+         SELECT $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12
          WHERE ($5::uuid IS NULL OR EXISTS(SELECT 1 FROM catalog_categories WHERE id=$5))
            AND ($6::uuid IS NULL OR EXISTS(SELECT 1 FROM users WHERE id=$6))
            AND ($7::uuid IS NULL OR EXISTS(SELECT 1 FROM membership_tiers WHERE id=$7))
+           AND ($12::uuid IS NULL OR EXISTS(SELECT 1 FROM commerce_orders WHERE id=$12 AND ($6::uuid IS NULL OR user_id=$6)))
          ON CONFLICT DO NOTHING"
     ).bind(r.id).bind(&r.method).bind(r.delivery_method).bind(origin).bind(r.category_id)
         .bind(r.customer_id).bind(r.tier_id).bind(r.min_cents).bind(r.max_cents)
-        .bind(r.includes_digital).bind(reason).execute(&mut *tx).await?;
+        .bind(r.includes_digital).bind(reason).bind(r.order_id).execute(&mut *tx).await?;
     if saved.rows_affected() != 1 {
         return Err(bad());
     }
