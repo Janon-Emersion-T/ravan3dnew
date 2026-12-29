@@ -288,3 +288,5 @@ An approved model review can record an approved weight per unit in grams. A manu
 Approved models can be exported from their version card as GLB or embedded glTF. Verified closed millimetre meshes up to 10,000 faces also support binary STL, triangular OBJ and standalone core 3MF. These three formats carry geometry only. GLB and embedded glTF retain supported scene data and textures. Versions sharing a source with completed professional designs or enabled digital licenses use the licensed download workflow.
 
 The Studio sidebar keeps the credit balance, credit packages, licensed downloads and order list accessible without opening a project. Each project lists its latest 20 related orders, with customer-visible production quantities where available. Order links open the existing order detail with payment and shipment information.
+
+Credits and activity shows up to 50 recent grants, current grant revocations and job reservations, usage and restorations. Free allowances and paid or granted credits are labelled separately.

@@ -44,3 +44,18 @@ formAction(form,async()=>{
         }));
 });
 load().catch(error=>show(error.message,true));
+
+async function loadHistory(){
+    const entries=await api('/api/studio/credits/history');
+    const actions={grant:'Added',revoked:'Revoked',reserve:'Reserved',spend:'Used',release:'Restored'};
+    const format=new Intl.DateTimeFormat(undefined,{dateStyle:'medium',timeStyle:'short'});
+    $('credit-history').replaceChildren(...entries.map(entry=>{
+        const unit=entry.free_allowance?'free generation':'credit';
+        const operation=entry.operation?' for '+entry.operation.replaceAll('_',' '):'';
+        const expiry=entry.expires_at?' ? Expires '+format.format(new Date(entry.expires_at)):'';
+        return node('li',format.format(new Date(entry.created_at))+' ? '+actions[entry.action]+' '+
+            entry.units+' '+unit+(entry.units===1?'':'s')+operation+expiry);
+    }));
+    $('credit-history-status').textContent=entries.length?'':'No credit activity yet.';
+}
+loadHistory().catch(()=>$('credit-history-status').textContent='Credit activity is currently unavailable.');

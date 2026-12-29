@@ -368,9 +368,39 @@ async fn save_tax(
     Ok(StatusCode::NO_CONTENT)
 }
 
+async fn credit_history(State(db): State<PgPool>, h: HeaderMap) -> Result<Response> {
+    let user = owner(&db, &h).await?;
+    let raw: String = sqlx::query_scalar(
+        "SELECT coalesce(jsonb_agg(to_jsonb(item)-'sort_key' ORDER BY created_at DESC, sort_key DESC),'[]')::text FROM (
+            SELECT created_at,sort_key,action,units,operation,expires_at,free_allowance FROM (
+                SELECT g.created_at,g.id::text AS sort_key,'grant' AS action,g.amount::bigint AS units,
+                    NULL::text AS operation,g.expires_at,false AS free_allowance
+                FROM studio_credit_grants g WHERE g.user_id=$1
+                UNION ALL
+                SELECT g.revoked_at,g.id::text,'revoked',g.amount::bigint,NULL,NULL,false
+                FROM studio_credit_grants g WHERE g.user_id=$1 AND g.revoked_at IS NOT NULL
+                UNION ALL
+                SELECT e.created_at,lpad(e.id::text,20,'0'),e.action,
+                    CASE WHEN j.uses_free_allowance THEN 1 ELSE coalesce(
+                        (SELECT sum(a.credit_units) FROM studio_job_credit_allocations a WHERE a.job_id=j.id),0) END,
+                    j.operation,NULL,j.uses_free_allowance
+                FROM studio_jobs j JOIN studio_credit_events e ON e.job_id=j.id
+                WHERE j.user_id=$1 AND (j.uses_free_allowance OR EXISTS(
+                    SELECT 1 FROM studio_job_credit_allocations a WHERE a.job_id=j.id))
+            ) activity
+            ORDER BY created_at DESC,sort_key DESC LIMIT 50
+         ) item",
+    )
+    .bind(user)
+    .fetch_one(&db)
+    .await?;
+    Ok(private(parse(&raw)?))
+}
+
 pub(super) fn routes() -> Router<PgPool> {
     Router::new()
         .route("/api/studio/credit-packages", get(listing))
+        .route("/api/studio/credits/history", get(credit_history))
         .route(
             "/api/studio/credit-packages/quote",
             get(preview).post(confirm),

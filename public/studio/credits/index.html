@@ -10,7 +10,7 @@
 <body>
 <main>
   <nav aria-label="Studio"><a href="/studio/">Creation Studio</a> <a href="/shop/?orders=1">Your orders</a></nav>
-  <h1>Generation credit packages</h1>
+  <h1>Generation credits</h1>
   <p id="studio-status" role="status" tabindex="-1"></p>
   <form id="credit-review" hidden>
     <label>Credit package <select id="package" required></select></label>
@@ -20,6 +20,11 @@
     <button>Review credit purchase</button>
   </form>
   <div id="payment-review"></div>
+  <section aria-labelledby="credit-history-title">
+    <h2 id="credit-history-title">Recent credit activity</h2>
+    <p id="credit-history-status" role="status">Loading credit activity?</p>
+    <ul id="credit-history"></ul>
+  </section>
 </main>
 </body>
 </html>

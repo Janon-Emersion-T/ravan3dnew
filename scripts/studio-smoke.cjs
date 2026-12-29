@@ -1728,6 +1728,10 @@ async function paidCredits(customer,stranger,staff){
     const visible=await call('/api/studio/credit-packages',{cookie:stranger.cookie});
     assert.ok(!visible.result.some(p=>p.id===id));
     const prior=(await call('/api/studio',{cookie})).result.granted;
+    const history='/api/studio/credits/history';
+    const beforeHistory=(await call(history,{cookie})).result;
+    const otherHistory=(await call(history,{cookie:stranger.cookie})).result;
+    await call(history,{status:401});
     const billing=(await call('/api/account/addresses',{cookie})).result[0].id;
     const choices={package:id,billing};
     const quote='/api/studio/credit-packages/quote';
@@ -1747,8 +1751,16 @@ async function paidCredits(customer,stranger,staff){
     for(let i=0;i<2;i++) await call(orderPath,{cookie:admin,method:'POST',body:'confirm_payment',status:204});
     assert.equal((await call(aging,{cookie:admin})).result.entries.some(row=>row.reference===order),false);
     assert.equal((await call('/api/studio',{cookie})).result.granted,prior+5);
+    const added=(await call(history,{cookie})).result[0];
+    assert.equal((await call(history,{cookie})).result.length,beforeHistory.length+1);
+    assert.deepEqual([added.action,added.units,added.free_allowance],['grant',5,false]);
+    assert.deepEqual(Object.keys(added).sort(),['action','created_at','expires_at','free_allowance','operation','units']);
     const refund={key:randomUUID(),amount_cents:1130,reason:'Isolated fixture credit refund',manual_returned:true};
     for(let i=0;i<2;i++) await call(orderPath+'/refunds',{cookie:admin,method:'POST',body:refund,status:204});
+    const revoked=(await call(history,{cookie})).result[0];
+    assert.deepEqual([revoked.action,revoked.units],['revoked',5]);
+    assert.deepEqual((await call(history,{cookie:stranger.cookie})).result,otherHistory);
+
     assert.equal((await call('/api/studio',{cookie})).result.granted,prior);
     const shared=randomUUID();
     await call(packages,{cookie:admin,method:'POST',body:{...data,id:shared,name:'Promotion fixture credits',customer_id:null},status:204});
