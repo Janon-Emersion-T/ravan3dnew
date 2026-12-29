@@ -4,12 +4,13 @@ async fn read(State(db): State<PgPool>, h: HeaderMap) -> Result<Response> {
     staff::permission(&db, &h, "commerce.configure").await?;
     let raw:String=sqlx::query_scalar("SELECT jsonb_build_object('policy',to_jsonb(p)-'singleton',
         'zones',(SELECT coalesce(jsonb_agg(to_jsonb(z)-'id' ORDER BY province,postal_prefix),'[]') FROM delivery_zones z),
-        'tax_rules',(SELECT coalesce(jsonb_agg(to_jsonb(t) ORDER BY province),'[]') FROM delivery_tax_rules t))::text
+        'tax_rules',(SELECT coalesce(jsonb_agg(to_jsonb(t) ORDER BY province),'[]') FROM delivery_tax_rules t),
+        'tax_registrations',(SELECT coalesce(jsonb_agg(to_jsonb(r) ORDER BY province,component),'[]') FROM delivery_tax_registrations r))::text
         FROM delivery_policy p").fetch_one(&db).await?;
     Ok(private(decode(&raw)?))
 }
 
-async fn audit(
+pub(super) async fn audit(
     tx: &mut Transaction<'_, Postgres>,
     actor: Uuid,
     event: &str,
@@ -83,7 +84,7 @@ async fn save_policy(
     Ok(StatusCode::NO_CONTENT)
 }
 
-async fn revise(tx: &mut Transaction<'_, Postgres>) -> Result<()> {
+pub(super) async fn revise(tx: &mut Transaction<'_, Postgres>) -> Result<()> {
     sqlx::query("UPDATE delivery_policy SET revision=revision+1")
         .execute(&mut **tx)
         .await?;

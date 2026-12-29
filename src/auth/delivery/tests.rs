@@ -92,6 +92,21 @@ async fn destination_checkout_freezes_addresses_tax_and_stock(pool: PgPool) {
     );
     let review_version = version(&items, &review).unwrap();
     tx.rollback().await.unwrap();
+    let mut tx = pool.begin().await.unwrap();
+    sqlx::query("INSERT INTO delivery_tax_registrations VALUES('ON','HST','Fixture',current_date-7,current_date-1,true)")
+        .execute(&mut *tx).await.unwrap();
+    let settings = policy(&mut tx).await.unwrap();
+    assert!(quote(&mut tx, user, selection(), &settings, &items, false).await.is_err());
+    sqlx::query("UPDATE delivery_tax_registrations SET expires_on=current_date+7")
+        .execute(&mut *tx).await.unwrap();
+    let exempt = Uuid::new_v4();
+    sqlx::query("INSERT INTO delivery_tax_exemptions VALUES($1,$2,'ON','HST','Fixture',current_date-1,current_date+7,true)")
+        .bind(exempt).bind(user).execute(&mut *tx).await.unwrap();
+    let exempt_review = quote(&mut tx, user, selection(), &settings, &items, false).await.unwrap();
+    assert_eq!(exempt_review.tax_cents,0);
+    assert_eq!(exempt_review.tax_exemption_ids,vec![exempt]);
+    assert_ne!(version(&items,&exempt_review).unwrap(), review_version);
+    tx.rollback().await.unwrap();
     let key = Uuid::new_v4();
     let request = || Confirmation {
         key,

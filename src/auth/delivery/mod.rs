@@ -5,6 +5,7 @@ use serde_json::Value;
 use sqlx::{FromRow, Postgres, Transaction};
 
 mod configuration;
+mod tax_controls;
 mod quoted;
 pub(super) mod tracking;
 mod unified;
@@ -116,6 +117,7 @@ struct DeliveryQuote {
     tax_cents: i64,
     total_cents: i64,
     taxes: Vec<Tax>,
+    tax_exemption_ids: Vec<Uuid>,
     packages: Vec<Package>,
     zone_name: String,
     carrier: String,
@@ -310,7 +312,8 @@ async fn calculate(
                 .sum(),
         )?
     };
-    let taxes = destination_tax(&rule, subtotal, freight)?;
+    let mut taxes = destination_tax(&rule, subtotal, freight)?;
+    let tax_exemption_ids = tax_controls::apply(tx, user, &shipping.province, &mut taxes).await?;
     let tax_cents = checked(taxes.iter().map(|t| i128::from(t.amount_cents)).sum())?;
     let total_cents = checked(i128::from(subtotal) + i128::from(freight) + i128::from(tax_cents))?;
     Ok(DeliveryQuote {
@@ -321,6 +324,7 @@ async fn calculate(
         tax_cents,
         total_cents,
         taxes,
+        tax_exemption_ids,
         packages,
         zone_name: zone.name,
         carrier: zone.carrier,
@@ -511,6 +515,7 @@ pub(super) fn routes() -> Router<PgPool> {
         .route("/api/checkout/delivery/quote", get(preview).post(confirm))
         .merge(unified::routes())
         .merge(configuration::routes())
+        .merge(tax_controls::routes())
         .merge(tracking::routes())
 }
 
