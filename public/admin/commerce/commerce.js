@@ -413,7 +413,7 @@ function showRefunds(order, detail) {
     };
     if (canAllocate) {
         for (const line of order.items) {
-            if (!['catalog_product','catalog_customized','studio_model'].includes(line.origin)) continue;
+            if (!['catalog_product','catalog_variant','catalog_customized','studio_model'].includes(line.origin)) continue;
             const used = active.filter(row => row.allocation?.line_id===line.id)
                 .reduce((sum,row) => sum+row.allocation.quantity,0);
             const components = line.checkout_tax_evidence;
@@ -643,6 +643,36 @@ restrictionForm.addEventListener('submit',async event => {
         await loadPaymentRestrictions();
     } catch (error) {
         restrictionStatus.textContent = error.message;
+    } finally {
+        submit.disabled = false;
+    }
+});
+
+const evidenceRetentionPath = '/commerce/payment-evidence-retention';
+const evidenceRetentionPanel = $('payment-evidence-retention');
+const evidenceRetentionForm = $('payment-evidence-retention-form');
+const evidenceRetentionStatus = $('payment-evidence-retention-status');
+evidenceRetentionPanel.addEventListener('toggle',async () => {
+    if (!evidenceRetentionPanel.open) return;
+    try {
+        const settings = await api(evidenceRetentionPath);
+        evidenceRetentionForm.elements.days.value = settings.days ?? '';
+        evidenceRetentionForm.hidden = false;
+    } catch (error) {
+        evidenceRetentionStatus.textContent = error.message;
+    }
+});
+evidenceRetentionForm.addEventListener('submit',async event => {
+    event.preventDefault();
+    const days = evidenceRetentionForm.elements.days.value;
+    if (days && !window.confirm('Enable automatic removal of eligible payment evidence photographs?')) return;
+    const submit = evidenceRetentionForm.querySelector('button');
+    submit.disabled = true;
+    try {
+        await api(evidenceRetentionPath,{days:days ? Number(days) : null});
+        evidenceRetentionStatus.textContent = 'Retention policy saved.';
+    } catch (error) {
+        evidenceRetentionStatus.textContent = error.message;
     } finally {
         submit.disabled = false;
     }

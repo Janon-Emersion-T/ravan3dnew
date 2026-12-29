@@ -159,6 +159,18 @@ async fn lines(
          'assignments',
             (SELECT coalesce(jsonb_agg(jsonb_build_object('id',a.id,'state',a.state,'channel',a.channel,'cost',a.cost_snapshot,
                 'destination',a.destination,'quantity',a.quantity,'production_started',a.production_started,
+                'measurement_comparison',jsonb_build_object(
+                    'estimated_unit_weight_g',quote.snapshot#>'{manufacturing_estimate,estimated_weight_g}',
+                    'estimated_unit_print_seconds',quote.snapshot#>'{manufacturing_estimate,print_seconds}',
+                    'weight_basis',quote.snapshot#>'{manufacturing_estimate,weight_source}',
+                    'duration_basis',quote.snapshot#>'{manufacturing_estimate,source}',
+                    'staff_measurement',(SELECT jsonb_build_object('inspection',i.id,'cycle',i.inspection_cycle,
+                        'weight_g',i.weight_g,'sample_quantity',i.sample_quantity,'production_seconds',i.production_seconds,
+                        'recorded_at',i.created_at)
+                     FROM (SELECT * FROM manufacturing_inspections current_report WHERE current_report.assignment_id=a.id
+                         AND current_report.source='staff' AND current_report.inspection_cycle=a.inspection_cycle
+                         ORDER BY current_report.created_at DESC,current_report.id LIMIT 1) i
+                     WHERE i.decision='pass' AND (i.weight_g IS NOT NULL OR i.production_seconds IS NOT NULL))),
                 'can_confirm_unproduced',a.production_started AND NOT a.allocation_released
                     AND a.state IN ('printing','post_processing','quality_check','rework','packaging','cancelled')
                     AND NOT EXISTS(SELECT 1 FROM manufacturing_assignment_events e WHERE e.assignment_id=a.id AND e.state='ready')
@@ -175,7 +187,10 @@ async fn lines(
                 (SELECT coalesce(jsonb_agg(jsonb_build_object('state',e.state,'note',e.note,'at',e.recorded_at,'estimated_completion',e.estimated_completion)
                     ORDER BY e.id),'[]') FROM manufacturing_assignment_events e WHERE e.assignment_id=a.id))
              ORDER BY a.issued_at DESC),'[]')
-             FROM manufacturing_requests r JOIN manufacturing_assignments a ON a.request_id=r.id WHERE r.order_line_id=l.id))
+             FROM manufacturing_requests r JOIN manufacturing_assignments a ON a.request_id=r.id
+             LEFT JOIN commerce_quote_purchases purchase ON purchase.id=l.quote_purchase_id
+             LEFT JOIN studio_quotes quote ON quote.id=purchase.studio_quote_id
+             WHERE r.order_line_id=l.id))
          ORDER BY l.id),'[]') FROM commerce_order_lines l
          LEFT JOIN manufacturing_line_progress progress ON progress.order_line_id=l.id WHERE l.order_id=o.id
          AND (l.origin IN ('catalog_customized','studio_model') OR (l.origin IN ('catalog_product','catalog_variant') AND l.specification->>'made_to_order'='true')))

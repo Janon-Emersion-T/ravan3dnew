@@ -100,6 +100,27 @@ function assignmentDetail(row){
     for(const event of row.events){
         history.append(node('li',labels[event.state]+(event.note?' · '+event.note:'')));
     }
+    const comparison=row.measurement_comparison;
+    if(comparison && (comparison.estimated_unit_weight_g!=null || comparison.estimated_unit_print_seconds!=null || comparison.staff_measurement)){
+        const measured=comparison.staff_measurement;
+        section.append(node('h4','Estimated and verified production measurements'));
+        if(comparison.estimated_unit_weight_g!=null) section.append(node('p',
+            'Quoted weight estimate: '+comparison.estimated_unit_weight_g+' g per item'));
+        if(comparison.estimated_unit_print_seconds!=null) section.append(node('p',
+            'Quoted print time: '+comparison.estimated_unit_print_seconds+' s per item'));
+        if(measured?.weight_g!=null) {
+            const count=measured.sample_quantity;
+            section.append(node('p','Staff measured '+measured.weight_g+' g'+
+                (count?' for '+count+' item(s)':' (sample size unrecorded)')));
+            if(count && comparison.estimated_unit_weight_g!=null) {
+                const difference=measured.weight_g/count-comparison.estimated_unit_weight_g;
+                section.append(node('p','Measured weight difference: '+
+                    difference.toLocaleString(undefined,{maximumFractionDigits:2,signDisplay:'exceptZero'})+' g per item'));
+            }
+        }
+        if(measured?.production_seconds!=null) section.append(node('p',
+            'Staff measured production cycle: '+measured.production_seconds+' s for the assignment'));
+    }
     section.append(history,inspections(endpoint+'/assignments/'+row.id+'/inspections',row));
     section.append(invoiceLedger(endpoint+'/assignments/'+row.id+'/invoices',true));
     section.append(assignmentMessages(endpoint+'/assignments/'+row.id+'/messages',row.unread_messages));

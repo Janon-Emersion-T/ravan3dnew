@@ -287,3 +287,16 @@ Debug and release builds, Clippy and changed JavaScript syntax checks passed. On
 | Finished-stock exceptions | Migration 0097 records permissioned adjustments, damage, and inspected returns. Fixtures verify audit entries, replay, nonnegative stock, fulfilled-order eligibility and return caps. | Complete stock location and alert requirements, and reconcile existing stock-edit and reservation history into the inventory reporting workflow. |
 
 The 73-test Rust suite, release build, Clippy, and authenticated PostgreSQL 18 and Edge smoke suite passed. A fresh database applied 97 migrations. Upgrading a populated migration-91 fixture preserved 13 users, 23 orders, 28 model versions and 3 manual receipt records.
+
+## Delivery closure checkpoint
+
+| Requirement | Implementation | Remaining acceptance criterion |
+| --- | --- | --- |
+| Private payment evidence retention | Migration 0098 adds an audited, deliberately enabled photo retention policy. The payment worker removes eligible photo bytes and preserves the submitted reference. Open refunds and unresolved or lost order disputes prevent cleanup. | Owner approval of the period and backup expiry policy before activation. Unified payment-method choice and order-specific restrictions still need commercial closure. |
+| Stock reporting and thresholds | Migration 0099 adds per-product and per-variant thresholds. The stock report shows available, reserved, gross sold, returned and damaged quantities. Existing damaged, adjustment and return records retain their audit history. | Add stock location allocations and consolidated movement and alert reporting outside the per-product report. |
+| Manufacturing measurement comparison | The staff assignment view reads frozen quoted weight and time evidence alongside the latest passing staff measurements for the current cycle. A newer rework decision or missing staff measurement prevents presenting an actual as verified. | Aggregate component and assembly costs and reconcile actual manufacturing costs against the frozen estimate. Complete material-specific printability thresholds and retention controls. |
+| Linux release procedure | The deployment runbook documents an allowlisted source archive, locked target build, matching runtime assets, service configuration, rehearsal and rollback. | Verify native compilation, geometry process limits, slicer, proxy and worker operation in a disposable Linux environment. Local WSL is unavailable and the Docker Linux engine is unreachable. |
+
+Provider-tax refund allocation, subscription disputes, tax registrations and exemptions, partner transport and job recovery, customer support and CMS controls, browser push, Tripo segmentation and mask sessions, and the remaining platform-wide security and 40-scenario acceptance checks are still open. See the [external activation checklist](external-activation.md) for account and infrastructure dependencies.
+
+The 74-test Rust suite passed with disposable PostgreSQL 18. Debug and release builds, Clippy, changed JavaScript syntax checks, authenticated HTTP and existing Edge responsive smoke passed. All 99 migrations applied on a fresh database. The populated 97-to-99 upgrade preserved 15 users, 25 orders, 30 Studio versions, one payment evidence photograph and three finished-stock exception records.

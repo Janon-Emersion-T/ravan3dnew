@@ -136,9 +136,99 @@ async fn history(
     Ok(([("cache-control", "private, no-store")], Json(data)).into_response())
 }
 
-pub(super) fn routes() -> Router<PgPool> {
-    Router::new().route(
-        "/api/admin/catalog/products/{product}/stock-exceptions",
-        get(history).post(record),
+#[derive(Deserialize)]
+struct Threshold {
+    variant_id: Option<Uuid>,
+    threshold: Option<i32>,
+}
+
+async fn report(
+    State(db): State<PgPool>,
+    h: HeaderMap,
+    Path(product): Path<Uuid>,
+) -> Result<Response> {
+    staff::permission(&db, &h, "inventory.adjust").await?;
+    let raw: String = sqlx::query_scalar(
+        "WITH items AS (
+            SELECT id AS product_id,NULL::uuid AS variant_id,name,stock FROM catalog_products WHERE id=$1 AND NOT made_to_order
+            UNION ALL
+            SELECT v.product_id,v.id,v.name,v.stock FROM catalog_product_variants v
+            JOIN catalog_products p ON p.id=v.product_id WHERE v.product_id=$1 AND NOT coalesce(v.made_to_order,p.made_to_order)
+         ), quantities AS (
+            SELECT l.variant_id,
+                   coalesce(sum(l.quantity) FILTER (WHERE o.status='awaiting_payment'),0) AS reserved,
+                   coalesce(sum(l.quantity) FILTER (WHERE o.status IN ('paid','fulfilled')),0) AS sold
+            FROM commerce_order_lines l JOIN commerce_orders o ON o.id=l.order_id
+            WHERE l.product_id=$1 AND l.stock_reserved GROUP BY l.variant_id
+         ), movement AS (
+            SELECT variant_id,
+                   coalesce(sum(quantity) FILTER (WHERE kind IN ('return_restock','return_damaged')),0) AS returned,
+                   coalesce(sum(CASE WHEN kind='damage' THEN -quantity::bigint WHEN kind='return_damaged' THEN quantity ELSE 0 END),0) AS damaged
+            FROM finished_stock_exceptions WHERE product_id=$1 GROUP BY variant_id
+         )
+         SELECT coalesce(jsonb_agg(jsonb_build_object('variant_id',i.variant_id,'name',i.name,'available',i.stock,
+            'reserved',coalesce(q.reserved,0),'sold',coalesce(q.sold,0),'returned',coalesce(m.returned,0),
+            'damaged',coalesce(m.damaged,0),'threshold',t.threshold,'low_stock',coalesce(i.stock<=t.threshold,false))
+            ORDER BY i.variant_id NULLS FIRST),'[]')::text
+         FROM items i LEFT JOIN quantities q ON q.variant_id IS NOT DISTINCT FROM i.variant_id
+         LEFT JOIN movement m ON m.variant_id IS NOT DISTINCT FROM i.variant_id
+         LEFT JOIN finished_stock_thresholds t ON t.product_id=i.product_id AND t.variant_id IS NOT DISTINCT FROM i.variant_id",
+    ).bind(product).fetch_one(&db).await?;
+    let data: serde_json::Value = serde_json::from_str(&raw).map_err(|_| bad())?;
+    Ok(([("cache-control", "private, no-store")], Json(data)).into_response())
+}
+
+async fn threshold(
+    State(db): State<PgPool>,
+    h: HeaderMap,
+    Path(product): Path<Uuid>,
+    Json(input): Json<Threshold>,
+) -> Result<StatusCode> {
+    origin(&h)?;
+    let actor = staff::permission(&db, &h, "inventory.adjust").await?;
+    if input.threshold.is_some_and(|threshold| threshold < 0) {
+        return Err(bad());
+    }
+    let mut tx = db.begin().await?;
+    let exists: bool=sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM catalog_products p WHERE p.id=$1 AND
+          (($2::uuid IS NULL AND NOT p.made_to_order) OR EXISTS (
+            SELECT 1 FROM catalog_product_variants v WHERE v.product_id=p.id AND v.id=$2 AND NOT coalesce(v.made_to_order,p.made_to_order)
+          )))",
+    ).bind(product).bind(input.variant_id).fetch_one(&mut *tx).await?;
+    if !exists {
+        return Err(MISSING);
+    }
+    if let Some(value) = input.threshold {
+        sqlx::query("INSERT INTO finished_stock_thresholds(product_id,variant_id,threshold,actor)
+         VALUES($1,$2,$3,$4) ON CONFLICT(product_id,variant_id) DO UPDATE SET threshold=excluded.threshold,actor=excluded.actor,updated_at=now()")
+            .bind(product).bind(input.variant_id).bind(value).bind(actor).execute(&mut *tx).await?;
+    } else {
+        sqlx::query("DELETE FROM finished_stock_thresholds WHERE product_id=$1 AND variant_id IS NOT DISTINCT FROM $2")
+            .bind(product).bind(input.variant_id).execute(&mut *tx).await?;
+    }
+    sqlx::query(
+        "INSERT INTO auth_audit_logs(user_id,event,details) VALUES($1,'catalog.stock.threshold',
+         jsonb_build_object('product',$2::uuid,'variant',$3::uuid,'threshold',$4::integer))",
     )
+    .bind(actor)
+    .bind(product)
+    .bind(input.variant_id)
+    .bind(input.threshold)
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+pub(super) fn routes() -> Router<PgPool> {
+    Router::new()
+        .route(
+            "/api/admin/catalog/products/{product}/stock-report",
+            get(report).post(threshold),
+        )
+        .route(
+            "/api/admin/catalog/products/{product}/stock-exceptions",
+            get(history).post(record),
+        )
 }

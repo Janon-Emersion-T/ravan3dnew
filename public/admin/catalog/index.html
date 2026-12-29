@@ -61,6 +61,16 @@
     <label>Inspection or adjustment reason <textarea name="reason" required maxlength="500"></textarea></label>
     <button>Record stock exception</button>
   </form>
+  <h3>Stock report</h3>
+  <ul id="finished-stock-report"></ul>
+  <form id="finished-stock-threshold">
+    <label>Stock item <select name="variant_id"></select></label>
+    <label>Low-stock threshold (blank clears the alert)
+      <input name="threshold" type="number" min="0" step="1">
+    </label>
+    <button>Save threshold</button>
+  </form>
+  <h3>Exception history</h3>
   <ul id="stock-exception-history"></ul>
 </section>
 <script src="/admin/catalog/finished-stock.js" defer></script>

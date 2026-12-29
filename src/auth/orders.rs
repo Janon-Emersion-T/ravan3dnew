@@ -428,6 +428,9 @@ pub(crate) async fn worker(db: PgPool) {
     timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     loop {
         timer.tick().await;
+        if payments::evidence::purge(&db).await.is_err() {
+            eprintln!("Payment evidence photograph cleanup failed");
+        }
         if delivery::clear_expired_checks(&db).await.is_err() {
             eprintln!("Expired delivery tax verification cleanup failed");
         }

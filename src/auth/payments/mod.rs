@@ -9,7 +9,7 @@ use sqlx::{FromRow, Postgres, Transaction};
 
 mod disputes;
 pub(super) mod eligibility;
-mod evidence;
+pub(super) mod evidence;
 pub(super) mod manual;
 mod refund_allocation;
 mod refund_requests;

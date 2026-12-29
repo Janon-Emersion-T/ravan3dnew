@@ -101,3 +101,5 @@ Quality inspections can record a measured weight in grams and the size of the we
 The staff fulfillment queue on Manufacturing assignments lists paid made-to-order catalog items, customized catalog items and Studio models together. Filter by order type or stage and open the order to manage its allocations. The queue derives assignment, production, handoff and shipment progress from the underlying records. Pending or full refunds place an order on payment hold and prevent new allocations.
 
 Inspections can also record actual production duration for the assignment cycle in whole seconds. Staff can record independently verified measurements in a separate staff inspection. A staff record preserves the original partner report and the customer?s accepted quote.
+
+The staff assignment view displays the frozen Studio estimate alongside the current cycle's latest passing staff measurement, when available. A newer staff rework decision removes the comparison until another passing report is recorded. A unit weight difference is shown only when the inspection recorded a sample count. The measured cycle duration is shown separately from the quoted per-item printing time.

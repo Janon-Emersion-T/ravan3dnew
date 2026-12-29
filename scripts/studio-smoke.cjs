@@ -755,8 +755,11 @@ async function portalSmoke(customer,operator,staff,partner,other,order,project,f
         assert.equal(reports[0].sample_quantity,1);
         assert.equal(reports[0].production_seconds,2400);
         assert.equal(reports[0].photos.length,1);
+        const compared=async()=>(await call(route,{cookie:staff.cookie})).result.items[0].assignments[0].measurement_comparison;
+        assert.equal((await compared()).staff_measurement,null);
         const review={id:randomUUID(),decision:'rework',notes:'Staff confirmed the defect',weight_g:18,production_seconds:2450};
         await record(staffInspection,staff,review);
+        assert.equal((await compared()).staff_measurement,null);
         const measured=(await call(staffInspection,{cookie:staff.cookie})).result;
         assert.equal(measured.find(row=>row.id===review.id).production_seconds,2450);
         assert.equal(measured.find(row=>row.id===report.id).production_seconds,2400);
@@ -1236,7 +1239,15 @@ async function manufacturingSmoke(customer,staff,product,offer_id){
     await progress(issued,'rejected','',409);
     await progress(issued,'rejected','Partner declined this fixture');
     const reassigned=(await save({...manual,key:randomUUID()})).result.id;
-    for(const state of ['accepted','printing','quality_check','ready','completed'])await progress(reassigned,state);
+    for(const state of ['accepted','printing','quality_check'])await progress(reassigned,state);
+    const staffPass={id:randomUUID(),decision:'pass',notes:'Staff sample independently measured',
+        weight_g:20,sample_quantity:1,production_seconds:2430};
+    await call(root+'/assignments/'+reassigned+'/inspections',{cookie:staff.cookie,method:'POST',body:staffPass,status:204});
+    const measurement=(await read()).items[0].assignments.find(row=>row.id===reassigned).measurement_comparison.staff_measurement;
+    assert.equal(measurement.inspection,staffPass.id);
+    assert.equal(measurement.weight_g,20);
+    assert.equal(measurement.production_seconds,2430);
+    for(const state of ['ready','completed'])await progress(reassigned,state);
     assert.equal((await read()).items[0].assignments[0].state,'completed');
     await save({...manual,key:randomUUID()},409);
     assert.equal(await orderStage('?stage=ready'),'ready');
@@ -3487,6 +3498,14 @@ async function main() {
     assert.equal(stockLedger.length,3);
     assert.equal(stockLedger[0].after_stock-stockLedger[0].before_stock,1);
     assert.equal(sql("SELECT stock FROM catalog_products WHERE id='"+adjustmentProduct+"'"),'2');
+    const stockReport='/api/admin/catalog/products/'+adjustmentProduct+'/stock-report';
+    await call(stockReport,{cookie,status:401});
+    await call(stockReport,{cookie:admin,method:'POST',body:{threshold:2},status:204});
+    const stockRow=(await call(stockReport,{cookie:admin})).result[0];
+    assert.deepEqual([stockRow.available,stockRow.reserved,stockRow.sold,stockRow.returned,stockRow.damaged,stockRow.low_stock],
+        [2,0,1,1,1,true]);
+    await call(stockReport,{cookie:admin,method:'POST',body:{threshold:null},status:204});
+    assert.equal((await call(stockReport,{cookie:admin})).result[0].low_stock,false);
     console.log('Finished stock exceptions passed for authorization, replay, damage, fulfilled returns and unit caps.');
     console.log('Studio HTTP smoke passed with local fixtures. Project ' + created.id);
 }

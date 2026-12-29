@@ -62,7 +62,7 @@ pub(super) async fn price(
                      FROM commerce_refunds WHERE order_id=$1 AND allocation->>'line_id'=$2::uuid::text
                        AND status NOT IN ('failed','canceled'))
                  FROM commerce_order_lines l WHERE l.order_id=$1 AND l.id=$2
-                   AND l.origin IN ('catalog_product','catalog_customized','studio_model')",
+                   AND l.origin IN ('catalog_product','catalog_variant','catalog_customized','studio_model')",
             ).bind(order).bind(line_id).fetch_optional(&mut **tx).await?.ok_or(INVALID)?;
             let next = used + i64::from(quantity);
             if quantity <= 0 || next > i64::from(count) {
