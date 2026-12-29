@@ -464,9 +464,13 @@ async fn fail(
         &mut tx,
         work.user_id,
         work.project_id,
-        "generation_failed",
+        if snapshot.processing.is_some() {
+            "processing_failed"
+        } else {
+            "generation_failed"
+        },
         &format!("failure:{}", work.id),
-        "Your generation needs attention. Check the project for its status.",
+        "Your 3D job needs attention. Check the project for its status.",
     )
     .await?;
     operations::alert(
@@ -894,9 +898,17 @@ async fn complete(
         &mut tx,
         work.user_id,
         work.project_id,
-        "generation_completed",
+        if snapshot.processing.is_some() {
+            "processing_completed"
+        } else {
+            "generation_completed"
+        },
         &format!("complete:{}", work.id),
-        "Your 3D model was generated and is awaiting staff review.",
+        if snapshot.processing.is_some() {
+            "Your 3D model processing finished. Its result is awaiting staff review."
+        } else {
+            "Your 3D model was generated and is awaiting staff review."
+        },
     )
     .await?;
     tx.commit().await?;

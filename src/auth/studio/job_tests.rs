@@ -654,7 +654,14 @@ async fn operation_prices_reserve_multiple_grants_and_preserve_exact_balances(po
         .await
         .unwrap();
     assert_eq!(cost::allowance(&mut tx, user).await.unwrap(), (0, 3));
+    cost::credit(&mut tx, id, "release", None, None)
+        .await
+        .unwrap();
     tx.commit().await.unwrap();
+    let restored: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM studio_notifications WHERE user_id=$1 AND event='credit_restored' AND event_key=$2",
+    ).bind(user).bind(format!("credit-restored:{id}")).fetch_one(&pool).await.unwrap();
+    assert_eq!(restored, 1);
 }
 
 #[sqlx::test(migrations = "./migrations")]

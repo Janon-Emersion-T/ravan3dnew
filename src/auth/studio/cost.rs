@@ -226,6 +226,23 @@ pub(super) async fn credit(
     if changed.rows_affected() == 1 {
         sqlx::query("INSERT INTO studio_credit_events(job_id,action,actor,reason) VALUES($1,$2,$3,$4) ON CONFLICT DO NOTHING")
             .bind(job).bind(action).bind(actor).bind(reason).execute(&mut **tx).await?;
+        if action == "release" {
+            let owner: Option<(Uuid, Uuid)> = sqlx::query_as(
+                "SELECT user_id,project_id FROM studio_jobs j WHERE j.id=$1 AND
+                 (j.uses_free_allowance OR EXISTS(SELECT 1 FROM studio_job_credit_allocations a WHERE a.job_id=j.id))",
+            ).bind(job).fetch_optional(&mut **tx).await?;
+            if let Some((user, project)) = owner {
+                notify(
+                    tx,
+                    user,
+                    project,
+                    "credit_restored",
+                    &format!("credit-restored:{job}"),
+                    "The generation credits or free allowance reserved for this job were restored.",
+                )
+                .await?;
+            }
+        }
     }
     Ok(())
 }

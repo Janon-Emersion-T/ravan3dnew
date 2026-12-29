@@ -106,9 +106,12 @@ async fn notify(
              SELECT $1,u.email,'Ravan3D Creation Studio',$3 FROM users u CROSS JOIN studio_settings s
              LEFT JOIN studio_customer_preferences preferences ON preferences.user_id=u.id
              WHERE u.id=$2 AND s.customer_email
-               AND (CASE WHEN $4='generation_failed' THEN coalesce(preferences.failure_email,true)
+               AND (CASE WHEN $4 IN ('generation_failed','processing_failed') THEN coalesce(preferences.failure_email,true)
                     ELSE coalesce(preferences.completion_email,true) END)
-               AND ($4 IN ('generation_completed','print_check_completed','design_approved','quotation','quote_expiring') OR ($4='generation_failed' AND s.failure_email))",
+               AND ($4 IN ('generation_completed','print_check_completed','design_approved','quotation','quote_expiring',
+                    'design_request_received','designer_assigned','designer_unassigned','design_revision',
+                    'design_revision_approved','design_revision_feedback','design_revision_rejected','processing_completed')
+                    OR ($4 IN ('generation_failed','processing_failed') AND s.failure_email))",
         ).bind(id).bind(user).bind(body).bind(event).execute(&mut **tx).await?;
     }
     Ok(())

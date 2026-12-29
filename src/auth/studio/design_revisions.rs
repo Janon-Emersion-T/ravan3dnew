@@ -255,6 +255,29 @@ async fn decide(
     if changed.rows_affected() != 1 {
         return Err(CHANGED);
     }
+    let (event, message) = match input.decision.as_str() {
+        "approved" => (
+            "design_revision_approved",
+            "Your revision approval has been recorded.",
+        ),
+        "rejected" => (
+            "design_revision_rejected",
+            "Your revision rejection has been recorded.",
+        ),
+        _ => (
+            "design_revision_feedback",
+            "Your requested changes have been recorded.",
+        ),
+    };
+    notify(
+        &mut tx,
+        user,
+        e.project_id,
+        event,
+        &format!("design-feedback:{revision}"),
+        message,
+    )
+    .await?;
     audit(
         &mut tx,
         user,

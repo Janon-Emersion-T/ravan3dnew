@@ -2654,6 +2654,12 @@ async function assignedDesignerSmoke(customer,staff,stranger){
     await revision(second,next.assignment_token,final.id,404);
     await call('/api/admin/studio/services/'+request.id+'/design-completion',{cookie:staff.cookie,method:'POST',status:204,
         body:{revision:final.id}});
+    const activity=(await call('/api/studio/notifications',{cookie:customer.cookie})).result.filter(item=>item.project_id===project);
+    for(const event of ['design_request_received','designer_assigned','design_revision','design_revision_approved']){
+        assert.ok(activity.some(item=>item.event===event),event);
+    }
+    const strangerActivity=(await call('/api/studio/notifications',{cookie:stranger.cookie})).result;
+    assert.equal(strangerActivity.some(item=>item.project_id===project),false);
     console.log('Assigned designer smoke passed for scoped assets, uploads, stale assignments, and review.');
     const conversion='/api/studio/services/'+request.id+'/design-digital';
     const authorize='/api/admin/studio/services/'+request.id+'/design-digital';

@@ -88,6 +88,17 @@ async fn request(
          ON CONFLICT(project_id,kind) WHERE state IN ('requested','assigned','quoted','changes') DO NOTHING RETURNING id",
     ).bind(id).bind(project).bind(&input.kind).bind(source).bind(encode(&snapshot)?).bind(input.source_version).bind(user).fetch_optional(&mut *tx).await?;
     let result = if let Some(id) = saved {
+        if input.kind == "professional" {
+            notify(
+                &mut tx,
+                user,
+                project,
+                "design_request_received",
+                &format!("design-request:{id}"),
+                "Your professional design request has been received.",
+            )
+            .await?;
+        }
         id
     } else if explicit_revision {
         return Err(Error(
