@@ -13,6 +13,38 @@ Use a disposable environment for candidate acceptance. Production activation req
 - For operational slicing, point `STUDIO_PRUSA_SLICER_BIN` to the trusted PrusaSlicer 2.9.4 CLI. Use the console executable on Windows. Configure a printer profile and verify a representative private model. The geometry worker runs from the application executable. Commerce, Studio and mail workers start with the service.
 - Run the application under a dedicated service identity, capture stdout and stderr in restricted logs, and monitor readiness, queue age, and reconciliation failures.
 
+## Reproducible Linux build
+
+Use a disposable Linux host with the customer server's architecture and distribution. Provision Git, a native C/C++ compiler and linker, CMake, the system CA bundle, and PostgreSQL client tools. Build on Linux so the executable and native dependencies match the host. The Rust manifest gates Windows Job Objects to Windows and the geometry worker uses `RLIMIT_AS` on Unix. Verify both a valid Manifold edit and the worker's resource limits on the target host.
+
+From a trusted checkout containing the verified release commit, build an allowlisted source archive and a separate runtime bundle. Replace the commit placeholder with the exact verified SHA. These commands do not need production secrets or a database connection.
+
+```sh
+set -eu
+revision='<verified-commit-sha>'
+commit=$(git rev-parse --verify "$revision^{commit}")
+work=$(mktemp -d)
+git archive --format=tar --output="$work/source.tar" "$commit" \
+  Cargo.toml Cargo.lock src migrations assets public docs
+mkdir "$work/source" "$work/runtime"
+tar -xf "$work/source.tar" -C "$work/source"
+(
+  cd "$work/source"
+  cargo +1.101.0 build --locked --release
+  install -m 0755 target/release/ravan3d "$work/runtime/ravan3d"
+  cp -R public "$work/runtime/public"
+)
+printf '%s\n' "$commit" > "$work/runtime/REVISION"
+tar -czf "$work/ravan3d-$commit-linux.tar.gz" -C "$work/runtime" .
+(cd "$work" && sha256sum "ravan3d-$commit-linux.tar.gz")
+```
+
+Review the archive listing and store the checksum with the release record. SQL migrations are compiled into the binary. The runtime bundle contains only the executable, matching public assets, and the revision marker. Keep configuration, customer files, development databases, and credentials outside the bundle.
+
+For rehearsal, provision PostgreSQL 15 or newer with a dedicated Ravan3D database and role. Start the bundle in its own working directory with the environment described above and disposable credentials. On Linux, install a compatible PrusaSlicer 2.9.4 CLI from the approved distribution for the target architecture. Set the executable path, check its version and headless invocation, then run a bounded private slicer fixture.
+
+In the service manager, set the bundle directory as the working directory, run the executable as the dedicated Ravan3D user, and load secrets from a restricted environment file or deployment secret store. Configure restarts on failure and use the system journal or equivalent restricted logging. Keep the application on the private listener. Proxy the public HTTPS origin to it with the host and request origin intact, with request limits and timeouts appropriate for the supported private uploads. Verify HTTPS readiness, staff MFA, asset isolation, worker jobs, SMTP, and the Stripe test webhook in the isolated environment before changeover.
+
 ## Changeover
 
 1. Record the commit, artifact checksum, database migration version, and backup location. Restore a recent backup into an isolated rehearsal database and test the upgrade with external dispatch disabled.
